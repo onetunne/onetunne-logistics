@@ -1,0 +1,510 @@
+{
+  "source": "docs/stage6-design.md §21 (редакція 2, 28.11.2026)",
+  "step0": "Ведучий до WP0: PR #5 claude/stage-5-warehouse-production → claude/stage-4-data-quality, не об'єднувати; гілка етапу 6 claude/stage-6-finance-analytics від HEAD етапу 5 (fa7482d), PR етапу 6 — з базою гілки етапу 5, не об'єднувати.",
+  "rounds": {
+    "R0": [
+      "WP0"
+    ],
+    "R1": [
+      "WP0-UI",
+      "WP1",
+      "WP2",
+      "WP3",
+      "WP6",
+      "WP7",
+      "WP9",
+      "WP12a"
+    ],
+    "R2": [
+      "WP4"
+    ],
+    "R3": [
+      "WP5"
+    ],
+    "R4": [
+      "WP8"
+    ],
+    "R5": [
+      "WP10"
+    ],
+    "R6": [
+      "WP11"
+    ],
+    "R7": [
+      "WP12b"
+    ]
+  },
+  "shared_files_core_only": [
+    "app/db/schema.ts",
+    "drizzle/0012_stage6_finance.sql",
+    "drizzle/meta/**",
+    "app/routes.ts",
+    "app/domain/navigation.ts",
+    "app/domain/permissions.ts",
+    "app/domain/finance.ts",
+    "app/i18n/index.ts",
+    "app/i18n/messages/finance.ts",
+    "app/i18n/messages/staff.ts",
+    "tests/i18n/completeness.test.ts",
+    "app/db/seed/seed.server.ts",
+    "package.json",
+    "package-lock.json",
+    "app/modules/settings/**",
+    "app/pages/settings.tsx",
+    "app/lib/format.ts",
+    "app/server/production-runtime.server.ts",
+    "app/modules/shopify-sync/handlers.server.ts",
+    "tests/stage5/shopify-query-cost.test.ts"
+  ],
+  "two_owner_files": [
+    {
+      "file": "docs/telegram-warehouse-readiness.md",
+      "first": "WP2 R1 §1.2",
+      "second": "WP10 R5 §5"
+    },
+    {
+      "file": "scripts/e2e-stage5.mjs",
+      "first": "WP0 R0 menu lines",
+      "second": "WP12b R7 regression"
+    },
+    {
+      "file": "tests/stage5/seed-production-history.test.ts",
+      "first": "WP2 R1",
+      "second": "WP11 R6 expectations"
+    }
+  ],
+  "work_packages": [
+    {
+      "id": "WP0",
+      "round": 0,
+      "title": "Ядро (схема, міграція, журнал, курси-конвертація, дозволи, меню, маршрути, i18n, заглушки, точки підключення)",
+      "depends_on": [],
+      "owns_files": [
+        "app/db/schema.ts",
+        "drizzle/0012_stage6_finance.sql",
+        "drizzle/meta/**",
+        "app/routes.ts",
+        "app/domain/navigation.ts",
+        "app/domain/permissions.ts",
+        "app/domain/finance.ts",
+        "app/i18n/index.ts",
+        "app/i18n/messages/finance.ts",
+        "app/i18n/messages/staff.ts",
+        "tests/i18n/completeness.test.ts",
+        "app/db/seed/seed.server.ts",
+        "package.json",
+        "package-lock.json",
+        "app/modules/settings/**",
+        "app/pages/settings.tsx",
+        "app/lib/format.ts",
+        "app/server/production-runtime.server.ts",
+        "app/modules/shopify-sync/handlers.server.ts",
+        "tests/stage5/shopify-query-cost.test.ts",
+        "app/lib/decimal.ts",
+        "app/lib/periods.ts",
+        "app/modules/finance/core/**",
+        "app/modules/finance/jobs.ts",
+        "app/modules/finance/jobs.server.ts",
+        "app/modules/fx/convert.ts",
+        "app/modules/fx/sql.ts",
+        "app/modules/fx/rate-for.server.ts",
+        "app/components/finance/contracts.ts",
+        "app/modules/rates/pricing.ts",
+        "app/integrations/directories/types.ts",
+        "app/modules/inventory/ledger.server.ts",
+        "app/modules/inventory/reservations.server.ts",
+        "tests/pages/shell-nav-analytics.test.ts",
+        "tests/pages/shell-data-nav.test.ts",
+        "scripts/e2e-stage5.mjs (лише рядки меню, раунд 0)",
+        "tests/stage6/core/**",
+        "stub→WP0-UI: app/components/finance/*.tsx",
+        "stub→owners: app/pages/{finance,finance-pnl,finance-orders,finance-shipping,finance-shipping-import,finance-shipping-invoice,finance-shipping-sample,finance-expenses,finance-periods,finance-partners,finance-partner,finance-costs,finance-rates,finance-reports,finance-settings,finance-export,analytics,returns,return-detail}.tsx",
+        "stub→owners: app/i18n/messages/{finance-dashboard,finance-orders,finance-shipping,finance-costs,finance-fx,finance-expenses,partners,analytics,returns,finance-reports,finance-commands}.ts",
+        "stub→WP4: app/modules/order-finance/sync.server.ts",
+        "stub→WP2: app/modules/costing/{hook,backfill,fx-pending,jobs}.server.ts",
+        "stub→WP1: app/modules/fx/jobs.server.ts",
+        "stub→WP3: app/modules/finance-sync/jobs.server.ts",
+        "stub→WP10: app/modules/finance-reports/jobs.server.ts",
+        "stub→WP8: app/modules/finance-analytics/report-data.server.ts",
+        "stub→WP11: app/db/seed/demo-finance.server.ts",
+        "stub(constants only)→WP3/WP2: app/integrations/shopify/{finance,cost}-graphql.ts"
+      ],
+      "touches_shared": [
+        "app/db/schema.ts",
+        "drizzle/0012_stage6_finance.sql",
+        "drizzle/meta/**",
+        "app/routes.ts",
+        "app/domain/navigation.ts",
+        "app/domain/permissions.ts",
+        "app/domain/finance.ts",
+        "app/i18n/index.ts",
+        "app/i18n/messages/finance.ts",
+        "app/i18n/messages/staff.ts",
+        "tests/i18n/completeness.test.ts",
+        "app/db/seed/seed.server.ts",
+        "package.json",
+        "package-lock.json",
+        "app/modules/settings/**",
+        "app/pages/settings.tsx",
+        "app/lib/format.ts",
+        "app/server/production-runtime.server.ts",
+        "app/modules/shopify-sync/handlers.server.ts",
+        "tests/stage5/shopify-query-cost.test.ts",
+        "hook: app/modules/inventory/ledger.server.ts → valueInsertedMovements (stub)",
+        "hook: app/modules/inventory/reservations.server.ts → syncOrderFinance (stub)",
+        "hook: app/modules/shopify-sync/handlers.server.ts → ...createFinanceJobHandlers(deps)",
+        "hook: app/server/production-runtime.server.ts → ensureFinanceSchedules(db)",
+        "hook: app/db/seed/seed.server.ts → seedDemoFinance(ctx), ensureValuationBackfill(db); resetDemoData list"
+      ],
+      "scope": "Крок 0 (PR #5 stage-5→stage-4, без об'єднання) виконує ведучий до цього пакета. Схема + міграція 0012 (усі таблиці §17; ручні оператори inventory_movements.seq: plain bigint → UPDATE row_number(created_at, входи перед виходами, idempotency_key) → NOT NULL → ADD GENERATED ALWAYS AS IDENTITY → setval → unique; знімок drizzle узгоджений); stores/finance_state; order_line_items.requires_shipping, orders.shopify_test; app/lib/decimal.ts (§5.5: a — соті частки, D = P_Y×10^(2−d_Y), одне округлення; currencyMinorDigits переїжджає, pricing.ts реекспортує), periods.ts; app/domain/finance.ts — ПОВНІ переліки (категорії, види, SALE_CATEGORY_MAP, стани, причини, коди розбіжностей, причини перевірки), назви завдань; ядро: ключі, postEntries/reverseEntry (сторно: recognized_on оригіналу якщо місяць відкритий, інакше дата проведення is_late; fx_on завжди з оригіналу), finance_change_log, реєстр розбіжностей, requireFinance + правило внутрішніх функцій проведення (без перевірки актора, без грошей у результаті) + тест-сканер імпортів у pages/routes, advisory-блокування, getDefaultStore, перевірка закритого місяця, profitLabelFor, recordExternalWaybills + нормалізація номерів, saveReportSnapshot, rateFor/convertMinor/sqlConvertMinor, contracts.ts + фейки; повний ключ налаштувань finance (§5.2: nbuEnabled, rateDatePolicy, includeTestOrders, пороги ваги/збитку, valuationCurrency=UAH); finance.manage; меню (analytics з fallbackToRelated, returns orders.view); маршрути + сторінки-заглушки з перевіркою доступу; реєстрація i18n + повний спільний модуль finance + порожні модулі пакетів; реєстр завдань (jobs.server.ts статично збирає handlers/ensureSchedules пакетів); точки підключення; константи сторінок GraphQL + рядки SIZES; залежності (read-excel-file@9.3.15, write-excel-file@4.1.1, csv-parse@7.0.3, fflate@0.8.3 + overrides) і скрипт test:e2e:stage6; контракт OfficialFxRateSource замість FxRateProvider.getRate.",
+      "tests": "npm run typecheck; tests/stage6/core/** (ідемпотентність F2, сторно I14 у кожній валюті показу, конвертація TS=SQL I6 з JPY/KRW, allocateMinor I7, store_id-перелік I17, покриття таблиць скиданням демо, settings loader без finance, сканер normalizeAmount/внутрішніх функцій, міграція seq на наявних рядках); оновлені tests/pages/shell-*.test.ts; повний Vitest на PGlite і PostgreSQL 16 (TEST_DATABASE_URL)."
+    },
+    {
+      "id": "WP0-UI",
+      "round": 1,
+      "title": "Спільний інтерфейс фінансів (компоненти, FileInput, токени графіків)",
+      "depends_on": [
+        "WP0"
+      ],
+      "owns_files": [
+        "app/components/finance/** (крім contracts.ts)",
+        "app/ui/FileInput.tsx",
+        "app/ui/index.ts",
+        "app/ui/styles.css (лише розділ «finance»)",
+        "tests/stage6/ui/**"
+      ],
+      "touches_shared": [],
+      "scope": "Компоненти §18.9 (kpi-tile, state-badge, money-value, period-bar, currency-switch, completeness-banner, coverage-note, profit-chart inline SVG зі штрихуванням прогнозу й від'ємними нижче осі, breakdown-bars, sparkline, finance-tabs) строго за пропсами з app/components/finance/contracts.ts; FileInput; токени --ot-chart-* для світлої й темної тем; доступність (role=img, aria-label, фокус), prefers-reduced-motion; відсутнє значення = «—», ніколи 0; детерміноване SSR-форматування через app/lib/format.ts.",
+      "tests": "npm run typecheck; tests/stage6/ui/** (SSR-рендер, «—» для null, таблиця = графік, легенда/стани зі значком); повний Vitest на PGlite."
+    },
+    {
+      "id": "WP1",
+      "round": 1,
+      "title": "Курси: НБУ, ручні курси з версіями, обмін валют, демо-курси, сторінка курсів",
+      "depends_on": [
+        "WP0"
+      ],
+      "owns_files": [
+        "app/modules/fx/** (крім convert.ts, sql.ts, rate-for.server.ts — WP0; разом із jobs.server.ts)",
+        "app/integrations/fx/nbu.server.ts",
+        "app/pages/finance-rates.tsx",
+        "app/i18n/messages/finance-fx.ts",
+        "tests/stage6/fx/**",
+        "tests/fixtures/nbu/**"
+      ],
+      "touches_shared": [],
+      "scope": "Джерело НБУ за OfficialFxRateSource (exchange_site, розбір сирого JSON як десяткових рядків, units/масштаби, calcdate з пробілом, три форми помилок, метали/XDR пропускаються, dollar_info ніколи); єдиний вимикач fx.nbuEnabled для розкладу, кнопки й довантаження (I18), autoFetch лише для розкладу; завдання finance.fx_fetch_scheduled/fx_fetch/fx_backfill; ручні курси з версіями, причиною, finance_change_log з кількістю зачеплених записів і Δ, відмова для закритого місяця; fx_conversions і fx_difference (§5.7, fx_on = дата обміну); генератор демо-курсів для WP11; сторінка курсів із формою обміну валют, таблицею курсів Checkout лише для читання, посиланням на джерело; після ручного курсу — виклик completeFxPendingLayers (заглушка → WP2).",
+      "tests": "npm run typecheck; tests/stage6/fx/** (фікстури сирих відповідей НБУ, G3 і G4, вихідні/свята, запасний курс ≤ 7 днів, відсутність мережі з вимкненим вимикачем, конфлікт fx_rate_conflict, версії ручних курсів); повний Vitest на PGlite і PostgreSQL."
+    },
+    {
+      "id": "WP2",
+      "round": 1,
+      "title": "Собівартість: рушій ковзної середньої, хук оцінки, ручна собівартість, партії, вартість запасів",
+      "depends_on": [
+        "WP0"
+      ],
+      "owns_files": [
+        "app/modules/costing/** (зокрема заглушки hook/backfill/fx-pending/jobs)",
+        "app/integrations/shopify/cost-graphql.ts (документ OtVariantCosts)",
+        "app/pages/finance-costs.tsx",
+        "app/i18n/messages/finance-costs.ts",
+        "tests/stage6/costing/**",
+        "app/modules/production/batches.server.ts",
+        "app/modules/production/calc.ts",
+        "app/modules/packaging/materials.server.ts",
+        "app/modules/warehouse-analytics/queries.server.ts",
+        "app/modules/warehouse-analytics/export.server.ts",
+        "app/pages/warehouse-analytics.tsx",
+        "app/i18n/messages/warehouse-analytics.ts",
+        "docs/telegram-warehouse-readiness.md (лише §1.2, раунд 1)",
+        "tests/stage5/readiness-docs-scripts.test.ts",
+        "tests/stage5/analytics-db.test.ts",
+        "tests/stage5/analytics-calc.test.ts",
+        "tests/stage5/seed-production-history.test.ts (раунд 1)",
+        "tests/stage5/production.test.ts",
+        "tests/stage5/packaging-materials.test.ts",
+        "tests/stage5/export-production.test.ts"
+      ],
+      "touches_shared": [
+        "docs/telegram-warehouse-readiness.md — другий власник WP10 (§5) у раунді 5",
+        "tests/stage5/seed-production-history.test.ts — другий власник WP11 у раунді 6"
+      ],
+      "scope": "Чистий рушій step() (§6.3): невідомі/дефіцитні/брак-шари, повернення покупця з парою return_defect (обидва записи етапу 5 → однакові записи), порядок оцінки повернень (consume відомі → невідомі як return_without_cost, пов'язаний із продажем → stdcogs → середня → шар), defect_mark створює шар браку, defect_repair повертає вартість FIFO + inventory_gain, defect_writeoff закриває шари, вихід тестового замовлення; valueInsertedMovements у порядку (stock_item_id, seq), C0; довантаження за seq під VALUATION_LOCK; rebuildValuationForDemo (лише демо, за created_at, seq); ручна собівартість (масово модель×колір, з Shopify OtVariantCosts + точна формула оцінки у своєму тесті), завершення «до залишку»/«до вже проданих» (sale_completion без *_after); fx_pending; revalueBatchLines (ціль = unit_cost×produced + allocateMinor частки extra; batchCostSummary.lines[].producedValue; частка в пулі r = Π(known_after/known_before) за виходами після seq надходження; розподіл решти за видами виходів; ключ adj:<movementId>:v<n>); «Списати невикористані витрати партії» (рядок finance_expenses category inventory_loss + production_batch_id + запис production_cancelled); вартість запасів на дату (остання оцінка, що змінює пул, з occurred_on ≤ D); історія собівартості (до→після в finance_change_log); «Вартість запасу» аналітики складу й CSV — з рушія; оновлення правила COGS у docs/telegram-warehouse-readiness.md §1.2 і його тесту; сторінка «Собівартість».",
+      "tests": "npm run typecheck; tests/stage6/costing/** (G5 усі підвипадки включно з А–В і поверненнями (а)/(б), G18, I1, I2, I9 довантаження = покроково), оновлені тести етапу 5 зі списку; повний Vitest на PGlite і PostgreSQL (два паралельні applyMovements однієї позиції + довантаження)."
+    },
+    {
+      "id": "WP3",
+      "round": 1,
+      "title": "Синхронізація фінансів Shopify (документи, факти, звірка, завдання, webhooks)",
+      "depends_on": [
+        "WP0"
+      ],
+      "owns_files": [
+        "app/integrations/shopify/finance-graphql.ts (документи; константи від WP0)",
+        "app/modules/finance-sync/** (зокрема jobs.server.ts)",
+        "tests/stage6/finance-sync/**",
+        "tests/stage6/fixtures/shopify-finance/**",
+        "app/modules/shopify-sync/webhooks.server.ts",
+        "app/modules/shopify-sync/sync.server.ts",
+        "app/modules/shopify-sync/mappers.ts",
+        "app/modules/inventory-sync/returns.server.ts",
+        "tests/stage5/inventory-sync-returns.test.ts",
+        "tests/stage2/sync.test.ts",
+        "tests/stage2/mappers.test.ts",
+        "tests/stage2/fixtures.ts",
+        "docs/shopify-test-server.md"
+      ],
+      "touches_shared": [],
+      "scope": "Документи OtOrderFinance (382 з transactionsCount і fulfillments.trackingInfo), OtOrderAgreements (558), OtAgreementSales (606), OtOrderRefunds (666), OtOrdersUpdatedSince (102) + точні формули у своєму тесті; строгий parseShopifyMoney (пошкоджене → null, не 0); факти order_shopify_finance/order_sales/транзакції/комісії/повернення/спори; transactions_truncated лише при count > 20; зовнішні номери накладних через recordExternalWaybills (fulfillment-refresh не змінюється); звірка RC1–RC5 (RC1, RC4 — кандидати ▲, RC4 лише PRODUCT; RC2/RC3/RC5 — підтверджені → partial через order_finance); завдання finance.sync_order, finance.reconcile(_scheduled), finance.backfill_orders (одноразово, курсор, старші 60 днів → order_unreadable без запиту, початковий watermark), повторні читання customerJourneySummary 1/6/24 год (≤ 3); webhooks REFUNDS_CREATE (id з order_id) і ORDERS_EDITED (order_edit.order_id, до правила ORDERS_*); синхронізація етапу 2 зберігає shopify_test і requires_shipping; current_quantity відвантажених без заміни позицій; звірка повернень етапу 5 — з order_refund_lines (RETURN + restocked), регресія NO_RESTOCK; розділ «Етап 6» у docs/shopify-test-server.md. Виклик syncOrderFinance — заглушка до WP4.",
+      "tests": "npm run typecheck; tests/stage6/finance-sync/** (імітація Admin API, costCheckedAdmin ≤ 950, G2 як фікстура RC4 без розбіжності, повтор webhook без нових рядків, backfill, journey ready=false→true, NO_RESTOCK регресія через справжній шлях синхронізації); повний Vitest на PGlite і PostgreSQL (два паралельні finance.sync_order одного замовлення)."
+    },
+    {
+      "id": "WP6",
+      "round": 1,
+      "title": "Ручні витрати, правила комісій, сума періоду замість прогнозу, закриття місяця",
+      "depends_on": [
+        "WP0"
+      ],
+      "owns_files": [
+        "app/modules/expenses/**",
+        "app/modules/finance/periods/**",
+        "app/pages/finance-expenses.tsx",
+        "app/pages/finance-periods.tsx",
+        "app/i18n/messages/finance-expenses.ts",
+        "tests/stage6/expenses/**",
+        "tests/stage6/periods/**"
+      ],
+      "touches_shared": [],
+      "scope": "Витрати й доходи (таблиця категорій і прив'язки до замовлення/випадку повернення §10.1, CHECK-правила, версії supersedes_id, розподіл по днях allocateMinor, анулювання будь-якого рядка finance_expenses зі сторно за F2, відмова для закритого місяця); return_shipping_cost/return_handling з обов'язковим замовленням; сума періоду: типово covers_forecast для збігу виміру, «окрема» лише з причиною, розподіл лише між замовленнями без фактичного складника, finance_expense_allocations, I16; правила комісій шлюзів (незмінні рядки); підтвердження «упаковку обліковано загальною сумою» для місяця; чек-лист закриття (■ усі замовлення final і курси для всіх валют показу; ▲; ☐ з податками), закриття/повторне відкриття під FINANCE_PERIOD_LOCK, остаточні знімки в кожній валюті показу через buildReportData (заглушка → WP8) і saveReportSnapshot; сторінки витрат і місяців.",
+      "tests": "npm run typecheck; tests/stage6/expenses/** (G7, G13, I16, G11b сторно в EUR), tests/stage6/periods/** (G11 у частині закриття, відмова записів у закритий місяць, I12); повний Vitest на PGlite і PostgreSQL (закриття паралельно з витратою; той самий operationId двічі)."
+    },
+    {
+      "id": "WP7",
+      "round": 1,
+      "title": "Партнерська програма",
+      "depends_on": [
+        "WP0"
+      ],
+      "owns_files": [
+        "app/modules/partners/**",
+        "app/pages/finance-partners.tsx",
+        "app/pages/finance-partner.tsx",
+        "app/i18n/messages/partners.ts",
+        "tests/stage6/partners/**"
+      ],
+      "touches_shared": [],
+      "scope": "Партнери, коди (discount_code / referral, дійсність на дату), ставки з датою дії; атрибуція (чиста: усі Order.discountCodes, реферальний лише при ready=true, неоднозначність → partner_attribution_ambiguous, ручні рішення не перезаписуються); база = max(0, min(P, P + від'ємні ADJUSTMENT/UNKNOWN повернень)), скасування до 0 (Σ продажів ≤ 0 або REFUNDED), chargeback зменшує базу на нетто-втрату або повне скасування; події accrual/adjustment/cancellation з ключами pc:<order>:<partner>:<n>, стани (виводяться при читанні), утримання; виплати (operation_id, FIFO, аванс з підтвердженням, анулювання), partner_payout_memo; фіксовані оплати partner_fixed_fee; ефективність і окупність (§9.6); функція бажаної комісії для WP4; сторінки.",
+      "tests": "npm run typecheck; tests/stage6/partners/** (G1 партнер, G6 від'ємний баланс, G10/G10b/G10c база, G19 окупність, I10); повний Vitest на PGlite і PostgreSQL (дві виплати одному партнеру послідовно)."
+    },
+    {
+      "id": "WP9",
+      "round": 1,
+      "title": "Розділ «Повернення»",
+      "depends_on": [
+        "WP0"
+      ],
+      "owns_files": [
+        "app/modules/returns/**",
+        "app/pages/returns.tsx",
+        "app/pages/return-detail.tsx",
+        "app/i18n/messages/returns.ts",
+        "tests/stage6/returns/**"
+      ],
+      "touches_shared": [],
+      "scope": "Випадки order_returns/order_return_lines (види, статуси, причини, маскована примітка); внутрішня syncReturnCasesForOrder (з повернень коштів RETURN і надходжень customer_return, ідемпотентно за source_key) — викликає WP4; CARRIER_RETURN_CODES з ключем перевізника (nova_post 102/103/131/132, test TEST-RETURN) як підказки при читанні; список і деталь з повною історією замовлення; суми лише власнику (loader null працівнику); кнопка «Додати витрату на повернення» — посилання на форму WP6 з заповненими полями; статистика з покриттям (частка, причини, моделі, країни, витрати на повернення = return_shipping_cost + return_handling, дні доставка→повернення).",
+      "tests": "npm run typecheck; tests/stage6/returns/** (автостворення ідемпотентно, підказки за перевізником, працівник без сум, статистика з покриттям); повний Vitest на PGlite."
+    },
+    {
+      "id": "WP12a",
+      "round": 1,
+      "title": "Незалежна еталонна модель і дані золотих випадків",
+      "depends_on": [
+        "WP0"
+      ],
+      "owns_files": [
+        "tests/stage6/reference/**"
+      ],
+      "touches_shared": [],
+      "scope": "Простий TS над сирими фактами з власною арифметикою BigInt, БЕЗ імпорту з app/: журнал, повнота, P&L, картка замовлення, статистика доставки за накладними, рейтинги з розподілом, середній чек/прибуток, рентабельності з порогом 90 %, прогноз §12.3, вартість запасів на дату, окупність партнера, конвертація з 0-знаковими валютами; вхідні дані й очікувані значення G1–G19 (числа з §20.1) як дані для WP12b; самоперевірка моделі на цих числах.",
+      "tests": "tests/stage6/reference/** (модель відтворює всі числа G1–G19 точно); повний Vitest на PGlite."
+    },
+    {
+      "id": "WP4",
+      "round": 2,
+      "title": "P&L замовлення: syncOrderFinance, картка, список замовлень",
+      "depends_on": [
+        "WP0",
+        "WP0-UI",
+        "WP1",
+        "WP2",
+        "WP3",
+        "WP6",
+        "WP7",
+        "WP9"
+      ],
+      "owns_files": [
+        "app/modules/order-finance/** (зокрема sync.server.ts — заглушка WP0)",
+        "app/components/order-finance/**",
+        "app/pages/finance-orders.tsx",
+        "app/i18n/messages/finance-orders.ts",
+        "tests/stage6/order-finance/**",
+        "app/pages/order-detail.tsx",
+        "tests/pages/order-detail.test.ts"
+      ],
+      "touches_shared": [],
+      "scope": "syncOrderFinance (внутрішня, без перевірки актора, під FINANCE_ORDER_LOCK): визнання (recognized_on + recognized_at, основа), SALE_CATEGORY_MAP (повернення до визнання → sales_* нетто), R1–R7 з fx_on і політикою rateDatePolicy (D-25), пізні записи й сторно за F2; складники й стани (доставка обов'язкова для замовлень із requires_shipping ≠ false; без накладної missing no_waybill; DDP за знімком відправлення; RC partial; not_applicable лише за §2.6); прогнози (order_finance_forecasts) і заморожені shipping_forecast_snapshots (carrier_reported → country_average за накладними з фактом ≥ 3 за 90 днів → owner_table → none); stdcogs з кількістю при визнанні; позначки власника (платить отримувач, без доставки, без комісії, підтвердити суми без податків); chargeback (брутто/повернено/ПДВ, allocateMinor нетто/податок, D-26); проведення часток WP6; події партнера через функцію WP7; випадки WP9; тестові замовлення (excluded, inventory_loss test_order) і перерахунок при includeTestOrders; needs_review; картка «Фінанси замовлення» з нетто-рядками (§18.4) у валюті звітності; список finance/orders із пошуком і фільтрами; інтеграція в order-detail (одне поле loader null працівнику, один диспетчер дій).",
+      "tests": "npm run typecheck; tests/stage6/order-finance/** (G1 рядки картки, G1b, G2, G8, G8b, G10/G10b, G11 пізні записи, G12, I3, I4, I13, працівник: finance=null, внутрішні виклики з дій працівника успішні); повний Vitest на PGlite і PostgreSQL (паралельні синхронізації одного замовлення; передача двох замовлень з одним варіантом + коригування партії без взаємоблокувань)."
+    },
+    {
+      "id": "WP5",
+      "round": 3,
+      "title": "Доставка: оцінки при створенні, імпорт рахунків і специфікацій, зіставлення, розбіжності, статистика",
+      "depends_on": [
+        "WP4"
+      ],
+      "owns_files": [
+        "app/modules/shipping-costs/**",
+        "app/modules/finance-import/**",
+        "workers/xlsx-parse.mjs",
+        "app/pages/finance-shipping.tsx",
+        "app/pages/finance-shipping-import.tsx",
+        "app/pages/finance-shipping-invoice.tsx",
+        "app/pages/finance-shipping-sample.tsx",
+        "app/i18n/messages/finance-shipping.ts",
+        "tests/stage6/shipping/**",
+        "tests/stage6/import/**",
+        "app/integrations/carriers/types.ts",
+        "app/integrations/carriers/nova-post/mapping.ts",
+        "app/integrations/carriers/nova-post/adapter.server.ts",
+        "app/integrations/carriers/test-carrier.ts",
+        "app/modules/shipments/waybill.server.ts",
+        "tests/stage3/nova-post-adapter.test.ts",
+        "tests/stage3/nova-post-mapping.test.ts"
+      ],
+      "touches_shared": [],
+      "scope": "CreatedShipment.reportedCost, розбір cost Нової пошти (валюта припущена), вигадана вартість тестового перевізника, markCreated пише shipment_cost_estimates і service_code; імпорт у 4 кроки без збереження файлу: ліміт 10 МБ, магічні байти, zip-guard за фактичними байтами, Worker за path.join(process.cwd(), 'workers/xlsx-parse.mjs') з тайм-аутом 15 с, CSV utf-8/cp1251 і явний max_record_size, пошук заголовка, профілі колонок з версіями; види документів invoice/specification/credit_note, parent_invoice_id, один документ проводить на номер (специфікація > рядки рахунку > підсумок; сторно нижчого), control_total і invoice_total_mismatch, схожість ≥ 50 % → similar_document (блок); рядки без номера → shipping_unallocated з показом у кроці 3; нормалізація номерів (дефіси зберігаються, експонента → invalid_number); зіставлення зі shipments і order_external_waybills; розбіжності §7.5 (зокрема weight_mismatch, shipping_loss, manual_cost_exists для мита); 4 рівні захисту від повторного імпорту; збереження/заміна/анулювання/ручне зіставлення через syncOrderFinance; статистика за накладними §7.7 з основою прогнозу й чесними обмеженнями робочого режиму; генератор демо-зразка (лише демо).",
+      "tests": "npm run typecheck; tests/stage6/import/** (G9 усі підвипадки (а)–(л), ворожі XLSX на закріпленій версії: бомба, неправдиві розміри, 20 МБ пробілів, 1 млн рядків — відмова або тайм-аут ≤ 15 с без блокування циклу подій; Worker і під Vitest, і на зібраному сервері), tests/stage6/shipping/** (G15); повний Vitest на PGlite і PostgreSQL (два паралельні збереження того самого рахунку)."
+    },
+    {
+      "id": "WP8",
+      "round": 4,
+      "title": "Аналітика бізнесу й фінансова панель (ПК, планшет, телефон), віджет «Головної»",
+      "depends_on": [
+        "WP0-UI",
+        "WP4",
+        "WP5"
+      ],
+      "owns_files": [
+        "app/modules/finance-analytics/** (зокрема report-data.server.ts — заглушка WP0)",
+        "app/pages/finance.tsx",
+        "app/pages/finance-pnl.tsx",
+        "app/pages/analytics.tsx",
+        "app/i18n/messages/finance-dashboard.ts",
+        "app/i18n/messages/analytics.ts",
+        "tests/stage6/analytics/**",
+        "app/pages/dashboard.tsx",
+        "tests/pages/dashboard-stage5.test.ts"
+      ],
+      "touches_shared": [],
+      "scope": "Агрегатор P&L за відрізками й станами повноти (Факт / ≈ Прогноз, «Без повних даних», без курсу окремо), діапазони з закритими місяцями — зі знімків у валюті показу, відкриті — наживо (I15); правило «Чистий прибуток» через profitLabelFor; GP з коригуваннями партій; рентабельність замовлень і періоду з порогом 90 %; середній чек факт / «≈ з оцінками»; порівняння періодів (Δ, Δ %); рейтинги товарів і країн (валовий точно, з розподілом allocateMinor), моделі/кольори/колекції; продажі за датою замовлення; повернення (дані WP9); доставка й логістика (статистика WP5, обмеження підписано); автоматизація; прогноз §12.3 (прибуток лише коли всі категорії мають прогноз); панель з розкладками ≥1024 / 768–1023 / 320–390; віджет «Головної» (finance=null працівнику); buildReportData для знімків.",
+      "tests": "npm run typecheck; tests/stage6/analytics/** (G14, G14b, G16, G17 обидві гілки, I5 проти моделі WP12a для кожної вкладки, I11 жодного фінансового значення працівнику, переадресація /analytics); повний Vitest на PGlite і PostgreSQL."
+    },
+    {
+      "id": "WP10",
+      "round": 5,
+      "title": "Звіти, знімки, експорт XLSX/CSV, команди для Telegram, дані для ШІ, налаштування фінансів",
+      "depends_on": [
+        "WP8"
+      ],
+      "owns_files": [
+        "app/modules/finance-reports/** (зокрема jobs.server.ts)",
+        "app/pages/finance-reports.tsx",
+        "app/pages/finance-export.tsx",
+        "app/pages/finance-settings.tsx",
+        "app/i18n/messages/finance-reports.ts",
+        "app/i18n/messages/finance-commands.ts",
+        "docs/finance-readiness.md",
+        "tests/stage6/reports/**",
+        "app/modules/assistant/tools.server.ts",
+        "tests/stage4/assistant-tools.test.ts",
+        "app/integrations/notifications/types.ts",
+        "docs/ai-whatsapp-readiness.md",
+        "docs/telegram-warehouse-readiness.md (лише §5 «Конфіденційність», раунд 5)"
+      ],
+      "touches_shared": [
+        "docs/telegram-warehouse-readiness.md — перший власник WP2 (§1.2) у раунді 1"
+      ],
+      "scope": "Знімки (ручні, за розкладом finance.snapshot_scheduled/finance.snapshot, при закритті — через WP6), rates_used і data_sha256 без generatedAt, «змінено після формування» перерахунком і версіями курсів; експорт усіх наборів FINANCE_EXPORT_DATASETS (§13.2, зокрема вкладки аналітики, invoice_lines, partner_performance; стовпці курсів X і валюти звітності, id і версії рядків fx_rates; CSV через buildCsv/csvAmount, XLSX write-excel-file без формул, дати текстом за Києвом; ліміт 50 000; аудит без сум); книга accounting; FINANCE_COMMAND_NAMES з перевіркою дозволу й ролі owner, тексти formatFinanceCommandOutcome і formatFinanceReportText (uk/en, «—» для відсутнього, без PII/імен партнерів/номерів накладних); audience/requiredPermission у контракті сповіщень, cost_overrun — етап 8; міст FINANCE_TOOLS (risk read, finance.view); FinanceAnalystDatasetV1 з fxRatesUsed; docs/finance-readiness.md + тест переліку; правило §5 у docs/telegram-warehouse-readiness.md; сторінки звітів, експорту, налаштувань фінансів (з історією змін).",
+      "tests": "npm run typecheck; tests/stage6/reports/** (заголовки експорту no-store/attachment, клітинки = + - @ у XLSX текстом, у CSV з префіксом, від'ємні суми числами, жоден ключ набору ШІ не збігається з name|email|phone|address…, підроблений працівник відхиляється в командах і інструментах, текст звіту закритого демо-місяця, документ перелічує кожну команду й набір); оновлений tests/stage4/assistant-tools.test.ts; повний Vitest на PGlite і PostgreSQL (гонка знімків — унікальна версія)."
+    },
+    {
+      "id": "WP11",
+      "round": 6,
+      "title": "Демо-дані фінансів",
+      "depends_on": [
+        "WP1",
+        "WP2",
+        "WP3",
+        "WP4",
+        "WP5",
+        "WP6",
+        "WP7",
+        "WP8",
+        "WP9",
+        "WP10"
+      ],
+      "owns_files": [
+        "app/db/seed/demo-finance.server.ts (заглушка WP0)",
+        "app/db/seed/demo-finance-data.ts",
+        "app/db/seed/fixtures/demo-carrier-invoice-1.ts",
+        "tests/stage6/demo/**",
+        "tests/stage5/demo-and-pages.test.ts",
+        "tests/stage5/seed-sales-history.test.ts",
+        "tests/stage5/seed-production-history.test.ts (раунд 6, лише очікування)"
+      ],
+      "touches_shared": [
+        "tests/stage5/seed-production-history.test.ts — перший власник WP2 у раунді 1"
+      ],
+      "scope": "seedDemoFinance за §19 (ідемпотентно, детерміновані id, дати від ctx.now() за Києвом): магазин і налаштування, демо-курси (генератор WP1), правила комісій, ручна собівартість, фінансові властивості наявних демо-замовлень за номером (шлюзи, знижки з записом цін зі знижкою в уже вставлені позиції, коди, GBP, повернення, спір, тестове, «поза застосунком без трек-номера») — без змін demo-data.ts і seed.server.ts; демо-факти Shopify через той самий syncOrderFinance; демо-відправлення історії (тестовий перевізник, TEST-RETURN, скасоване, DDP); rebuildValuationForDemo; партія з ціною, зміненою після 40 % продажів; ремонт браку; рахунок через справжній сервіс імпорту з рядкового модуля фікстури (специфікація до рахунку з підсумком, amount_vs_forecast, weight_mismatch, customs_duty, незіставлений, без номера, дубль); витрати, партнери, обмін валюти; закритий позаминулий місяць зі знімками в кожній валюті показу; оновлення очікувань тестів етапу 5 зі списку.",
+      "tests": "npm run typecheck; tests/stage6/demo/** (повторне заповнення дає ті самі числа, скидання видаляє все, закритий місяць має «Чистий прибуток», кожен шлях імпорту покрито); повний Vitest на PGlite і PostgreSQL."
+    },
+    {
+      "id": "WP12b",
+      "round": 7,
+      "title": "Перевірка й документи: золоті випадки, інваріанти, PostgreSQL, E2E, документація",
+      "depends_on": [
+        "WP0",
+        "WP0-UI",
+        "WP1",
+        "WP2",
+        "WP3",
+        "WP4",
+        "WP5",
+        "WP6",
+        "WP7",
+        "WP8",
+        "WP9",
+        "WP10",
+        "WP11",
+        "WP12a"
+      ],
+      "owns_files": [
+        "tests/stage6/golden/**",
+        "tests/stage6/invariants/**",
+        "tests/stage6/pg/**",
+        "scripts/e2e-stage6.mjs",
+        "docs/stage6-testing.md",
+        "docs/stage6-design.md (лише §24)",
+        "ROADMAP.md",
+        "CLAUDE.md",
+        "README.md",
+        "scripts/e2e-stage5.mjs (раунд 7, регресія після демо-даних)"
+      ],
+      "touches_shared": [
+        "scripts/e2e-stage5.mjs — перший власник WP0 (рядки меню) у раунді 0"
+      ],
+      "scope": "Золоті G1–G19 проти застосунку (дані й очікування — з WP12a); інваріанти I1–I19 (генератор із зерном, без нової залежності); набір PostgreSQL §20.3; E2E етапу 6 (§20.6: власник 1280/1024/820, працівник, телефони 320/375/390 включно з аналітикою, собівартістю, курсами, звітами; англійська; незалежний перерахунок із CSV; монітор консолі/гідратації/HTTP = 0); регресія E2E етапу 5; docs/stage6-testing.md (демо + тестовий магазин: RC1–RC5, комісії, завантаження файлу у вбудованому застосунку, scope, includeTestOrders, повторна перевірка змін етапів 2–5); §24 цього документа; ROADMAP (журнал PR #5 з кроку 0, розділ «Зміни в коді попередніх етапів (лише в гілці етапу 6)»); CLAUDE.md (розділ «Етап 6»); README. Чесні формулювання: лише чотири позначки стану.",
+      "tests": "npm run typecheck; повний Vitest на PGlite і PostgreSQL 16; npm run build; npm run test:e2e:stage6 і npm run test:e2e:stage5 на свіжому демо; підсумкові кількості фіксуються в §24."
+    }
+  ]
+}

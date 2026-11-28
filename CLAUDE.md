@@ -41,6 +41,7 @@ app/
     packing/      етап 5: черга пакування, сканування, «Запаковано», друк, лист комплектації, список передачі
     warehouse/    етап 5: операції складу (надходження, брак, інвентаризація), команди для Telegram/ШІ
     warehouse-analytics/ етап 5: аналітика складу, прогноз і рекомендації партій, CSV-експорт
+    finance/ fx/ costing/ finance-sync/ expenses/ partners/ returns/ order-finance/  етап 6 (у роботі; див. «Етап 6»)
   integrations/   адаптери зовнішніх API за інтерфейсами
     carriers/     CarrierAdapter + тестовий перевізник (sandbox) + заглушка Nova Global
     shopify/      ShopifyGateway (демо-шлюз нічого не надсилає; робочий — етап 2)
@@ -185,6 +186,28 @@ tests/            unit + інтеграційні тести (PGlite)
   (db/seed/demo-history.server.ts); кінцеві залишки ті самі, `initializeInventory` не змінено — docs/stage5-design.md §13.
 - Тести: `tests/stage5`, `tests/pages` (PGlite; PostgreSQL — `TEST_DATABASE_URL`, тести блокувань лише там); імітація
   Admin API — `tests/stage5/inventory-sync-fixtures.ts`. E2E — `npm run test:e2e:stage5`, лише демо.
+
+## Етап 6 (фінанси й аналітика) — У РОБОТІ, ПРИЗУПИНЕНО 2026-11-28
+- ПЕРШИМ прочитай `DEVELOPMENT_CHECKPOINT.md` (стан, відкриті знахідки, наступний крок, як відновити роботу).
+  Гілка `claude/stage-6-finance-analytics`. Не продовжуй без команди власника; до етапу 7 — лише з його дозволу.
+- Джерело правил — `docs/stage6-design.md` (дуже довгі рядки: `grep -n '^#'`, `sed -n`); «МАЄ/НІКОЛИ» — обов'язкові й
+  покриваються тестами. Звіти раундів (точні API, ключі, відхилення) — `docs/stage6-handoffs/` (README там).
+- Робота пакетами з суворою власністю файлів (`docs/stage6-handoffs/work-packages.json`, §21): R0 WP0 → R1 (WP0-UI,
+  WP1, WP2, WP3, WP6, WP7, WP9, WP12a) → CI1 → R2 WP4 → CI2 → R3 WP5 → R4 WP8 → R5 WP10 → R6 WP11 → R7 WP12b → огляди §20.7.
+- Інваріанти: журнал `finance_entries` змінюється лише через `postEntries`/сторно (F2, ключі `<base>:g<n>`, ніколи UPDATE
+  сум); внутрішні функції запису (F8) не перевіряють актора й не повертають гроші — реєстр
+  `app/modules/finance/core/contracts.ts` (`INTERNAL_POSTING_FUNCTIONS`, `INTERNAL_ONLY_MODULES`, `INTERNAL_JOB_MODULES`),
+  сторінки/маршрути/команди їх не імпортують (тест access-scanner); сервіси читання/керування — `requireFinance` першим
+  рядком; фінанси — лише власник (`finance.view`/`finance.manage`), працівник отримує `null`/403.
+- Відсутні гроші НІКОЛИ не стають 0 (стани actual/partial/forecast/missing/zero_confirmed/not_applicable); прогноз і факт —
+  окремі числа («≈ Прогноз»); «Чистий прибуток» — лише для закритого місяця з усіма витратами.
+- Порядок блокувань §17.8/F10: замовлення → … → FINO; цикл по кількох замовленнях в одній транзакції — спершу
+  `lockFinanceOrders` (або `syncOrderFinanceMany`), ніколи новий FINO після синхронізації замовлення.
+- Тести, що запускають справжній WP4, не вставляють `order_finance`/прогнози вручну — шаблон `realOrder`/`ensureFeeRule`
+  (`tests/stage6/expenses/helpers.ts`), золоті випадки — проти еталонної моделі `tests/stage6/reference/model`.
+- Збірка паралельно з іншими виконавцями — `flock /tmp/stage6-build.lock npm run build`. Тести PostgreSQL —
+  `service postgresql start`, `TEST_DATABASE_URL=<локальний PostgreSQL>` (у кожного файлу власна тимчасова база).
+- Нічого з етапу 6 не перевірено на реальному Shopify, НБУ, Nova Post чи основному магазині.
 
 ## Нотатки для наступних етапів
 - Етап 2: Dev Dashboard → Custom Distribution, `shopify app config link`, мінімальні scopes (план у `shopify.app.toml`),

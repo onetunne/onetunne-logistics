@@ -1,0 +1,68 @@
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { financeExpenseAllocations, orderFinance } from "~/db/schema";
+import { coveringStatusForOrder } from "~/modules/expenses/allocation.server";
+import { createExpense, replaceExpense, voidExpense, type ExpenseInput } from "~/modules/expenses/expenses.server";
+import { parseOrderComponents } from "~/modules/finance/core/states";
+import { isForecastCounted } from "~/modules/order-finance/components";
+import { syncOrderFinance } from "~/modules/order-finance/sync.server";
+import { SYSTEM_ACTOR } from "~/domain/permissions";
+import type { TestEnv } from "./helpers";
+import { ctxAt, ensureFeeRule, op, openEnv, realOrder } from "./stage6/expenses/helpers";
+
+let env: TestEnv;
+const NOW = "2026-12-03T10:00:00Z";
+beforeAll(async () => {
+  env = await openEnv();
+  await ensureFeeRule(env, "paypal", { percent: "3" });
+});
+afterAll(async () => {
+  await env.close();
+});
+const fees = (over: Partial<ExpenseInput>): ExpenseInput => ({
+  operationId: op(),
+  category: "payment_fees",
+  amount: "7,00",
+  currency: "EUR",
+  dateMode: "single",
+  expenseDate: "2026-10-31",
+  gateway: "paypal",
+  ...over,
+});
+const feesOf = async (orderId: string) => {
+  const [f] = await env.handle.db.select().from(orderFinance).where(eq(orderFinance.orderId, orderId));
+  return parseOrderComponents(f!.components)?.fees ?? null;
+};
+
+describe("void / replace of a period sum with a share on an OPEN order", () => {
+  it("voidExpense: the open order's fees component should return to the rule forecast", async () => {
+    const db = env.handle.db;
+    const o = await realOrder(db, { placedOn: "2026-10-05", gateway: "paypal", state: "open", payments: [{ gateway: "paypal", amount: "100.00" }] });
+    expect(await feesOf(o)).toMatchObject({ state: "forecast", basis: "fee_rule", hasForecast: true });
+    const r = await createExpense(ctxAt(env, NOW), fees({ amount: "4,00" }));
+    expect(r).toMatchObject({ allocatedOrders: 1 });
+    expect(await feesOf(o)).toMatchObject({ state: "forecast", basis: "allocated", hasForecast: false });
+    expect(isForecastCounted("fees", await feesOf(o))).toBe(false);
+    await voidExpense(ctxAt(env, NOW), { expenseId: r.id, reason: "wrong" });
+    const stored = await feesOf(o);
+    console.log("after void, stored:", JSON.stringify(stored), "counted:", isForecastCounted("fees", stored));
+    console.log("live covering:", JSON.stringify(await coveringStatusForOrder(db, o, { mode: "demo" })));
+    await db.transaction((tx) => syncOrderFinance(tx, SYSTEM_ACTOR, o));
+    console.log("after a fresh sync:", JSON.stringify(await feesOf(o)));
+    expect(stored).toMatchObject({ basis: "fee_rule", hasForecast: true });
+  });
+
+  it("replaceExpense moving the sum to another month: the old share's open order should be resynced", async () => {
+    const db = env.handle.db;
+    const o = await realOrder(db, { placedOn: "2026-08-05", gateway: "paypal", state: "open", payments: [{ gateway: "paypal", amount: "100.00" }] });
+    const r = await createExpense(ctxAt(env, NOW), fees({ amount: "4,00", expenseDate: "2026-08-31" }));
+    expect(r).toMatchObject({ allocatedOrders: 1 });
+    expect(await feesOf(o)).toMatchObject({ basis: "allocated" });
+    const shares = await db.select().from(financeExpenseAllocations).where(eq(financeExpenseAllocations.expenseId, r.id));
+    expect(shares.map((s) => s.orderId)).toEqual([o]);
+    await replaceExpense(ctxAt(env, NOW), { ...fees({ amount: "4,00", expenseDate: "2026-07-31" }), expenseId: r.id, reason: "wrong month" });
+    const stored = await feesOf(o);
+    console.log("after replace, stored:", JSON.stringify(stored), "counted:", isForecastCounted("fees", stored));
+    expect(stored).toMatchObject({ basis: "fee_rule", hasForecast: true });
+  });
+});
