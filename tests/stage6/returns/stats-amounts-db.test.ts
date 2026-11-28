@@ -17,6 +17,9 @@ import { ForbiddenError, makeActor, SYSTEM_ACTOR } from "~/domain/permissions";
 import { activeEntryRefs, postEntries, reverseEntry, type EntryInput } from "~/modules/finance/core/entries.server";
 import { makeEntryInput } from "~/modules/finance/core/fakes";
 import { saveFinanceSettings } from "~/modules/finance/core/settings.server";
+import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
+import { markOrderUnreadable } from "~/modules/finance-sync/facts.server";
+import { syncOrderFinance } from "~/modules/order-finance/sync.server";
 import { loadReturnAmounts } from "~/modules/returns/amounts.server";
 import { updateReturnCase } from "~/modules/returns/cases.server";
 import { returnExportRows } from "~/modules/returns/export.server";
@@ -39,15 +42,37 @@ let d: TestOrder;
 let aCase = "";
 let dCase = "";
 
-async function recognize(order: TestOrder, on: string, components: Record<string, unknown> = {}) {
-  await env.handle.db.insert(orderFinance).values({
-    orderId: order.orderId,
-    state: "recognized",
-    recognizedOn: on,
-    recognizedAt: new Date(`${on}T08:00:00Z`),
-    shopCurrency: "EUR",
-    components: components as never,
-  });
+/**
+ * Визнання й «відомі дані повернень» — СПРАВЖНІМИ потоками (CI2): продаж угоди замовлення (демо-факт, як WP11) і
+ * syncOrderFinance (WP4) — визнання з доказу (передача відправлення, інакше дата оформлення для вже виконаного);
+ * `unreadable` — WP3 markOrderUnreadable (замовлення не прочитано): виручка «немає даних» (order_unreadable), поза
+ * знаменником частки повернень. Перевіряє, що WP4 визнав замовлення саме цією датою.
+ */
+async function recognize(order: TestOrder, on: string, how: "sales" | "unreadable" = "sales") {
+  const db = env.handle.db;
+  if (how === "sales") {
+    await db.insert(orderSales).values({
+      orderId: order.orderId,
+      shopifySaleId: `gid://shopify/Sale/${randomUUID()}`,
+      agreementId: `gid://shopify/OrderAgreement/${randomUUID()}`,
+      agreementKind: "order",
+      happenedAt: new Date(`${on}T07:00:00Z`),
+      actionType: "ORDER",
+      lineType: "PRODUCT",
+      totalAmount: "100.00",
+      totalTax: "0.00",
+      currency: "EUR",
+      pTotalAmount: "100.00",
+      pTotalTax: "0.00",
+      pCurrency: "EUR",
+      source: "demo",
+    });
+  }
+  await db.transaction((tx) =>
+    how === "unreadable" ? markOrderUnreadable(tx, SYSTEM_ACTOR, { orderId: order.orderId, storeId: DEFAULT_STORE_ID, now: new Date(NOW) }).then(() => undefined) : syncOrderFinance(tx, SYSTEM_ACTOR, order.orderId),
+  );
+  const [f] = await db.select().from(orderFinance).where(eq(orderFinance.orderId, order.orderId));
+  expect(f, "order_finance by WP4").toMatchObject({ state: "recognized", recognizedOn: on });
 }
 
 async function post(order: TestOrder | null, e: Partial<EntryInput>) {
@@ -213,6 +238,7 @@ beforeAll(async () => {
   const b = await insertOrder(db, {
     variants: [{ variantId: plain.variantId }],
     country: "PL",
+    placedAt: "2026-10-10T08:00:00Z",
   });
   await recognize(b, "2026-10-10");
   const key = await post(b, {
@@ -231,22 +257,15 @@ beforeAll(async () => {
   const c = await insertOrder(db, {
     variants: [{ variantId: plain.variantId }],
     country: "PL",
+    placedAt: "2026-10-15T08:00:00Z",
   });
-  await recognize(c, "2026-10-15", {
-    revenue: {
-      state: "missing",
-      reason: "order_unreadable",
-      basis: null,
-      hasForecast: false,
-      actual: [],
-      required: true,
-    },
-  });
+  await recognize(c, "2026-10-15", "unreadable");
 
   // D (UA): визнано, лише надходження повернення (1 придатна + 1 пошкоджена), без вручення.
   d = await insertOrder(db, {
     variants: [{ variantId: plain.variantId, quantity: 2 }],
     country: "UA",
+    placedAt: "2026-10-20T08:00:00Z",
   });
   await recognize(d, "2026-10-20");
   await receiveReturn(env, ctxAt(env, NOW, STAFF), {
@@ -266,6 +285,7 @@ beforeAll(async () => {
   // Поза періодом визнання (листопад) — не входить у когорту жовтня.
   const late = await insertOrder(db, {
     variants: [{ variantId: plain.variantId }],
+    placedAt: "2026-11-02T08:00:00Z",
   });
   await recognize(late, "2026-11-02");
 });

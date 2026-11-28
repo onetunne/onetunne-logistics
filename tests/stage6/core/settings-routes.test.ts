@@ -271,11 +271,16 @@ describe("stage-6 routes: every stub enforces its permission (§14.2)", () => {
       const posted = await statusOf(mod.action!(pageArgs(name, "POST", new FormData())));
       expect(posted, `${name} owner action`).not.toBe(403);
       expect(posted, `${name} owner action`).toBeLessThan(500);
+      if (name === "finance-orders") {
+        // WP4 (раунд 2): список фінансів замовлень — справжні дані, а не notImplemented; дії сторінки немає (generic error).
+        expect(data).toMatchObject({ list: { rows: expect.any(Array) }, filter: expect.any(Object) });
+        expect(await mod.action!(pageArgs(name, "POST", new FormData()))).toEqual({ ok: false, error: "error.generic" });
+      }
     }
-    // Заглушки — лише сторінки, ще не реалізовані пакетами (WP4, WP5, WP8, WP10); реалізовані сторінки не стають заглушками.
-    const ROUND0_STUBS = ["finance", "finance-pnl", "finance-orders", "finance-shipping", "finance-shipping-import", "finance-shipping-invoice", "finance-reports", "finance-settings"];
+    // Заглушки — лише сторінки, ще не реалізовані пакетами (WP5, WP8, WP10); реалізовані сторінки не стають заглушками.
+    const ROUND0_STUBS = ["finance", "finance-pnl", "finance-shipping", "finance-shipping-import", "finance-shipping-invoice", "finance-reports", "finance-settings"];
     for (const s of stubs) expect(ROUND0_STUBS, s).toContain(s);
-    for (const done of ["finance-expenses", "finance-periods", "finance-partners", "finance-partner", "finance-costs", "finance-rates"]) expect(stubs, done).not.toContain(done);
+    for (const done of ["finance-expenses", "finance-periods", "finance-partners", "finance-partner", "finance-costs", "finance-rates", "finance-orders"]) expect(stubs, done).not.toContain(done);
   });
 
   it("resource routes: export → 403 for staff, 501 for the owner (no-store); sample → demo only", async () => {

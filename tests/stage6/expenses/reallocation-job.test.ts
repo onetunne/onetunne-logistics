@@ -7,6 +7,8 @@
  *   повтору; кнопка відмовляє finance.error.monthClosed); частка замовлення, визнаного в закритому місяці, — пізній запис.
  * - PostgreSQL: завдання паралельно з синхронізаціями замовлень (FINO(X) → частки → постановка завдання) — без
  *   взаємоблокувань і дублів діючих часток.
+ * CI2: СПРАВЖНІ потоки — стан і прогнози-ваги робить WP4 (syncOrderFinance) з доказів і правила шлюзу (1 % оплати);
+ * синхронізація пізнього замовлення САМА ставить завдання останнім записом (робочий режим — без демо-курсів).
  */
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -15,13 +17,14 @@ import { SYSTEM_ACTOR } from "~/domain/permissions";
 import { coveringStatusForOrder } from "~/modules/expenses/allocation.server";
 import { createExpense, recalculateAllocation, type ExpenseInput } from "~/modules/expenses/expenses.server";
 import { syncOrderExpenseEntries } from "~/modules/expenses/posting.server";
+import { syncOrderFinance } from "~/modules/order-finance/sync.server";
 import { enqueueExpenseReallocation, runExpenseReallocation, scheduleNoRateRetry } from "~/modules/expenses/reallocation.server";
 import { lockFinanceOrder } from "~/modules/finance/core/locks.server";
 import { createFinanceJobHandlers } from "~/modules/finance/jobs.server";
 import { FINANCE_JOB, FINANCE_JOB_TIMING, financeJobDedupe } from "~/modules/finance/jobs";
 import { runJobsOnce } from "~/modules/jobs/worker.server";
 import type { TestEnv } from "../../helpers";
-import { activeEntriesOf, closeMonthRow, ctxAt, insertOrder, op, openEnv, recognize, sumMinor } from "./helpers";
+import { activeEntriesOf, closeMonthRow, ctxAt, ensureFeeRule, op, openEnv, realOrder, recognizeReal, sumMinor } from "./helpers";
 
 const NOW = "2026-12-03T10:00:00Z";
 
@@ -63,10 +66,14 @@ describe("finance.expense_reallocate", () => {
 
   it("late order → awaiting_reallocation → one queued job (duplicates deduped, demo none) → the job reallocates → allocated", async () => {
     const db = env.handle.db;
-    const a = await insertOrder(db, { placedOn: "2026-08-03", gateway: "job-gw", state: "recognized", recognizedOn: "2026-08-04", forecasts: [{ component: "fees", amount: "3.00" }] });
+    await ensureFeeRule(env, "job-gw");
+    const a = await realOrder(db, { placedOn: "2026-08-03", gateway: "job-gw", state: "recognized", recognizedOn: "2026-08-04", feeForecast: "3.00" });
     const e = await createExpense(ctxAt(env, "2026-08-15T10:00:00Z"), fees({}));
-    const late = await insertOrder(db, { placedOn: "2026-08-25", gateway: "job-gw", state: "recognized", recognizedOn: "2026-08-26", forecasts: [{ component: "fees", amount: "4.00" }] });
+    const late = await realOrder(db, { placedOn: "2026-08-25", gateway: "job-gw", state: "recognized", recognizedOn: "2026-08-26", feeForecast: "4.00" });
     expect(await coveringStatusForOrder(db, late, { mode: "production" })).toMatchObject([{ expenseId: e.id, expenseVersion: 1, state: "awaiting_reallocation" }]);
+    // Справжня синхронізація пізнього замовлення (WP4) вже поставила ОДНЕ завдання — останнім записом своєї транзакції.
+    const fromSync = await reallocJobs(env, e.id);
+    expect(fromSync.map((j) => [j.status, j.payload])).toEqual([["queued", { expenseId: e.id }]]);
 
     // У демо обробника завдань немає — нічого не ставиться (лишається кнопка): явний режим або демо-база з демо-курсами.
     expect(await db.transaction((tx) => enqueueExpenseReallocation(tx, late, { mode: "demo" }))).toEqual({ queued: 0, expenseIds: [] });
@@ -78,13 +85,13 @@ describe("finance.expense_reallocate", () => {
         throw ROLLBACK;
       }),
     ).rejects.toBe(ROLLBACK);
-    expect(await reallocJobs(env, e.id)).toHaveLength(0);
-    // Як WP4: у транзакції синхронізації замовлення під FINO(late) — лише постановка.
+    expect((await reallocJobs(env, e.id)).map((j) => j.id)).toEqual(fromSync.map((j) => j.id));
+    // Як WP4: у транзакції синхронізації замовлення під FINO(late) — лише постановка (утримання того самого завдання).
     const first = await db.transaction(async (tx) => {
       await lockFinanceOrder(tx, late);
       return enqueueExpenseReallocation(tx, late, { mode: "production" });
     });
-    expect(first).toEqual({ queued: 1, expenseIds: [e.id] });
+    expect(first).toEqual({ queued: 0, expenseIds: [e.id] });
     // Повтор (інша синхронізація того самого чи іншого замовлення суми) — те саме завдання, без дубля.
     expect(await db.transaction((tx) => enqueueExpenseReallocation(tx, late))).toEqual({ queued: 0, expenseIds: [e.id] });
     const statuses = await coveringStatusForOrder(db, late);
@@ -123,11 +130,14 @@ describe("finance.expense_reallocate", () => {
   it("closed months exactly as the button: the expense's own month closed → no change, no retry (the button refuses too); a share recognized in a closed month → a late entry", async () => {
     const db = env.handle.db;
     // Сума вересня; пізнє замовлення вересня визнано в жовтні, жовтень закрито.
-    const a = await insertOrder(db, { placedOn: "2026-09-03", gateway: "close-gw", state: "recognized", recognizedOn: "2026-09-04", forecasts: [{ component: "fees", amount: "1.00" }] });
+    await ensureFeeRule(env, "close-gw");
+    const a = await realOrder(db, { placedOn: "2026-09-03", gateway: "close-gw", state: "recognized", recognizedOn: "2026-09-04", feeForecast: "1.00" });
     const e = await createExpense(ctxAt(env, "2026-09-15T10:00:00Z"), fees({ gateway: "close-gw", amount: "5,00", expenseDate: "2026-09-15" }));
-    const late = await insertOrder(db, { placedOn: "2026-09-28", gateway: "close-gw", state: "recognized", recognizedOn: "2026-10-02", forecasts: [{ component: "fees", amount: "4.00" }] });
+    const late = await realOrder(db, { placedOn: "2026-09-28", gateway: "close-gw", state: "recognized", recognizedOn: "2026-10-02", feeForecast: "4.00" });
     await closeMonthRow(db, "2026-10-01");
-    expect((await enqueueExpenseReallocation(db, late)).queued).toBe(1);
+    // Завдання поставила синхронізація пізнього замовлення (WP4); повторна постановка лише утримує його.
+    expect((await reallocJobs(env, e.id)).map((j) => j.status)).toEqual(["queued"]);
+    expect((await enqueueExpenseReallocation(db, late)).queued).toBe(0);
     await runDue(env);
     const shares = await activeEntriesOf(db, e.id);
     const lateShare = shares.find((x) => x.orderId === late)!;
@@ -136,12 +146,13 @@ describe("finance.expense_reallocate", () => {
     expect(shares.find((x) => x.orderId === a)).toMatchObject({ amount: "-1.00", recognizedOn: "2026-09-04", isLate: false });
 
     // Тепер закрито сам вересень (місяць суми): нове пізнє замовлення → завдання нічого не змінює, як і кнопка.
-    const later = await insertOrder(db, { placedOn: "2026-09-29", gateway: "close-gw", state: "recognized", recognizedOn: "2026-09-30", forecasts: [{ component: "fees", amount: "5.00" }] });
+    const later = await realOrder(db, { placedOn: "2026-09-29", gateway: "close-gw", state: "recognized", recognizedOn: "2026-09-30", feeForecast: "5.00" });
     await closeMonthRow(db, "2026-09-01");
     expect(await coveringStatusForOrder(db, later)).toMatchObject([{ expenseId: e.id, state: "awaiting_reallocation" }]);
     await expect(recalculateAllocation(ctxAt(env, NOW), { expenseId: e.id })).rejects.toMatchObject({ code: "finance.error.monthClosed" });
     expect(await runExpenseReallocation(db, SYSTEM_ACTOR, e.id, { mode: "production", now: new Date(NOW) })).toEqual({ status: "month_closed", allocatedOrders: 0, posted: 0, reversed: 0, awaiting: 0 });
-    expect((await enqueueExpenseReallocation(db, later)).queued).toBe(1);
+    expect((await reallocJobs(env, e.id)).filter((j) => j.status === "queued")).toHaveLength(1);
+    expect((await enqueueExpenseReallocation(db, later)).queued).toBe(0);
     await runDue(env);
     const jobsNow = await reallocJobs(env, e.id);
     expect(jobsNow.every((j) => j.status === "succeeded")).toBe(true);
@@ -166,10 +177,11 @@ describe("finance.expense_reallocate", () => {
     const db = env.handle.db;
     // «Зараз» — реальний час: повтор (через годину) не стає готовим у межах тесту.
     const live = { db, serviceContext: () => ({ ...env.ctx(SYSTEM_ACTOR), mode: "production" as const, now: () => new Date() }), admin: async () => (async () => ({})) as never };
-    const a = await insertOrder(db, { placedOn: "2026-05-03", gateway: "rate-gw", state: "recognized", recognizedOn: "2026-05-04", forecasts: [{ component: "fees", amount: "3.00" }] });
+    await ensureFeeRule(env, "rate-gw");
+    const a = await realOrder(db, { placedOn: "2026-05-03", gateway: "rate-gw", state: "recognized", recognizedOn: "2026-05-04", feeForecast: "3.00" });
     const e = await createExpense(ctxAt(env, "2026-05-15T10:00:00Z"), fees({ gateway: "rate-gw", expenseDate: "2026-05-15" }));
     // Пізнє замовлення в іншій валюті: ваги EUR + USD потребують курсів, а їх немає (робочий режим, без НБУ).
-    const late = await insertOrder(db, { placedOn: "2026-05-25", currency: "USD", gateway: "rate-gw", state: "recognized", recognizedOn: "2026-05-26", forecasts: [{ component: "fees", amount: "4.00" }] });
+    const late = await realOrder(db, { placedOn: "2026-05-25", currency: "USD", gateway: "rate-gw", state: "recognized", recognizedOn: "2026-05-26", feeForecast: "4.00" });
     expect(await coveringStatusForOrder(db, late, { mode: "production" })).toMatchObject([{ expenseId: e.id, state: "awaiting_reallocation" }]);
     await expect(recalculateAllocation({ ...ctxAt(env, NOW), mode: "production" }, { expenseId: e.id })).rejects.toMatchObject({ code: "finance.error.noRate" });
     expect(await runExpenseReallocation(db, SYSTEM_ACTOR, e.id, { mode: "production", now: new Date(NOW) })).toEqual({
@@ -180,7 +192,9 @@ describe("finance.expense_reallocate", () => {
       awaiting: 0,
       missingRate: { currency: expect.any(String), date: expect.stringMatching(/^2026-05-/) },
     });
-    expect((await enqueueExpenseReallocation(db, late, { mode: "production" })).queued).toBe(1);
+    // Завдання поставила синхронізація пізнього замовлення (WP4).
+    expect((await reallocJobs(env, e.id)).map((j) => j.status)).toEqual(["queued"]);
+    expect((await enqueueExpenseReallocation(db, late, { mode: "production" })).queued).toBe(0);
     await db.update(jobs).set({ runAt: new Date(Date.now() - 1000) }).where(eq(jobs.dedupeKey, financeJobDedupe.expenseReallocate(e.id)));
     const before = Date.now();
     await runJobsOnce(db, createFinanceJobHandlers(live));
@@ -218,10 +232,13 @@ describe("finance.expense_reallocate", () => {
 
   it("enqueue while the job is already running → a new queued job (runs after it); a queued job is held and pulled earlier, never duplicated", async () => {
     const db = env.handle.db;
-    await insertOrder(db, { placedOn: "2026-04-03", gateway: "hold-gw", state: "recognized", recognizedOn: "2026-04-04", forecasts: [{ component: "fees", amount: "3.00" }] });
+    await ensureFeeRule(env, "hold-gw");
+    await realOrder(db, { placedOn: "2026-04-03", gateway: "hold-gw", state: "recognized", recognizedOn: "2026-04-04", feeForecast: "3.00" });
     const e = await createExpense(ctxAt(env, "2026-04-15T10:00:00Z"), fees({ gateway: "hold-gw", expenseDate: "2026-04-15" }));
-    const late = await insertOrder(db, { placedOn: "2026-04-25", gateway: "hold-gw", state: "recognized", recognizedOn: "2026-04-26", forecasts: [{ component: "fees", amount: "4.00" }] });
-    expect((await enqueueExpenseReallocation(db, late, { mode: "production" })).queued).toBe(1);
+    const late = await realOrder(db, { placedOn: "2026-04-25", gateway: "hold-gw", state: "recognized", recognizedOn: "2026-04-26", feeForecast: "4.00" });
+    // Завдання поставила синхронізація пізнього замовлення (WP4); повтор — утримання, не дубль.
+    expect((await reallocJobs(env, e.id)).map((j) => j.status)).toEqual(["queued"]);
+    expect((await enqueueExpenseReallocation(db, late, { mode: "production" })).queued).toBe(0);
     // Обробник захопив завдання (running): нова синхронізація ставить НОВЕ — те, що виконується, могло не бачити її фактів.
     await db.update(jobs).set({ status: "running", lockedAt: new Date(), lockedBy: "test" }).where(eq(jobs.dedupeKey, financeJobDedupe.expenseReallocate(e.id)));
     expect((await enqueueExpenseReallocation(db, late, { mode: "production" })).queued).toBe(1);
@@ -253,24 +270,22 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("finance.expense_reallocate conc
       const month = `2026-0${round + 3}`;
       const gw = `pg-gw-${round}`;
       const ids: string[] = [];
-      for (let i = 0; i < 4; i++) ids.push(await insertOrder(db, { placedOn: `${month}-0${i + 2}`, gateway: gw, state: "open", forecasts: [{ component: "fees", amount: `${i + 1}.00` }] }));
+      await ensureFeeRule(env, gw);
+      for (let i = 0; i < 4; i++) ids.push(await realOrder(db, { placedOn: `${month}-0${i + 2}`, gateway: gw, state: "open", feeForecast: `${i + 1}.00` }));
       const e = await createExpense(ctxAt(env, NOW), fees({ gateway: gw, amount: "15", expenseDate: `${month}-28` }));
       const late: string[] = [];
-      for (let i = 0; i < 3; i++) late.push(await insertOrder(db, { placedOn: `${month}-2${i}`, gateway: gw, state: "open", forecasts: [{ component: "fees", amount: "1.00" }] }));
-      for (const id of [...ids, ...late]) await recognize(db, id, `${month}-27`);
-      // Синхронізація замовлення (як WP4): FINO(X), частки суми, постановка перерахунку — паралельно із завданням,
-      // що бере FIOP суми → FINO всіх замовлень суми одним упорядкованим набором.
-      const orderSync = (id: string) =>
-        db.transaction(async (tx) => {
-          await lockFinanceOrder(tx, id);
-          await syncOrderExpenseEntries(tx, SYSTEM_ACTOR, id);
-          await enqueueExpenseReallocation(tx, id);
-        });
+      for (let i = 0; i < 3; i++) late.push(await realOrder(db, { placedOn: `${month}-2${i}`, gateway: gw, state: "open", feeForecast: "1.00" }));
+      // Передача перевізнику (факти етапу 5) — синхронізацію запускаємо паралельно.
+      for (const id of [...ids, ...late]) await recognizeReal(db, id, `${month}-27`, { sync: false });
+      // СПРАВЖНЯ синхронізація замовлення (WP4): FINO(X) → частки суми → постановка перерахунку ОСТАННІМ записом —
+      // паралельно із завданням, що бере FIOP суми → FINO всіх замовлень суми одним упорядкованим набором.
+      const orderSync = (id: string) => db.transaction((tx) => syncOrderFinance(tx, SYSTEM_ACTOR, id));
       const order = round % 2 === 0 ? [...late, ...ids] : [...ids, ...late].reverse();
       await Promise.all([runExpenseReallocation(db, SYSTEM_ACTOR, e.id, { mode: "production", now: new Date(NOW) }), ...order.map(orderSync)]);
       // Ще раз (як наступна синхронізація WP4 і наступне завдання) і перевірка.
       await runExpenseReallocation(db, SYSTEM_ACTOR, e.id, { mode: "production", now: new Date(NOW) });
-      for (const id of [...ids, ...late]) await db.transaction((tx) => syncOrderExpenseEntries(tx, SYSTEM_ACTOR, id));
+      for (const id of [...ids, ...late]) await db.transaction((tx) => syncOrderFinance(tx, SYSTEM_ACTOR, id));
+      for (const id of [...ids, ...late]) expect(await db.transaction((tx) => syncOrderExpenseEntries(tx, SYSTEM_ACTOR, id))).toMatchObject({ posted: 0, reversed: 0 });
       const active = await activeEntriesOf(db, e.id);
       const byOrder = new Map<string, number>();
       for (const x of active) byOrder.set(x.orderId!, (byOrder.get(x.orderId!) ?? 0) + 1);
@@ -284,11 +299,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("finance.expense_reallocate conc
   it("an order sync deduped against a queued job holds it until commit: the worker cannot run the job without the order's facts (no lost reallocation)", async () => {
     const db = env.handle.db;
     const deps = { db, serviceContext: () => ctxAt(env, NOW, SYSTEM_ACTOR, "production"), admin: async () => (async () => ({})) as never };
-    await insertOrder(db, { placedOn: "2026-07-03", gateway: "race-gw", state: "recognized", recognizedOn: "2026-07-04", forecasts: [{ component: "fees", amount: "3.00" }] });
+    await ensureFeeRule(env, "race-gw");
+    await realOrder(db, { placedOn: "2026-07-03", gateway: "race-gw", state: "recognized", recognizedOn: "2026-07-04", feeForecast: "3.00" });
     const e = await createExpense(ctxAt(env, "2026-07-15T10:00:00Z"), fees({ gateway: "race-gw", expenseDate: "2026-07-15" }));
-    const l1 = await insertOrder(db, { placedOn: "2026-07-20", gateway: "race-gw", state: "recognized", recognizedOn: "2026-07-21", forecasts: [{ component: "fees", amount: "2.00" }] });
-    // Завдання J у черзі й уже готове (поставлене синхронізацією l1 хвилину тому).
-    expect((await enqueueExpenseReallocation(db, l1, { mode: "production", now: new Date(Date.now() - 60_000) })).queued).toBe(1);
+    // Завдання J поставила справжня синхронізація l1 (WP4) хвилину тому — у черзі й уже готове.
+    const l1 = await realOrder(db, { placedOn: "2026-07-20", gateway: "race-gw", state: "recognized", recognizedOn: "2026-07-21", feeForecast: "2.00" }, { now: new Date(Date.now() - 60_000) });
+    expect((await reallocJobs(env, e.id)).map((j) => j.status)).toEqual(["queued"]);
+    expect((await reallocJobs(env, e.id))[0]!.runAt.getTime()).toBeLessThanOrEqual(Date.now());
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     let entered!: () => void;
@@ -296,7 +313,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("finance.expense_reallocate conc
     let l2 = "";
     // Синхронізація l2 (як WP4): факти l2 → FINO(l2) → постановка (дедуплікація з J) → ще не зафіксовано.
     const t2 = db.transaction(async (tx) => {
-      l2 = await insertOrder(tx as unknown as typeof db, { placedOn: "2026-07-25", gateway: "race-gw", state: "recognized", recognizedOn: "2026-07-26", forecasts: [{ component: "fees", amount: "4.00" }] });
+      // Справжня синхронізація l2 у цій транзакції: її останній запис — утримання J до фіксації.
+      l2 = await realOrder(db, { placedOn: "2026-07-25", gateway: "race-gw", state: "recognized", recognizedOn: "2026-07-26", feeForecast: "4.00" }, { tx });
       await lockFinanceOrder(tx, l2);
       expect(await enqueueExpenseReallocation(tx, l2, { mode: "production" })).toEqual({ queued: 0, expenseIds: [e.id] });
       entered();

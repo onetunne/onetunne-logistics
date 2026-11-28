@@ -64,9 +64,16 @@ export interface InsertedMovement {
 /**
  * WP4 — `app/modules/order-finance/sync.server.ts`. Бажаний стан фінансів замовлення: визнання, складники, прогнози,
  * проведення (ідемпотентно; бере FINANCE_ORDER_LOCK після стану собівартості, F10). Викликається наприкінці
- * syncOrderReservations (усі шляхи) і хуком оцінки — у транзакції викликача.
+ * syncOrderReservations (усі шляхи) і хуком оцінки — у транзакції викликача. Кілька замовлень в одній транзакції —
+ * syncOrderFinanceMany або lockFinanceOrders усіх наперед (§17.8): синхронізація останнім записом утримує завдання
+ * перерахунку розподілу, тож нове FINO після неї — ризик взаємоблокування. Неіснуюче / не-UUID замовлення — без запису.
  */
-export type SyncOrderFinance = (tx: Tx, actor: PostingActor, orderId: string) => Promise<void>;
+export type SyncOrderFinance = (tx: Tx, actor: PostingActor, orderId: string, opts?: SyncOrderFinanceOptions) => Promise<void>;
+
+/** Необов'язкові параметри синхронізації: `now` — годинник сервісу викликача (дії власника передають `{ now: ctx.now() }`). */
+export interface SyncOrderFinanceOptions {
+  now?: Date;
+}
 
 /**
  * WP2 — `app/modules/costing/hook.server.ts`. Оцінка щойно вставлених рухів (одна транзакція з applyMovements, FOR UPDATE
@@ -111,6 +118,21 @@ export const INTERNAL_POSTING_FUNCTIONS = {
   autoResolveDiscrepancy: "~/modules/finance/core/discrepancies.server",
   recordExternalWaybills: "~/modules/finance/core/waybills.server",
   syncOrderFinance: "~/modules/order-finance/sync.server",
+  // WP4 (інтеграційний раунд CI2) — фінанси замовлення: синхронізація (одне / кілька замовлень одним упорядкованим
+  // набором FINO / перебудова демо), внутрішні читання фактів і записів замовлення з сумами, прогнози з сумами.
+  syncOrderFinanceAt: "~/modules/order-finance/sync.server",
+  syncOrderFinanceMany: "~/modules/order-finance/sync.server",
+  rebuildOrderFinanceForDemo: "~/modules/order-finance/sync.server",
+  loadOrderFinanceFacts: "~/modules/order-finance/facts.server",
+  loadManagedEntries: "~/modules/order-finance/facts.server",
+  loadOrderEntryTotals: "~/modules/order-finance/facts.server",
+  countryAverageForecast: "~/modules/order-finance/forecast.server",
+  ownerTableForecast: "~/modules/order-finance/forecast.server",
+  shippingForecastChain: "~/modules/order-finance/forecast.server",
+  freezeShippingSnapshots: "~/modules/order-finance/forecast.server",
+  unitForecastOf: "~/modules/order-finance/forecast.server",
+  kitPackagingForecast: "~/modules/order-finance/forecast.server",
+  loadSnapshotKeys: "~/modules/order-finance/forecast.server",
   valueInsertedMovements: "~/modules/costing/hook.server",
   completeFxPendingLayers: "~/modules/costing/fx-pending.server",
   ensureValuationBackfill: "~/modules/costing/backfill.server",
@@ -193,6 +215,8 @@ export const INTERNAL_ONLY_MODULES = [
   "~/modules/finance/core/entries.server",
   "~/modules/finance/core/waybills.server",
   "~/modules/order-finance/sync.server",
+  "~/modules/order-finance/facts.server",
+  "~/modules/order-finance/forecast.server",
   "~/modules/costing/hook.server",
   "~/modules/costing/fx-pending.server",
   "~/modules/costing/backfill.server",

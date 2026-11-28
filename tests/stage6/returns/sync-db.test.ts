@@ -244,14 +244,20 @@ describe("F8: internal function (no actor check, no money)", () => {
       variants: [{ variantId: v.variantId }],
     });
     await addShipment(db, order, { handedOverAt: "2026-10-05T08:00:00Z" });
-    await receiveReturn(env, ctxAt(env, NOW, makeActor({ id: "wh-receiver", displayName: "R", role: "staff" })), {
+    // Справжній потік надходження (CI2): працівник складу без orders.* і без фінансів; у ТІЙ САМІЙ транзакції руху
+    // syncOrderFinance (WP4) → syncReturnCasesForOrder (WP9) створює випадок від цього актора — без перевірки дозволів.
+    await receiveReturn(env, ctxAt(env, NOW, WAREHOUSE_ONLY), {
       orderId: order.orderId,
       stockItemId: v.stockItemId,
       good: 1,
     });
-    const out = await env.handle.db.transaction((tx) => syncReturnCasesForOrder(tx, WAREHOUSE_ONLY, order.orderId));
+    let cases = await casesOf(db, order.orderId);
+    expect(cases).toHaveLength(1);
+    expect(cases[0]!.createdBy).toBe("wh-staff");
+    // Пізніша внутрішня синхронізація іншим актором (напр. Shopify) — той самий випадок, автор не змінюється; нічого не повертає.
+    const out = await env.handle.db.transaction((tx) => syncReturnCasesForOrder(tx, makeActor({ id: "wh-receiver", displayName: "R", role: "staff" }), order.orderId));
     expect(out).toBeUndefined();
-    const cases = await casesOf(db, order.orderId);
+    cases = await casesOf(db, order.orderId);
     expect(cases).toHaveLength(1);
     expect(cases[0]!.createdBy).toBe("wh-staff");
     const [a] = await db

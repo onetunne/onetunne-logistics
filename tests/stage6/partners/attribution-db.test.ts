@@ -16,7 +16,7 @@ import { addPartnerCode, addPartnerRate, deactivatePartnerCode, getOrderPartner,
 import { ambiguityKey } from "~/modules/partners/sync.server";
 import { resolveDiscrepancy } from "~/modules/finance/core/discrepancies.server";
 import { createTestEnv, OWNER, type TestEnv } from "../../helpers";
-import { addDispute, addSale, entriesOf, eventsOf, g1Order, insertOrder, makePartner, ownerCtx, recognize, setFacts, setFinance, sync } from "./helpers";
+import { addDispute, addSale, entriesOf, eventsOf, g1Order, handOver, insertOrder, makePartner, ownerCtx, recognize, setFacts, setFinance, sync, syncFinance } from "./helpers";
 
 let env: TestEnv;
 beforeAll(async () => {
@@ -253,9 +253,10 @@ describe("automatic attribution rules", () => {
     await recognize(env, o, "2026-10-05");
     await sync(env, o, recognized("2026-10-05"));
     const codeId = (await attrOf(o))!.codeId!;
-    // Ще не відвантажене замовлення з тим самим кодом (оформлене 05.10).
-    const open = await g1Order(env, "FROZEN");
-    await setFinance(env.handle.db, open, { state: "open" });
+    // Ще не відвантажене замовлення з тим самим кодом (оформлене 05.10): справжнє відкрите (оплачене, не передане) —
+    // стан робить WP4 (CI2), а не тест; кожне рішення власника нижче перераховує його справжнім syncOrderFinance.
+    const open = await g1Order(env, "FROZEN", { status: "paid" });
+    await syncFinance(env, open);
     expect(await sync(env, open)).toMatchObject({ attribution: "attributed", component: { state: "forecast" } });
     const r = await deactivatePartnerCode(ownerCtx(env, "2026-10-06T10:00:00Z"), { codeId, reason: "Кампанію завершено" });
     expect(r.resynced).toBe(0);
@@ -274,9 +275,11 @@ describe("automatic attribution rules", () => {
     expect(added).toMatchObject({ reused: true, validFrom: "2026-10-07", attributed: 0 });
     expect(await attrOf(open)).toMatchObject({ partnerId: a, status: "attributed" });
     expect(await attrOf(after)).toMatchObject({ status: "removed", partnerId: null });
-    // Recognition of the open order later → accrual for A.
-    await recognize(env, open, "2026-10-08");
-    expect(await sync(env, open, recognized("2026-10-08"))).toMatchObject({ attribution: "attributed", partnerId: a, events: 1 });
+    // Recognition of the open order later (real handover → WP4 recognizes 08.10 → WP7) → accrual for A.
+    expect(await eventsOf(env.handle.db, open)).toHaveLength(0);
+    await handOver(env, open, "2026-10-08");
+    expect((await eventsOf(env.handle.db, open)).map((e) => [e.partnerId, e.kind, e.amount, e.recognizedOn])).toEqual([[a, "accrual", "11.70", "2026-10-08"]]);
+    expect(await sync(env, open)).toMatchObject({ attribution: "attributed", partnerId: a, events: 0 });
     // Нове замовлення з дня дії нового коду — партнеру B.
     const fresh = await insertOrder(env.handle.db, { placedAt: "2026-10-08T10:00:00Z" });
     await setFacts(env.handle.db, fresh, { discountCodes: ["FROZEN"] });

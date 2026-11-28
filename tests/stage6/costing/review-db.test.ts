@@ -9,7 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { financeEntries, inventoryValuations, productionBatchLines, productionBatches } from "~/db/schema";
+import { financeEntries, inventoryValuations, orderFinance, productionBatchLines, productionBatches } from "~/db/schema";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
 import { toMinor } from "~/lib/money";
 import { businessDate } from "~/lib/periods";
@@ -20,6 +20,7 @@ import { costingEntriesForOrder, loadOrderCostingFacts } from "~/modules/costing
 import { batchCosts, costsAttention, defectsSummary, modelColorCosts } from "~/modules/costing/queries.server";
 import { postEntries } from "~/modules/finance/core/entries.server";
 import { saveFinanceSettings } from "~/modules/finance/core/settings.server";
+import { rebuildOrderFinanceForDemo } from "~/modules/order-finance/sync.server";
 import { createBatch, receiveProduction, startProduction, updateBatchCosts } from "~/modules/production/batches.server";
 import { receiveStock } from "~/modules/warehouse/operations.server";
 import { OWNER, STAFF } from "../../helpers";
@@ -313,7 +314,7 @@ describe("F3 / F4 / F10 — manual cost: governing row, rate of each movement da
 });
 
 describe("F5 — model × colour (в) counts units completed later (Σ cogs / Σ quantity)", () => {
-  it("G18 sequence + owner 90.00 «до вже проданих», entries posted as WP4 → sold 7 units, 650.00, average 92.86", async () => {
+  it("G18 sequence + owner 90.00 «до вже проданих», entries posted by WP4 → sold 7 units, 650.00, average 92.86", async () => {
     const item = await product(env.db, { model: "F5-M", color: "Blue" });
     const o = await order(env.db, item.variantId, 7);
     const a = await move(env.db, { stockItemId: item.stockItemId, type: "opening", onHandDelta: 5, idempotencyKey: `opening:f5:${item.stockItemId}` });
@@ -325,9 +326,17 @@ describe("F5 — model × colour (в) counts units completed later (Σ cogs / Σ
     await backdate(env.db, [c.id], "2026-09-15");
     await backdate(env.db, [d.id], "2026-09-20");
     await rebuild();
+    // Перенесені дати — шлях демо (WP11): після перебудови оцінок перебудова фінансів замовлень, тож визнання справжнього
+    // WP4 — за першим списанням (10.09), а не за моментом вставки рухів (визнання, раз установлене, не рухається, F6).
+    await env.db.transaction((tx) => rebuildOrderFinanceForDemo(tx, { mode: "demo" }, SYSTEM_ACTOR));
+    const [fin] = await env.db.select().from(orderFinance).where(eq(orderFinance.orderId, o.orderId));
+    expect(fin).toMatchObject({ state: "recognized", recognizedOn: "2026-09-10", recognitionBasis: "consume" });
     await saveManualCost(env.ctx(OWNER), costInput(item.stockItemId, "90.00", "2026-09-01", { applyToSold: true }));
+    // Записи собівартості замовлення провів справжній WP4 (у транзакції завершення) — рівно контракт WP2.
     const facts = (await loadOrderCostingFacts(env.db, o.orderId)).facts;
-    await env.db.transaction((tx) => postEntries(tx, SYSTEM_ACTOR, costingEntriesForOrder(o.orderId, facts, { recognizedOn: "2026-09-20", excludedTestOrder: false })));
+    const contract = costingEntriesForOrder(o.orderId, facts, { recognizedOn: "2026-09-10", excludedTestOrder: false });
+    const posted = (await entriesOf(env.db, { orderId: o.orderId })).filter((e) => e.sourceType === "valuation");
+    expect(posted.map((e) => [e.idempotencyKey, e.amount]).sort()).toEqual(contract.map((e) => [e.idempotencyKey, e.amount]).sort());
     const rows = (await modelColorCosts(env.ctx(OWNER), { from: "2026-09-01", to: "2026-09-30", today: today() })).rows;
     expect(rows.find((r) => r.model === "F5-M" && r.color === "Blue")!.sold).toEqual({ qty: 7, value: "650.00", average: "92.86" });
   });

@@ -3,7 +3,8 @@
  * - applyMovements → valueInsertedMovements(tx, inserted): лише щойно вставлені рухи, з seq (порядок оцінки), у тій самій
  *   транзакції; повтор (той самий ключ) — без виклику;
  * - syncOrderReservations → syncOrderFinance(tx, actor, orderId) на кожному шляху (зокрема «облік не відкрито»);
- * - заглушки (WP4, WP10, WP11, WP8) не змінюють наявних потоків; реалізовані точки (WP2, WP9) — у справжній транзакції;
+ * - заглушки (WP10, WP11, WP8) не змінюють наявних потоків; реалізовані точки (WP2, WP9, WP4 — з раунду 2) — у
+ *   справжній транзакції: відсутнє / чуже / не-UUID замовлення — нічого не записано, винятку немає, грошей не повертає;
  * - реєстр завдань: СПРАВЖНІ обробники пакетів (точні набори за модулем), лише завдання свого модуля (чуже чи невідоме
  *   ім'я — помилка), ланцюжки не кидають винятків.
  */
@@ -181,12 +182,9 @@ describe("finance job registry", () => {
 });
 
 describe("stubs are no-ops; implemented hooks run in a real transaction", () => {
-  it("still-stub modules (order-finance sync, finance-reports jobs, demo finance, report data) do nothing and return no money", async () => {
-    const real = await vi.importActual<typeof import("~/modules/order-finance/sync.server")>("~/modules/order-finance/sync.server");
+  it("still-stub modules (finance-reports jobs, demo finance, report data) do nothing and return no money", async () => {
     const reportsJobs = await import("~/modules/finance-reports/jobs.server");
     const demo = await import("~/db/seed/demo-finance.server");
-    const tx = {} as never;
-    expect(await real.syncOrderFinance(tx, ACTOR, "x")).toBeUndefined();
     expect(reportsJobs.handlers({ db: env.handle.db, serviceContext: () => env.ctx(SYSTEM_ACTOR), admin: async () => (async () => ({})) as never })).toEqual({});
     await expect(reportsJobs.ensureSchedules(env.handle.db)).resolves.toBeUndefined();
     expect(await demo.seedDemoFinance(env.ctx(SYSTEM_ACTOR))).toBeUndefined();
@@ -196,11 +194,14 @@ describe("stubs are no-ops; implemented hooks run in a real transaction", () => 
     });
   });
 
-  it("implemented hooks (WP2 costing, WP9 returns) on an EMPTY database: real transaction, nothing written, no money returned", async () => {
+  it("implemented hooks (WP2 costing, WP9 returns, WP4 order finance) on an EMPTY database: real transaction, nothing written, no money returned", async () => {
     const empty = await createTestEnv({ seed: false });
     try {
       const db = empty.handle.db;
-      const { inventoryCostLayers, inventoryValuations, orderReturns } = await import("~/db/schema");
+      const { inventoryCostLayers, inventoryValuations, orderReturns, orderFinance, orderFinanceForecasts, financeEntries, shippingForecastSnapshots, financeDiscrepancies, jobs } = await import("~/db/schema");
+      // WP4 більше не заглушка (раунд 2): справжній syncOrderFinance у справжній транзакції.
+      const wp4 = await vi.importActual<typeof import("~/modules/order-finance/sync.server")>("~/modules/order-finance/sync.server");
+      const foreign = (await db.select({ id: warehouses.id }).from(warehouses).limit(1))[0]?.id ?? "11111111-1111-4111-8111-111111111111";
       const hook = await vi.importActual<typeof import("~/modules/costing/hook.server")>("~/modules/costing/hook.server");
       const pending = await import("~/modules/costing/fx-pending.server");
       const backfill = await import("~/modules/costing/backfill.server");
@@ -214,9 +215,19 @@ describe("stubs are no-ops; implemented hooks run in a real transaction", () => 
         expect(await revalue.revalueBatchLines(tx, ACTOR, missing)).toBeUndefined();
         expect(await returnsSync.syncReturnCasesForOrder(tx, ACTOR, missing)).toBeUndefined();
         await expect(backfill.rebuildValuationForDemo(tx, { mode: "demo" })).resolves.toBeUndefined();
+        // Відсутнє замовлення (UUID), чужий UUID (не замовлення), не-UUID і порожній рядок — без винятку й без запису.
+        for (const id of [missing, foreign, "x", "not-a-uuid", "", "00000000-0000-4000-8000-00000000000Z"]) {
+          expect(await wp4.syncOrderFinance(tx, ACTOR, id)).toBeUndefined();
+          expect(await wp4.syncOrderFinanceAt(tx, ACTOR, id, { now: new Date("2026-11-28T10:00:00Z") })).toBeUndefined();
+        }
+        // Кілька замовлень одним набором: не-UUID відкидаються (кількість — лише валідних ідентифікаторів, без грошей).
+        expect(await wp4.syncOrderFinanceMany(tx, ACTOR, [missing, "x", foreign, missing])).toBe(2);
+        expect(await wp4.rebuildOrderFinanceForDemo(tx, { mode: "demo" }, ACTOR)).toBe(0);
       });
       expect(await backfill.ensureValuationBackfill(db)).toBeUndefined();
-      for (const t of [inventoryValuations, inventoryCostLayers, orderReturns]) expect(await db.select().from(t)).toEqual([]);
+      for (const t of [inventoryValuations, inventoryCostLayers, orderReturns, orderFinance, orderFinanceForecasts, financeEntries, shippingForecastSnapshots, financeDiscrepancies, jobs]) {
+        expect(await db.select().from(t)).toEqual([]);
+      }
     } finally {
       await empty.close();
     }

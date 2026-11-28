@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import type { Db } from "~/db/client.server";
+import type { Db, Tx } from "~/db/client.server";
 import {
   financeEntries,
   financePeriods,
@@ -14,9 +14,13 @@ import {
   orderFinanceForecasts,
   orders,
   orderShopifyFinance,
+  orderTransactionFees,
+  orderTransactions,
   shipments,
 } from "~/db/schema";
-import type { Actor } from "~/domain/permissions";
+import { SYSTEM_ACTOR, type Actor } from "~/domain/permissions";
+import { saveFeeRule } from "~/modules/expenses/fee-rules.server";
+import { syncOrderFinance } from "~/modules/order-finance/sync.server";
 import { convertMinor, decimalToScaled, fromMinor, RATE_SCALE, toMinor } from "~/lib/decimal";
 import { businessDayStart } from "~/modules/warehouse/dates";
 import type { ServiceContext } from "~/server/types";
@@ -51,7 +55,12 @@ export interface OrderSpec {
   forecasts?: Array<{ component: "fees" | "shipping_cost" | "packaging" | "revenue"; amount: string; currency?: string }>;
 }
 
-/** Вигадане замовлення (+ фінанси, шлюз, перевізник, прогнози). */
+/**
+ * Вигадане замовлення з ВРУЧНУ вставленими order_finance і прогнозами (вагами) — лише для модульних перевірок
+ * арифметики WP6, що читають ваги одразу (до першої синхронізації WP4). Справжній WP4 (syncOrderFinance — його
+ * викликають сервіси витрат для кожного замовлення суми, X1) перераховує ці рядки з фактів: вставлений прогноз без
+ * правила комісії / фактів зникає. Тести, де WP4 встигає синхронізувати замовлення, — `realOrder` (нижче).
+ */
 export async function insertOrder(db: Db, spec: OrderSpec): Promise<string> {
   seq += 1;
   const currency = spec.currency ?? "EUR";
@@ -109,6 +118,164 @@ export async function recognize(db: Db, orderId: string, on: string, at?: Date):
       target: orderFinance.orderId,
       set: { state: "recognized", recognizedOn: on, recognizedAt: at ?? new Date(businessDayStart(on).getTime() + 12 * 3600_000), recognitionBasis: "handover" },
     });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Справжні потоки (CI2): стан фінансів замовлення робить СПРАВЖНІЙ WP4 з фактів — як у робочому режимі
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Відсоток правила шлюзу для `realOrder`: прогноз комісії = 1 % суми оплати (оплата = прогноз × 100). */
+export const REAL_FEE_PERCENT = "1";
+
+/**
+ * Правило комісії шлюзу (1 % оплати, з 01.01.2026) через сервіс власника saveFeeRule — так, як його вводить власник.
+ * Повтор із тими самими даними — без змін (duplicate).
+ */
+export async function ensureFeeRule(env: TestEnv, gateway: string, opts: { percent?: string; appliesFrom?: string } = {}): Promise<void> {
+  await saveFeeRule(ctxAt(env, "2026-01-15T10:00:00Z"), { gateway, kind: "payment", percent: opts.percent ?? REAL_FEE_PERCENT, noFees: false, appliesFrom: opts.appliesFrom ?? "2026-01-01" });
+}
+
+export interface RealPayment {
+  gateway: string;
+  /** Сума оплати (валюта замовлення). */
+  amount: string;
+  /** Рядок комісії Shopify цієї оплати (TransactionFee, WP3) — комісія відома. */
+  fee?: string;
+  kind?: "SALE" | "CAPTURE" | "AUTHORIZATION";
+  /** Індекс батьківської оплати в списку (CAPTURE → AUTHORIZATION, parent_transaction_id = gid батьківської). */
+  parent?: number;
+}
+
+export interface RealOrderSpec {
+  /** Дата оформлення (Київ). */
+  placedOn: string;
+  currency?: string;
+  total?: string;
+  /** Шлюз (paymentGatewayNames фактів Shopify). */
+  gateway?: string;
+  carrier?: string;
+  /**
+   * Стан — з ДОКАЗІВ, які бачить WP4 (recognition.ts): recognized — передане відправлення (`handed_over_at` = дата
+   * визнання, полудень Києва), open — оплачене, ще не відвантажене; closed_unrecognized — скасоване до відвантаження.
+   */
+  state?: "open" | "recognized" | "closed_unrecognized";
+  recognizedOn?: string;
+  shopifyTest?: boolean;
+  /**
+   * Прогноз комісії шлюзу (десятковий рядок, валюта замовлення) — робить справжнє правило шлюзу (ensureFeeRule, 1 %):
+   * оплата SUCCESS SALE шлюзу на суму прогноз × 100.
+   */
+  feeForecast?: string;
+  /** Рядок комісії Shopify на цій оплаті (комісія відома — «уже фактична», після визнання — запис fee:). */
+  shopifyFee?: string;
+  /** Додаткові оплати (розділена оплата: Shopify Payments з комісією + PayPal без рядків). */
+  payments?: RealPayment[];
+}
+
+/** Полудень Києва дати. */
+const kyivNoon = (date: string) => new Date(businessDayStart(date).getTime() + 12 * 3600_000);
+
+/** Синхронізація фінансів замовлення справжнім WP4 (як хуки етапів 2–5) — у транзакції викликача або власній. */
+export async function syncReal(db: Db, orderId: string, opts: { tx?: Tx; now?: Date } = {}): Promise<void> {
+  const run = (tx: Tx) => syncOrderFinance(tx, SYSTEM_ACTOR, orderId, opts.now ? { now: opts.now } : undefined);
+  if (opts.tx) await run(opts.tx);
+  else await db.transaction(run);
+}
+
+/**
+ * Вигадане замовлення з фактами (як їх записали б етапи 2–5 і WP3) — order_finance і прогнози робить СПРАВЖНІЙ
+ * syncOrderFinance (WP4), а не тест. `opts.tx` — у транзакції викликача (паралельні сценарії PostgreSQL).
+ */
+export async function realOrder(db: Db, spec: RealOrderSpec, opts: { tx?: Tx; now?: Date } = {}): Promise<string> {
+  seq += 1;
+  const w = opts.tx ?? db;
+  const currency = spec.currency ?? "EUR";
+  const placedAt = new Date(businessDayStart(spec.placedOn).getTime() + 10 * 3600_000);
+  const status = spec.state === "recognized" ? "delivered" : spec.state === "closed_unrecognized" ? "cancelled" : "paid";
+  const [o] = await w
+    .insert(orders)
+    .values({
+      source: "shopify",
+      orderNumber: `#RX${process.pid}${seq}`,
+      status,
+      financialStatus: "paid",
+      currency,
+      subtotal: spec.total ?? "100.00",
+      total: spec.total ?? "100.00",
+      placedAt,
+      shopifyTest: spec.shopifyTest ?? false,
+    })
+    .returning({ id: orders.id });
+  const id = o!.id;
+  const payments: RealPayment[] = [];
+  if (spec.feeForecast !== undefined) {
+    if (!spec.gateway) throw new Error("realOrder: feeForecast needs a gateway");
+    payments.push({ gateway: spec.gateway, amount: fromMinor(toMinor(spec.feeForecast) * 100n), fee: spec.shopifyFee });
+  } else if (spec.shopifyFee !== undefined) {
+    if (!spec.gateway) throw new Error("realOrder: shopifyFee needs a gateway");
+    payments.push({ gateway: spec.gateway, amount: spec.total ?? "100.00", fee: spec.shopifyFee });
+  }
+  payments.push(...(spec.payments ?? []));
+  const names = [...new Set([...(spec.gateway ? [spec.gateway] : []), ...payments.map((p) => p.gateway)])];
+  if (names.length > 0) await w.insert(orderShopifyFinance).values({ orderId: id, paymentGatewayNames: names, shopCurrency: currency });
+  const gids: string[] = [];
+  for (const p of payments) {
+    const gid = `gid://shopify/OrderTransaction/${randomUUID()}`;
+    const parentGid = p.parent !== undefined ? gids[p.parent] : undefined;
+    if (p.parent !== undefined && !parentGid) throw new Error("realOrder: parent payment must come first");
+    gids.push(gid);
+    const [t] = await w
+      .insert(orderTransactions)
+      .values({
+        orderId: id,
+        shopifyTransactionId: gid,
+        parentTransactionId: parentGid ?? null,
+        kind: p.kind ?? "SALE",
+        status: "SUCCESS",
+        gateway: p.gateway,
+        amount: p.amount,
+        currency,
+        processedAt: placedAt,
+      })
+      .returning({ id: orderTransactions.id });
+    if (p.fee !== undefined) {
+      await w.insert(orderTransactionFees).values({ transactionId: t!.id, orderId: id, shopifyFeeId: `gid://shopify/TransactionFee/${randomUUID()}`, amount: p.fee, currency, type: "payment" });
+    }
+  }
+  if (spec.carrier || spec.state === "recognized") {
+    await w.insert(shipments).values({
+      orderId: id,
+      carrierCode: spec.carrier ?? "test",
+      mode: "test",
+      status: "created",
+      carrierReference: `ref-${randomUUID()}`,
+      handedOverAt: spec.state === "recognized" ? kyivNoon(spec.recognizedOn ?? spec.placedOn) : null,
+      createdBy: "test",
+    });
+  }
+  await syncReal(db, id, opts);
+  if (spec.feeForecast !== undefined && spec.shopifyFee === undefined && !spec.payments?.length && spec.state !== "closed_unrecognized" && !spec.shopifyTest) {
+    // Захист фікстури: прогноз зробив WP4 (правило шлюзу), а не тест.
+    const rows = await w.select().from(orderFinanceForecasts).where(and(eq(orderFinanceForecasts.orderId, id), eq(orderFinanceForecasts.component, "fees")));
+    const got = rows.map((r) => `${r.amount} ${r.currency.trim()}`);
+    const want = toMinor(spec.feeForecast) === 0n ? [] : [`${fromMinor(-toMinor(spec.feeForecast))} ${currency}`];
+    if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`realOrder: WP4 fee forecast ${JSON.stringify(got)} ≠ ${JSON.stringify(want)} (ensureFeeRule for ${spec.gateway}?)`);
+  }
+  return id;
+}
+
+/**
+ * Визнання справжнім доказом: відправлення передано (полудень Києва дати), статус «Доставлено», синхронізація WP4
+ * (`sync: false` — лише факти; синхронізацію запускає тест, напр. паралельно).
+ */
+export async function recognizeReal(db: Db, orderId: string, on: string, opts: { tx?: Tx; now?: Date; sync?: boolean } = {}): Promise<void> {
+  const w = opts.tx ?? db;
+  const [s] = await w.select({ id: shipments.id }).from(shipments).where(eq(shipments.orderId, orderId)).limit(1);
+  if (s) await w.update(shipments).set({ handedOverAt: kyivNoon(on) }).where(eq(shipments.id, s.id));
+  else
+    await w.insert(shipments).values({ orderId, carrierCode: "test", mode: "test", status: "created", carrierReference: `ref-${randomUUID()}`, handedOverAt: kyivNoon(on), createdBy: "test" });
+  await w.update(orders).set({ status: "delivered" }).where(eq(orders.id, orderId));
+  if (opts.sync !== false) await syncReal(db, orderId, opts);
 }
 
 /** Демо-курс (гривень за 1 одиницю). */

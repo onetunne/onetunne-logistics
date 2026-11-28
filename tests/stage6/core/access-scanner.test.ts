@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
   DELEGABLE_PERMISSIONS,
@@ -334,6 +335,79 @@ describe("scanner: internal posting functions stay internal (F8)", () => {
     expect(caught(`import { listFinanceChanges } from "~/modules/finance/core/change-log.server";`)).toBe(false);
     expect(caught(`import { getDefaultStore } from "~/modules/finance/core/store.server";`)).toBe(false);
     expect(caught(`import { FINANCE_JOB, financeJobDedupe } from "~/modules/finance/jobs";`)).toBe(false);
+  });
+
+  it("WP4 (CI2): order-finance sync / facts / forecast internals are caught; its owner services and pure modules are allowed (self-check)", () => {
+    const page = path.join(APP, "pages", "_scanner_sample.tsx");
+    const caught = (src: string) => violationsIn(page, src, EXPOSED).length > 0;
+    for (const [name, mod] of [
+      ["syncOrderFinance", "sync.server"],
+      ["syncOrderFinanceAt", "sync.server"],
+      ["syncOrderFinanceMany", "sync.server"],
+      ["rebuildOrderFinanceForDemo", "sync.server"],
+      ["COMPONENT_CATEGORIES", "sync.server"],
+      ["loadOrderFinanceFacts", "facts.server"],
+      ["loadManagedEntries", "facts.server"],
+      ["loadOrderEntryTotals", "facts.server"],
+      ["ORDER_FINANCE_SOURCE_TYPES", "facts.server"],
+      ["countryAverageForecast", "forecast.server"],
+      ["ownerTableForecast", "forecast.server"],
+      ["shippingForecastChain", "forecast.server"],
+      ["freezeShippingSnapshots", "forecast.server"],
+      ["unitForecastOf", "forecast.server"],
+      ["kitPackagingForecast", "forecast.server"],
+      ["loadSnapshotKeys", "forecast.server"],
+    ] as const) {
+      expect(caught(`import { ${name} } from "~/modules/order-finance/${mod}";`), `${name} from ${mod}`).toBe(true);
+    }
+    expect(caught(`import * as f from "~/modules/order-finance/facts.server";`)).toBe(true);
+    expect(caught(`const f = await import("~/modules/order-finance/forecast.server");`)).toBe(true);
+    expect(caught(`export { loadOrderFinanceFacts as facts } from "~/modules/order-finance/facts.server";`)).toBe(true);
+    expect(caught(`import { syncOrderFinanceMany } from "../modules/order-finance/sync.server";`)).toBe(true);
+    // Дозволено: сервіси власника WP4 (requireFinance — перший рядок) і чисті модулі (без грошей з бази).
+    expect(caught(`import { loadOrderFinancePanel, loadOrderFinanceCard } from "~/modules/order-finance/card.server";`)).toBe(false);
+    expect(caught(`import { listOrderFinance } from "~/modules/order-finance/list.server";`)).toBe(false);
+    expect(caught(`import { handleOrderFinanceAction, isOrderFinanceIntent } from "~/modules/order-finance/form-actions.server";`)).toBe(false);
+    expect(caught(`import { setOrderFinanceFlag, resyncTestOrders } from "~/modules/order-finance/actions.server";`)).toBe(false);
+    expect(caught(`import { uncoveredFeeGateways } from "~/modules/order-finance/fee-coverage";`)).toBe(false);
+  });
+
+  it("WP4 (CI2): every export of app/modules/order-finance/*.server.ts is either registered internal or an owner service whose first statement is requireFinance", () => {
+    const dir = path.join(APP, "modules", "order-finance");
+    const internal = new Set<string>(INTERNAL_ONLY_MODULES);
+    const registered = new Set(Object.keys(INTERNAL_POSTING_FUNCTIONS));
+    const unsafe: string[] = [];
+    let services = 0;
+    for (const file of fs.readdirSync(dir).filter((f) => f.endsWith(".server.ts"))) {
+      const mod = `~/modules/order-finance/${file.replace(/\.ts$/, "")}`;
+      const sf = ts.createSourceFile(file, fs.readFileSync(path.join(dir, file), "utf8"), ts.ScriptTarget.Latest, true);
+      for (const st of sf.statements) {
+        const exported = ts.canHaveModifiers(st) && (ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+        if (!exported) continue;
+        const fns: Array<{ name: string; body: ts.ConciseBody | undefined }> = [];
+        if (ts.isFunctionDeclaration(st) && st.name) fns.push({ name: st.name.text, body: st.body });
+        if (ts.isVariableStatement(st)) {
+          for (const d of st.declarationList.declarations) {
+            let init = d.initializer;
+            while (init && (ts.isParenthesizedExpression(init) || ts.isSatisfiesExpression(init) || ts.isAsExpression(init))) init = init.expression;
+            if (ts.isIdentifier(d.name) && init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) fns.push({ name: d.name.text, body: init.body });
+          }
+        }
+        for (const f of fns) {
+          if (internal.has(mod)) {
+            if (!registered.has(f.name)) unsafe.push(`${file}: ${f.name} (internal-only module, not in INTERNAL_POSTING_FUNCTIONS)`);
+            continue;
+          }
+          if (f.name === "isOrderFinanceIntent" || f.name === "newOperationId") continue; // чисті (без бази й грошей)
+          const first = f.body && ts.isBlock(f.body) ? f.body.statements[0]?.getText(sf) ?? "" : "";
+          if (!/^requireFinance\(ctx, "(view|manage)"\);$/.test(first)) unsafe.push(`${file}: ${f.name} (first statement: ${first.slice(0, 80)})`);
+          else services++;
+        }
+      }
+    }
+    expect(unsafe).toEqual([]);
+    expect(services).toBeGreaterThanOrEqual(10);
+    for (const m of ["sync.server", "facts.server", "forecast.server"]) expect(internal.has(`~/modules/order-finance/${m}`)).toBe(true);
   });
 
   it("exposure is transitive through real re-export files (export * / export { x as y } from)", () => {

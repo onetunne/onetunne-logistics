@@ -9,12 +9,16 @@
  * витрати (`coverageWindow`: період послуги або місяць дати), не скасовані, не виключені (тестові без
  * includeTestOrders, `excluded`, `closed_unrecognized`), у яких цей складник ЩЕ НЕ ФАКТИЧНИЙ — ні проведеним записом,
  * ні фактом джерела, що чекає визнання (R1: факти до визнання не проводяться, §3.3):
- * - немає діючого запису тієї самої категорії з order_id з іншого джерела, ніж розподіл (комісія Shopify, рядок
- *   рахунку, оцінка упаковки, ручна витрата замовлення);
- * - немає факту джерела: комісії — рядок `order_transaction_fees` замовлення (TransactionFee Shopify; §8.1 «сума
- *   періоду — лише коли fees порожній»); упаковка — оцінка виходу `material_consume` з order_id (`inventory_valuations`);
- *   доставка — зіставлений рядок рахунку перевізника (`carrier_invoice_lines` matched/manual, нарахування доставки, не
- *   мито й не зворотна доставка);
+ * - немає діючого запису тієї самої категорії з order_id з іншого джерела, ніж розподіл (рядок рахунку, оцінка
+ *   упаковки, ручна витрата замовлення; комісія Shopify — див. нижче, по оплаті);
+ * - немає факту джерела: комісії — ПО ОПЛАТІ ШЛЮЗУ (§8.1, CI2): у замовлення є оплата шлюзу суми (SUCCESS SALE /
+ *   CAPTURE), комісія якої НЕ відома з рядків `order_transaction_fees` (власних або батьківської AUTHORIZATION) — те
+ *   саме правило, що складник «Комісії» WP4 (order-finance/fee-coverage.ts `uncoveredFeeGateways`); оплата Shopify
+ *   Payments з комісією поряд з оплатою PayPal без рядків НЕ робить PayPal-частину «фактичною» (розділена оплата);
+ *   без жодної оплати — шлюз із paymentGatewayNames і жодного рядка комісії. Так кожна пара (замовлення, шлюз, місяць)
+ *   рахується рівно один раз: рядки Shopify, частка суми періоду або прогноз (лише доки не покрито, I16);
+ *   упаковка — оцінка виходу `material_consume` з order_id (`inventory_valuations`); доставка — зіставлений рядок
+ *   рахунку перевізника (`carrier_invoice_lines` matched/manual, нарахування доставки, не мито й не зворотна доставка);
  * - немає діючої ручної витрати замовлення тієї самої категорії (вона ще може чекати визнання);
  * - замовлення не покрите поточною версією розподілу ІНШОЇ діючої (додатної) суми періоду тієї самої категорії.
  * Ваги — прогнози складника (`order_finance_forecasts`, §4; кілька валют → гривні за курсом дати оформлення); замовлення
@@ -58,6 +62,7 @@ import {
   type CoveringCategory,
 } from "./rules";
 import { resolveRateMode } from "~/modules/finance/core/rate-mode.server";
+import { uncoveredFeeGateways } from "~/modules/order-finance/fee-coverage";
 
 const reversals = alias(financeEntries, "fe_alloc_rev");
 
@@ -98,12 +103,13 @@ export function isAllocatableRow(row: Pick<ExpenseRow, "category" | "orderId" | 
   });
 }
 
-/** Факт складника в джерелі (ще не проведений або вже проведений) — замовлення не кандидат (див. вгорі файла). */
-function sourceFactExists(category: CoveringCategory): SQL {
+/**
+ * Факт складника в джерелі (ще не проведений або вже проведений) — замовлення не кандидат (див. вгорі файла). Комісії —
+ * не тут: по оплаті шлюзу (feeGatewayUncovered), бо рядок комісії однієї оплати не робить відомою комісію іншої.
+ */
+function sourceFactExists(category: CoveringCategory): SQL | null {
   const component = COVERING_COMPONENT[category];
-  if (component === "fees") {
-    return sql`exists (select 1 from ${orderTransactionFees} where ${orderTransactionFees.orderId} = ${orders.id})`;
-  }
+  if (component === "fees") return null;
   if (component === "packaging") {
     return sql`exists (select 1 from ${inventoryValuations} where ${inventoryValuations.orderId} = ${orders.id}
       and ${inventoryValuations.kind} = 'outflow' and ${inventoryValuations.details}->>'movementType' = 'material_consume')`;
@@ -127,13 +133,15 @@ export async function allocationCandidates(
   if (!isAllocatableRow(row)) return [];
   const category = row.category as CoveringCategory;
   const window = coverageWindow(row);
+  const sourceFact = sourceFactExists(category);
+  const feesByPayment = COVERING_COMPONENT[category] === "fees";
   const conds: SQL[] = [
     gte(orders.placedAt, businessDayStart(window.from)),
     lte(orders.placedAt, businessDayEnd(window.to)),
     ne(orders.status, "cancelled"),
     sql`coalesce(${orderFinance.state}, 'open') in ('open', 'recognized')`,
-    sql`not ${sourceFactExists(category)}`,
   ];
+  if (sourceFact) conds.push(sql`not ${sourceFact}`);
   if (opts.onlyOrderId) conds.push(eq(orders.id, opts.onlyOrderId));
   if (!opts.includeTestOrders) conds.push(eq(orders.shopifyTest, false));
   const dimension = COVERING_DIMENSION[category];
@@ -166,6 +174,8 @@ export async function allocationCandidates(
             eq(financeEntries.orderId, orders.id),
             eq(financeEntries.category, category),
             ne(financeEntries.sourceType, "allocation"),
+            // Записи комісій Shopify — наслідок рядків order_transaction_fees: їх перевіряє правило по оплаті шлюзу.
+            feesByPayment ? ne(financeEntries.sourceType, "shopify_fee") : undefined,
             opts.ignoreExpenseId ? sql`${financeEntries.sourceId} is distinct from ${opts.ignoreExpenseId}` : undefined,
             activeEntry(db),
           ),
@@ -188,7 +198,51 @@ export async function allocationCandidates(
     .leftJoin(orderFinance, eq(orderFinance.orderId, orders.id))
     .where(and(...conds))
     .orderBy(asc(orders.placedAt), asc(orders.id));
-  return rows.map((r) => ({ id: r.id, placedAt: r.placedAt, currency: r.currency.trim(), total: r.total }));
+  const out = rows.map((r) => ({ id: r.id, placedAt: r.placedAt, currency: r.currency.trim(), total: r.total }));
+  if (!feesByPayment || !row.gateway) return out;
+  const uncovered = await feeGatewayUncovered(db, out.map((r) => r.id), row.gateway);
+  return out.filter((r) => uncovered.has(r.id));
+}
+
+/**
+ * Замовлення (з ids), у яких комісія оплат шлюзу `gateway` НЕ відома з рядків Shopify (fee-coverage.ts — те саме
+ * правило, що складник «Комісії» WP4): частина шлюзу ще не фактична — кандидат суми періоду цього шлюзу.
+ */
+async function feeGatewayUncovered(db: DbOrTx, orderIds: readonly string[], gateway: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (let i = 0; i < orderIds.length; i += 500) {
+    const ids = orderIds.slice(i, i + 500);
+    // Послідовно: одна транзакція — один клієнт pg.
+    const txs = await db
+      .select({
+        id: orderTransactions.id,
+        orderId: orderTransactions.orderId,
+        kind: orderTransactions.kind,
+        status: orderTransactions.status,
+        test: orderTransactions.test,
+        gateway: orderTransactions.gateway,
+        amount: orderTransactions.amount,
+        currency: orderTransactions.currency,
+        shopifyId: orderTransactions.shopifyTransactionId,
+        parentShopifyId: orderTransactions.parentTransactionId,
+      })
+      .from(orderTransactions)
+      .where(inArray(orderTransactions.orderId, ids));
+    const fees = await db
+      .select({ orderId: orderTransactionFees.orderId, transactionId: orderTransactionFees.transactionId, type: orderTransactionFees.type, currency: orderTransactionFees.currency })
+      .from(orderTransactionFees)
+      .where(inArray(orderTransactionFees.orderId, ids));
+    const names = await db
+      .select({ orderId: orderShopifyFinance.orderId, names: orderShopifyFinance.paymentGatewayNames })
+      .from(orderShopifyFinance)
+      .where(inArray(orderShopifyFinance.orderId, ids));
+    for (const id of ids) {
+      const t = txs.filter((x) => x.orderId === id).map((x) => ({ ...x, currency: x.currency.trim() }));
+      const f = fees.filter((x) => x.orderId === id).map((x) => ({ ...x, currency: x.currency.trim() }));
+      if (uncoveredFeeGateways(t, f, names.find((x) => x.orderId === id)?.names ?? []).has(gateway)) out.add(id);
+    }
+  }
+  return out;
 }
 
 /** Значення в різних валютах → спільні одиниці (гривні × 10^10 за курсом дати; одна валюта — без конвертації). */

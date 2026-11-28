@@ -10,15 +10,16 @@
  *   замовлення з прогнозом виміру покрите часткою поточної версії; нове замовлення → «Перерахувати розподіл» (сторно +
  *   нова версія).
  * - Частка невизнаного замовлення чекає визнання (syncOrderExpenseEntries, WP4).
+ * G13 і I16 — на СПРАВЖНІХ потоках (CI2): прогнози-ваги робить WP4 з правила шлюзу (1 % оплати) і фактів Shopify, стан
+ * замовлення — з доказів (передане відправлення / скасування / тестове), фактична комісія — рядок TransactionFee.
  */
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { financeExpenseAllocations, financeExpenses, orderFinanceForecasts } from "~/db/schema";
-import { postEntries } from "~/modules/finance/core/entries.server";
+import { financeEntries, financeExpenseAllocations, financeExpenses, orderFinance, orderFinanceForecasts } from "~/db/schema";
 import { coverageWarnings, createExpense, getExpense, recalculateAllocation, voidExpense, type ExpenseInput } from "~/modules/expenses/expenses.server";
 import { syncOrderExpenseEntries } from "~/modules/expenses/posting.server";
 import type { TestEnv } from "../../helpers";
-import { activeEntriesOf, ctxAt, entriesOf, insertOrder, op, openEnv, rate, recognize, sumMinor } from "./helpers";
+import { activeEntriesOf, ctxAt, ensureFeeRule, entriesOf, insertOrder, op, openEnv, rate, realOrder, recognizeReal, sumMinor } from "./helpers";
 
 let env: TestEnv;
 const NOW = "2026-12-03T10:00:00Z";
@@ -53,20 +54,21 @@ describe("G13 — the period sum replaces forecasts", () => {
 
   it("3,00 / 2,00 / 1,00 EUR forecasts + 7,00 EUR for November → 3,50 / 2,33 / 1,17 actual shares, no separate entry", async () => {
     const db = env.handle.db;
-    a = await insertOrder(db, { placedOn: "2026-11-03", gateway: "paypal", state: "recognized", recognizedOn: "2026-11-04", forecasts: [{ component: "fees", amount: "3.00" }] });
-    b = await insertOrder(db, { placedOn: "2026-11-10", gateway: "paypal", state: "recognized", recognizedOn: "2026-11-12", forecasts: [{ component: "fees", amount: "2.00" }] });
-    c = await insertOrder(db, { placedOn: "2026-11-20", gateway: "paypal", state: "open", forecasts: [{ component: "fees", amount: "1.00" }] });
+    await ensureFeeRule(env, "paypal");
+    await ensureFeeRule(env, "shopify_payments");
+    a = await realOrder(db, { placedOn: "2026-11-03", gateway: "paypal", state: "recognized", recognizedOn: "2026-11-04", feeForecast: "3.00" });
+    b = await realOrder(db, { placedOn: "2026-11-10", gateway: "paypal", state: "recognized", recognizedOn: "2026-11-12", feeForecast: "2.00" });
+    c = await realOrder(db, { placedOn: "2026-11-20", gateway: "paypal", state: "open", feeForecast: "1.00" });
     // Не кандидати: інший шлюз, інший місяць, тестове, скасоване до відвантаження, уже фактична комісія Shopify.
-    await insertOrder(db, { placedOn: "2026-11-05", gateway: "shopify_payments", state: "recognized", forecasts: [{ component: "fees", amount: "5.00" }] });
-    await insertOrder(db, { placedOn: "2026-10-31", gateway: "paypal", state: "recognized", forecasts: [{ component: "fees", amount: "5.00" }] });
-    await insertOrder(db, { placedOn: "2026-11-06", gateway: "paypal", shopifyTest: true, state: "open", forecasts: [{ component: "fees", amount: "5.00" }] });
-    await insertOrder(db, { placedOn: "2026-11-07", gateway: "paypal", state: "closed_unrecognized", forecasts: [{ component: "fees", amount: "5.00" }] });
-    const actual = await insertOrder(db, { placedOn: "2026-11-08", gateway: "paypal", state: "recognized", recognizedOn: "2026-11-09" });
-    await db.transaction((tx) =>
-      postEntries(tx, { id: "test" }, [
-        { idempotencyKey: `fee:test-${actual}`, category: "payment_fees", recognizedOn: "2026-11-09", fxOn: "2026-11-09", amount: "-4.00", currency: "EUR", orderId: actual, sourceType: "shopify_fee", sourceId: "fee-test" },
-      ]),
-    );
+    await realOrder(db, { placedOn: "2026-11-05", gateway: "shopify_payments", state: "recognized", feeForecast: "5.00" });
+    await realOrder(db, { placedOn: "2026-10-31", gateway: "paypal", state: "recognized", feeForecast: "5.00" });
+    const test = await realOrder(db, { placedOn: "2026-11-06", gateway: "paypal", shopifyTest: true, state: "open", feeForecast: "5.00" });
+    const cancelled = await realOrder(db, { placedOn: "2026-11-07", gateway: "paypal", state: "closed_unrecognized", feeForecast: "5.00" });
+    const actual = await realOrder(db, { placedOn: "2026-11-08", gateway: "paypal", state: "recognized", recognizedOn: "2026-11-09", feeForecast: "4.00", shopifyFee: "4.00" });
+    // Стани зробив WP4 з доказів; фактичну комісію WP4 провів сам (fee:<рядок TransactionFee>).
+    const stateOf = async (id: string) => (await db.select({ s: orderFinance.state }).from(orderFinance).where(eq(orderFinance.orderId, id)))[0]?.s;
+    expect([await stateOf(a), await stateOf(c), await stateOf(test), await stateOf(cancelled)]).toEqual(["recognized", "open", "excluded", "closed_unrecognized"]);
+    expect((await db.select().from(financeEntries).where(eq(financeEntries.orderId, actual))).filter((e) => e.category === "payment_fees").map((e) => [e.amount, e.sourceType])).toEqual([["-4.00", "shopify_fee"]]);
     const r = await createExpense(ctxAt(env, NOW), fees({}));
     expenseId = r.id;
     expect(r).toMatchObject({ allocatedOrders: 3, weightBasis: "forecast", posted: 2, awaiting: 1 });
@@ -92,11 +94,13 @@ describe("G13 — the period sum replaces forecasts", () => {
 
   it("the unrecognized order's share waits for recognition and is posted by syncOrderExpenseEntries (WP4)", async () => {
     const db = env.handle.db;
-    await recognize(db, c, "2026-12-01");
-    const r1 = await db.transaction((tx) => syncOrderExpenseEntries(tx, { id: "system" }, c));
-    expect(r1).toMatchObject({ posted: 1, reversed: 0, awaiting: 0 });
+    expect((await entriesOf(db, expenseId)).some((e) => e.orderId === c)).toBe(false);
+    // Передача перевізнику → справжній WP4 (syncOrderFinance → syncOrderExpenseEntries) проводить частку датою визнання.
+    await recognizeReal(db, c, "2026-12-01");
     const share = (await entriesOf(db, expenseId)).find((e) => e.orderId === c)!;
-    expect(share).toMatchObject({ amount: "-1.17", recognizedOn: "2026-12-01", idempotencyKey: `alloc:${expenseId}:${c}:v1` });
+    expect(share).toMatchObject({ amount: "-1.17", recognizedOn: "2026-12-01", idempotencyKey: `alloc:${expenseId}:${c}:v1`, postedBy: "system" });
+    const r1 = await db.transaction((tx) => syncOrderExpenseEntries(tx, { id: "system" }, c));
+    expect(r1).toMatchObject({ posted: 0, reversed: 0, awaiting: 0 });
     const r2 = await db.transaction((tx) => syncOrderExpenseEntries(tx, { id: "system" }, c));
     expect(r2).toMatchObject({ posted: 0, reversed: 0 });
     const detail = await getExpense(ctxAt(env, NOW), expenseId);
@@ -106,7 +110,7 @@ describe("G13 — the period sum replaces forecasts", () => {
 
   it("I16: a new order of the dimension → the allocation is stale → recalculation covers it (reversal + version 2)", async () => {
     const db = env.handle.db;
-    const d = await insertOrder(db, { placedOn: "2026-11-25", gateway: "paypal", state: "recognized", recognizedOn: "2026-11-26", forecasts: [{ component: "fees", amount: "1.00" }] });
+    const d = await realOrder(db, { placedOn: "2026-11-25", gateway: "paypal", state: "recognized", recognizedOn: "2026-11-26", feeForecast: "1.00" });
     const w = await coverageWarnings(ctxAt(env, NOW), "2026-11-01");
     expect(w.stale).toEqual([{ expenseId, category: "payment_fees", current: 3, next: 4 }]);
     const r = await recalculateAllocation(ctxAt(env, NOW), { expenseId, expectedVersion: 1 });

@@ -5,12 +5,13 @@
  */
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { financeEntries, orderDisputes, orderFinance, orderSales, orderShopifyFinance, orders, partnerCommissionEvents } from "~/db/schema";
+import { financeEntries, orderDisputes, orderFinance, orderSales, orderShopifyFinance, orders, partnerCommissionEvents, shipments } from "~/db/schema";
 import type { Db } from "~/db/client.server";
 import type { AgreementKind, DisputeOutcome, OrderFinanceState } from "~/domain/finance";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
 import { syncPartnerCommission, type PartnerSyncOptions, type PartnerSyncResult } from "~/modules/partners/sync.server";
 import { createPartner } from "~/modules/partners/partners.server";
+import { syncOrderFinance } from "~/modules/order-finance/sync.server";
 import type { ServiceContext } from "~/server/types";
 import { OWNER, type TestEnv } from "../../helpers";
 
@@ -22,14 +23,14 @@ export function ownerCtx(env: TestEnv, now: Date | string, actor = OWNER): Servi
   return { ...env.ctx(actor), now: () => d };
 }
 
-export async function insertOrder(db: Db, input: { placedAt: string; currency?: string; test?: boolean; number?: string } ): Promise<string> {
+export async function insertOrder(db: Db, input: { placedAt: string; currency?: string; test?: boolean; number?: string; status?: "paid" | "delivered" } ): Promise<string> {
   counter++;
   const [row] = await db
     .insert(orders)
     .values({
       source: "demo",
       orderNumber: input.number ?? `#P${Date.now() % 1_000_000}-${counter}`,
-      status: "delivered",
+      status: input.status ?? "delivered",
       currency: input.currency ?? "EUR",
       subtotal: "0.00",
       total: "0.00",
@@ -140,15 +141,34 @@ export async function makePartner(
   return r.id;
 }
 
-/** Замовлення G1 (§20.1): A 2 × 50 − 10 % (90,00), B 30 − 10 % (27,00), доставка 12,00; оплачено й передано 05.10. */
-export async function g1Order(env: TestEnv, code = "PART10"): Promise<string> {
+/**
+ * Замовлення G1 (§20.1): A 2 × 50 − 10 % (90,00), B 30 − 10 % (27,00), доставка 12,00; оплачено й передано 05.10
+ * (`status: "paid"` — оплачене, ще не відвантажене: справжнє відкрите замовлення для WP4).
+ */
+export async function g1Order(env: TestEnv, code = "PART10", opts: { status?: "paid" | "delivered" } = {}): Promise<string> {
   const db = env.handle.db;
-  const id = await insertOrder(db, { placedAt: "2026-10-05T07:00:00Z" });
+  const id = await insertOrder(db, { placedAt: "2026-10-05T07:00:00Z", status: opts.status });
   await setFacts(db, id, { discountCodes: [code.toLowerCase()] });
   await addSale(db, id, { lineType: "PRODUCT", total: "90.00", happenedAt: "2026-10-05T07:00:00Z" });
   await addSale(db, id, { lineType: "PRODUCT", total: "27.00", happenedAt: "2026-10-05T07:00:00Z" });
   await addSale(db, id, { lineType: "SHIPPING", total: "12.00", happenedAt: "2026-10-05T07:00:00Z" });
   return id;
+}
+
+/** Справжня синхронізація фінансів замовлення (WP4 — вона ж викликає syncPartnerCommission), як хуки етапів 2–5. */
+export function syncFinance(env: TestEnv, orderId: string, actor: { id: string } = SYSTEM_ACTOR): Promise<void> {
+  return env.handle.db.transaction((tx) => syncOrderFinance(tx, actor, orderId));
+}
+
+/**
+ * Передача перевізнику (факти етапу 5: відправлення з handed_over_at — полудень UTC дати, статус «Доставлено») і
+ * справжня синхронізація WP4: визнання цією датою (handover) і нарахування винагороди — WP4 → WP7.
+ */
+export async function handOver(env: TestEnv, orderId: string, on: string): Promise<void> {
+  const db = env.handle.db;
+  await db.insert(shipments).values({ orderId, carrierCode: "test", mode: "test", status: "created", carrierReference: `ref-${randomUUID()}`, handedOverAt: new Date(`${on}T10:00:00Z`), createdBy: "test" });
+  await db.update(orders).set({ status: "delivered" }).where(eq(orders.id, orderId));
+  await syncFinance(env, orderId);
 }
 
 export async function recognize(env: TestEnv, orderId: string, on: string, profitState: "final" | "preliminary" | "incomplete" = "preliminary") {

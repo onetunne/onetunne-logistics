@@ -48,7 +48,7 @@ import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
 import { confirmItemEntries, isPackagingAccountedInTotal } from "~/modules/finance/periods/periods.server";
 import { maskFreeTextNote } from "~/modules/privacy/notes";
 import type { AppMode, ServiceContext } from "~/server/types";
-import { computeAllocation, currentAllocations, sameAllocation, type ComputedAllocation } from "./allocation.server";
+import { allocationCandidates, computeAllocation, currentAllocations, sameAllocation, type ComputedAllocation } from "./allocation.server";
 import { expenseOrderIds, loadOrderPostingStates, syncExpenseEntries } from "./posting.server";
 import { lockExpenseRow, reallocateExpenseInTx } from "./reallocation.server";
 import {
@@ -438,10 +438,18 @@ export async function replaceExpense(ctx: Ctx, input: ReplaceExpenseInput): Prom
       .insert(financeExpenses)
       .values({ id, ...withoutNote(n), operationId: op, supersedesId: old.id, createdBy: ctx.actor.id })
       .returning();
-    // Розподіл нової версії — після анулювання старої (її замовлення знову кандидати), лише читання.
-    const plan = await planAllocation(tx, row!, ctx.mode, old.id);
-    await lockFinanceOrders(tx, [...(await expenseOrderIds(tx, voided)), ...plannedOrderIds(row!, plan)]);
+    // FINO — ОДНИМ упорядкованим набором до першої синхронізації (§17.8, F10): замовлення старої витрати + замовлення й
+    // УСІ кандидати нової (учасники розподілу — їхня підмножина; кандидати не залежать від ваг).
+    const candidates = row!.coversForecast ? await allocationCandidates(tx, row!, { ...(await settingsOf(tx)), ignoreExpenseId: old.id }) : [];
+    const locked = [...(await expenseOrderIds(tx, voided)), ...(row!.orderId ? [row!.orderId] : []), ...candidates.map((c) => c.id)];
+    await lockFinanceOrders(tx, locked);
+    // Спершу — анулювання старої: сторно її записів і фінанси її замовлень (WP4). Ручна комісія замовлення була його
+    // «Фактом» (прогнозу-ваги не було); після анулювання WP4 повертає прогноз. Розподіл нової версії — ПІСЛЯ цього
+    // (лише читання), інакше замовлення старої витрати лишилося б без частки (вага 0), а розподіл — застарілим (CI2).
     const oldEntries = await syncExpenseEntries(tx, ctx.actor, old.id, { now: voidedAt });
+    const plan = await planAllocation(tx, row!, ctx.mode, old.id);
+    // Учасники ⊆ кандидати (уже заблоковано); повторне блокування взятого — миттєве.
+    await lockFinanceOrders(tx, plannedOrderIds(row!, plan));
     const r = await allocateAndPost(tx, ctx.actor, row!, plan, ctx.now());
     await writeFinanceChange(tx, ctx.actor, {
       entityType: "expense",

@@ -20,7 +20,9 @@ import { lockFinanceOrder } from "~/modules/finance/core/locks.server";
 import { saveFinanceSettings } from "~/modules/finance/core/settings.server";
 import { closeMonth, reopenMonth } from "~/modules/finance/periods/periods.server";
 import type { TestEnv } from "../../helpers";
-import { activeEntriesOf, ctxAt, insertOrder, op, openEnv, recognize } from "../expenses/helpers";
+import { syncOrderFinance } from "~/modules/order-finance/sync.server";
+import { SYSTEM_ACTOR } from "~/domain/permissions";
+import { activeEntriesOf, ctxAt, ensureFeeRule, insertOrder, op, openEnv, realOrder, recognizeReal } from "../expenses/helpers";
 
 const PG = Boolean(process.env.TEST_DATABASE_URL);
 const NOW = "2026-11-28T10:00:00Z";
@@ -123,25 +125,23 @@ describe.skipIf(!PG)("WP6 concurrency (PostgreSQL)", () => {
 
   it("recalculating an allocation in parallel with posting the order's shares → no duplicate active shares", async () => {
     const db = env.handle.db;
+    // СПРАВЖНІ потоки (CI2): прогнози-ваги — правило шлюзу WP4 (1 % оплати); визнання — передача перевізнику; паралельно —
+    // справжній syncOrderFinance (FINO(X) → частки суми → постановка перерахунку останнім записом).
+    await ensureFeeRule(env, "paypal");
     const ids: string[] = [];
     for (let i = 0; i < 6; i++) {
-      ids.push(await insertOrder(db, { placedOn: `2026-06-${String(3 + i).padStart(2, "0")}`, gateway: "paypal", state: "open", forecasts: [{ component: "fees", amount: `${i + 1}.00` }] }));
+      ids.push(await realOrder(db, { placedOn: `2026-06-${String(3 + i).padStart(2, "0")}`, gateway: "paypal", state: "open", feeForecast: `${i + 1}.00` }));
     }
     const e = await createExpense(ctxAt(env, NOW), { operationId: op(), category: "payment_fees", amount: "21", currency: "EUR", dateMode: "single", expenseDate: "2026-06-30", gateway: "paypal" });
-    const extra = await insertOrder(db, { placedOn: "2026-06-20", gateway: "paypal", state: "open", forecasts: [{ component: "fees", amount: "7.00" }] });
-    for (const id of [...ids, extra]) await recognize(db, id, "2026-07-01");
+    const extra = await realOrder(db, { placedOn: "2026-06-20", gateway: "paypal", state: "open", feeForecast: "7.00" });
+    for (const id of [...ids, extra]) await recognizeReal(db, id, "2026-07-01", { sync: false });
     await Promise.all([
       recalculateAllocation(ctxAt(env, NOW), { expenseId: e.id }),
-      // Як WP4: syncOrderFinance тримає FINANCE_ORDER_LOCK замовлення.
-      ...[...ids, extra].map((id) =>
-        db.transaction(async (tx) => {
-          await lockFinanceOrder(tx, id);
-          return syncOrderExpenseEntries(tx, { id: "system" }, id);
-        }),
-      ),
+      ...[...ids, extra].map((id) => db.transaction((tx) => syncOrderFinance(tx, SYSTEM_ACTOR, id))),
     ]);
     // Після всього — ще раз синхронізувати (як зробив би WP4) і перевірити: рівно одна діюча частка на замовлення.
-    for (const id of [...ids, extra]) await db.transaction((tx) => syncOrderExpenseEntries(tx, { id: "system" }, id));
+    for (const id of [...ids, extra]) await db.transaction((tx) => syncOrderFinance(tx, SYSTEM_ACTOR, id));
+    for (const id of [...ids, extra]) expect(await db.transaction((tx) => syncOrderExpenseEntries(tx, { id: "system" }, id))).toMatchObject({ posted: 0, reversed: 0 });
     const active = await activeEntriesOf(db, e.id);
     const byOrder = new Map<string, number>();
     for (const a of active) byOrder.set(a.orderId!, (byOrder.get(a.orderId!) ?? 0) + 1);

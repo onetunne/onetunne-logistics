@@ -13,12 +13,15 @@ import {
   inventoryCostState,
   inventoryValuationCompletions,
   inventoryValuations,
+  orderFinance,
+  orders,
 } from "~/db/schema";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
 import { ensureValuationBackfill, rebuildValuationForDemo } from "~/modules/costing/backfill.server";
 import { completeFxPendingLayers } from "~/modules/costing/fx-pending.server";
 import { costingEntriesForOrder, loadOrderCostingFacts } from "~/modules/costing/order-facts.server";
 import { postEntries } from "~/modules/finance/core/entries.server";
+import { syncOrderFinance } from "~/modules/order-finance/sync.server";
 import { costState, entriesOf, layersOf, manualRate, move, moves, openCostEnv, order, product, valuationsOf, type CostEnv } from "./db-helpers";
 
 let env: CostEnv;
@@ -64,18 +67,36 @@ describe("hook valueInsertedMovements", () => {
     await move(env.db, { stockItemId: p.stockItemId, type: "receipt_manual", onHandDelta: 4, unitCost: "50.00", costCurrency: "UAH", reason: "purchase" });
     const o = await order(env.db, p.variantId, 2);
     await move(env.db, { stockItemId: p.stockItemId, type: "consume_sale", onHandDelta: -2, orderId: o.orderId, orderLineItemId: o.lineId });
-    // Наслідки замовлення хук НЕ проводить сам (WP4 — syncOrderFinance).
-    expect((await entriesOf(env.db, { orderId: o.orderId })).length).toBe(0);
     const facts = await loadOrderCostingFacts(env.db, o.orderId);
     expect(facts.facts).toMatchObject([{ kind: "sale", qty: 2, knownQty: 2, value: "100.00", unvaluedRemaining: 0, orderLineItemId: o.lineId }]);
+    const key = `cogs:${facts.facts[0]!.valuationId}`;
     const recognized = costingEntriesForOrder(o.orderId, facts.facts, { recognizedOn: "2026-11-20", excludedTestOrder: false });
-    expect(recognized).toMatchObject([{ category: "cogs", amount: "-100.00", recognizedOn: "2026-11-20", quantity: 2, idempotencyKey: `cogs:${facts.facts[0]!.valuationId}` }]);
+    expect(recognized).toMatchObject([{ category: "cogs", amount: "-100.00", recognizedOn: "2026-11-20", quantity: 2, idempotencyKey: key }]);
     const test = costingEntriesForOrder(o.orderId, facts.facts, { recognizedOn: "2026-11-20", excludedTestOrder: true });
     expect(test).toMatchObject([{ category: "inventory_loss", amount: "-100.00", recognizedOn: facts.facts[0]!.occurredOn, details: { kind: "test_order" } }]);
     // Ключі ті самі (перемикання includeTestOrders — сторно + нове покоління через repostEntries).
     expect(test[0]!.idempotencyKey).toBe(recognized[0]!.idempotencyKey);
-    const posted = await env.db.transaction((tx) => postEntries(tx, SYSTEM_ACTOR, test));
-    expect(posted.inserted).toBe(1);
+    // Наслідки замовлення хук НЕ проводить сам (жодного val:-запису замовлення): у тій самій транзакції руху їх провів
+    // справжній WP4 (syncOrderFinance — визнання за списанням, R1) — рівно запис контракту costingEntriesForOrder.
+    const [fin] = await env.db.select().from(orderFinance).where(eq(orderFinance.orderId, o.orderId));
+    expect(fin).toMatchObject({ state: "recognized", recognitionBasis: "consume" });
+    const contract = costingEntriesForOrder(o.orderId, facts.facts, { recognizedOn: fin!.recognizedOn, excludedTestOrder: false });
+    const posted = await entriesOf(env.db, { orderId: o.orderId });
+    expect(posted.map((e) => [e.idempotencyKey, e.category, e.amount, e.recognizedOn, e.sourceType])).toEqual(
+      contract.map((e) => [e.idempotencyKey, e.category, e.amount, e.recognizedOn, e.sourceType]),
+    );
+    expect(posted.some((e) => e.idempotencyKey.startsWith("val:"))).toBe(false);
+    // Тестове замовлення (без includeTestOrders) — справжня повторна синхронізація WP4: сторно cogs і inventory_loss
+    // test_order датою руху з тим самим ключем (нове покоління).
+    await env.db.update(orders).set({ shopifyTest: true }).where(eq(orders.id, o.orderId));
+    await env.db.transaction((tx) => syncOrderFinance(tx, SYSTEM_ACTOR, o.orderId));
+    const after = await entriesOf(env.db, { orderId: o.orderId });
+    expect(after.map((e) => [e.category, e.amount, e.idempotencyKey.replace(/:g\d+$/, "")])).toEqual([
+      ["cogs", "-100.00", key],
+      ["cogs", "100.00", expect.any(String)],
+      ["inventory_loss", "-100.00", key],
+    ]);
+    expect(after[2]).toMatchObject({ recognizedOn: facts.facts[0]!.occurredOn, details: { kind: "test_order" } });
   });
 
   it("negative stock then receipt: completion row for the sale (R3) and the order fact carries it", async () => {

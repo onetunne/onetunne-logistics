@@ -247,7 +247,9 @@ export function saleEntries(sales: readonly SaleFact[], ctx: PlanContext): PlanP
 // ---------------------------------------------------------------------------------------------------------------
 
 /** Тип комісії Shopify, що стосується спору (§8.2 chargeback_fee_overlap; типи НЕДОКУМЕНТОВАНІ). */
-export const DISPUTE_FEE_TYPE_RE = /dispute|chargeback/i;
+/** Тип рядка комісії спору / chargeback — спільне правило з fee-coverage.ts (WP4 ↔ WP6). */
+export { DISPUTE_FEE_TYPE_RE } from "./fee-coverage";
+import { DISPUTE_FEE_TYPE_RE } from "./fee-coverage";
 
 export function feeEntries(fees: readonly FeeFact[], transactions: readonly TransactionFact[], ctx: PlanContext): PlanPart {
   const entries: EntryInput[] = [];

@@ -582,9 +582,7 @@ export function postOrder(o: RefOrderFacts, asOf: string, s: RefPostingSettings 
 
   // §8.1 «Порожній fees = немає даних» — по транзакції: оплата SALE/CAPTURE без жодного рядка комісії поряд з оплатою,
   // що має комісії, — невідома частина (правило шлюзу на її суму — прогноз; без правила — неповно), НІКОЛИ не 0.
-  const paidTx = txs.filter((t) => t.status === "SUCCESS" && !t.test && (t.kind === "SALE" || t.kind === "CAPTURE") && cents(t.amount) !== 0n);
-  const hasFees = (t: RefTransactionFact | undefined) => (t?.fees ?? []).length > 0;
-  const uncoveredTx = paidTx.filter((t) => !hasFees(t) && !(t.parentId && hasFees(txs.find((p) => p.id === t.parentId && p.status === "SUCCESS" && !p.test))));
+  const { paidTx, uncoveredTx } = paymentCoverage(txs);
   const feesKnown = paidTx.length > 0 ? uncoveredTx.length < paidTx.length : shopifyFeeFacts > 0;
   if (allocFacts > 0) comps.fees = cv("actual", { basis: "allocated" });
   else if (feesKnown && (uncoveredTx.length === 0 || o.feeRule?.kind === "no_fees")) comps.fees = cv("actual", { basis: "shopify" });
@@ -613,6 +611,29 @@ export function postOrder(o: RefOrderFacts, asOf: string, s: RefPostingSettings 
   const out = forecasts.filter((f) => !settled(comps[f.component]?.state ?? "missing"));
   result.flags = [...new Set(result.flags)];
   return { order: result, entries, forecasts: out };
+}
+
+/**
+ * §8.1 по оплаті (незалежна реалізація моделі): оплата — SUCCESS, не тестова SALE / CAPTURE з ненульовою сумою; її
+ * комісія відома, якщо оплата має рядки комісій або їх має її батьківська SUCCESS-авторизація (parentId).
+ */
+export function paymentCoverage(txs: readonly RefTransactionFact[]): { paidTx: RefTransactionFact[]; uncoveredTx: RefTransactionFact[] } {
+  const paidTx = txs.filter((t) => t.status === "SUCCESS" && !t.test && (t.kind === "SALE" || t.kind === "CAPTURE") && cents(t.amount) !== 0n);
+  const hasFees = (t: RefTransactionFact | undefined) => (t?.fees ?? []).length > 0;
+  const uncoveredTx = paidTx.filter((t) => !hasFees(t) && !(t.parentId && hasFees(txs.find((p) => p.id === t.parentId && p.status === "SUCCESS" && !p.test))));
+  return { paidTx, uncoveredTx };
+}
+
+/**
+ * Сума періоду шлюзу (§10.3, CI2): замовлення — кандидат суми шлюзу `g`, лише якщо частина `g` ще не фактична: є
+ * непокрита оплата шлюзу `g`; без жодної оплати — `g` серед paymentGatewayNames і жодного рядка комісії (SUCCESS).
+ * Так кожна пара (замовлення, шлюз, місяць) рахується один раз: рядки комісій, частка суми або прогноз.
+ */
+export function periodSumGateways(txs: readonly RefTransactionFact[], paymentGatewayNames: readonly string[]): string[] {
+  const { paidTx, uncoveredTx } = paymentCoverage(txs);
+  if (paidTx.length > 0) return [...new Set(uncoveredTx.map((t) => t.gateway).filter(Boolean))].sort();
+  const anyFee = txs.some((t) => t.status === "SUCCESS" && !t.test && (t.fees ?? []).length > 0);
+  return anyFee ? [] : [...new Set(paymentGatewayNames)].sort();
 }
 
 const invKey = (l: RefInvoiceLineFact) => `inv:${l.id}:m${l.matchVersion ?? 1}`;

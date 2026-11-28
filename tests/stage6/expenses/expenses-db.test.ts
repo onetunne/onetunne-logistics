@@ -12,7 +12,7 @@
  */
 import { and, count, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { financeChangeLog, financeEntries, financeExpenses, orderReturns, productionBatches } from "~/db/schema";
+import { financeChangeLog, financeEntries, financeExpenses, orderReturns, orders, productionBatches } from "~/db/schema";
 import { ForbiddenError, makeActor } from "~/domain/permissions";
 import { DomainError } from "~/lib/errors";
 import { writeOffBatchCosts } from "~/modules/costing/batch-writeoff.server";
@@ -20,7 +20,7 @@ import { createExpense, getExpense, listExpenses, replaceExpense, voidExpense, t
 import { syncOrderExpenseEntries } from "~/modules/expenses/posting.server";
 import type { TestEnv } from "../../helpers";
 import { STAFF } from "../../helpers";
-import { activeEntriesOf, closeMonthRow, ctxAt, entriesOf, insertOrder, op, openEnv, OWNER, rate, recognize, sumMinor, sumUah } from "./helpers";
+import { activeEntriesOf, closeMonthRow, ctxAt, entriesOf, insertOrder, op, openEnv, OWNER, rate, realOrder, recognize, sumMinor, sumUah } from "./helpers";
 
 let env: TestEnv;
 const FORGED = makeActor({ id: "forged", displayName: "Forged", role: "staff", overrides: { grant: ["finance.view", "finance.manage"] } });
@@ -231,9 +231,15 @@ describe("return costs (§10.1, §11) and order-linked expenses (§3.3)", () => 
 
   it("an order cancelled before shipping → the expense is a period cost with order_id at its own date (R5)", async () => {
     const db = env.handle.db;
-    const orderId = await insertOrder(db, { placedOn: "2026-11-01", state: "closed_unrecognized" });
+    // Справжнє скасування до відвантаження (статус cancelled) — closed_unrecognized робить WP4 з фактів (CI2), а не тест.
+    const orderId = await realOrder(db, { placedOn: "2026-11-01", state: "closed_unrecognized" });
     const r = await createExpense(ctxAt(env, NOW), base({ category: "payment_fees", amount: "3,10", currency: "EUR", order: orderId, expenseDate: "2026-11-04" }));
     expect((await entriesOf(db, r.id)).map((e) => [e.recognizedOn, e.orderId, e.amount])).toEqual([["2026-11-04", orderId, "-3.10"]]);
+    // Без попереднього рядка order_finance (замовлення ще не синхронізоване) — той самий результат після синхронізації WP4.
+    const fresh = await insertOrder(db, { placedOn: "2026-11-02" });
+    await db.update(orders).set({ status: "cancelled" }).where(eq(orders.id, fresh));
+    const r2 = await createExpense(ctxAt(env, NOW), base({ category: "payment_fees", amount: "1,20", currency: "EUR", order: fresh, expenseDate: "2026-11-05" }));
+    expect((await entriesOf(db, r2.id)).map((e) => [e.recognizedOn, e.orderId, e.amount])).toEqual([["2026-11-05", fresh, "-1.20"]]);
   });
 });
 

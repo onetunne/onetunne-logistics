@@ -39,7 +39,7 @@ import { feeForecast } from "~/modules/expenses/fee-rules";
 import { syncOrderExpenseEntries } from "~/modules/expenses/posting.server";
 import { enqueueExpenseReallocation } from "~/modules/expenses/reallocation.server";
 import { confirmItemEntries, isPackagingAccountedInTotal } from "~/modules/finance/periods/periods.server";
-import type { PostingActor, SyncOrderFinance } from "~/modules/finance/core/contracts";
+import type { PostingActor, SyncOrderFinance, SyncOrderFinanceOptions as CoreSyncOrderFinanceOptions } from "~/modules/finance/core/contracts";
 import { autoResolveDiscrepancy, discrepancyKey, openDiscrepancy } from "~/modules/finance/core/discrepancies.server";
 import { repostEntries, reverseEntries, type EntryInput } from "~/modules/finance/core/entries.server";
 import { lockFinanceOrder, lockFinanceOrders } from "~/modules/finance/core/locks.server";
@@ -70,6 +70,7 @@ import {
   type WaybillForecastInput,
 } from "./components";
 import { diffEntries } from "./diff";
+import { paymentFeeCoverage } from "./fee-coverage";
 import { loadManagedEntries, loadOrderEntryTotals, loadOrderFinanceFacts, type OrderFinanceFacts } from "./facts.server";
 import { freezeShippingSnapshots, kitPackagingForecast, shippingForecastChain, unitForecastOf, type ShippingForecast, type WaybillRef } from "./forecast.server";
 import { parseOrderOverrides, shippingOverrideOf, type OrderOverrides } from "./overrides";
@@ -90,16 +91,14 @@ import {
 } from "./plan";
 import { paymentDateOf, recognizeOrder, revenueFxDateOf } from "./recognition";
 
-export interface SyncOrderFinanceOptions {
-  /** Момент синхронізації (дата проведення пізніх записів, сьогоднішня дата прогнозів). */
-  now?: Date;
-}
+/** Момент синхронізації (дата проведення пізніх записів, сьогоднішня дата прогнозів) — тип контракту ядра. */
+export type SyncOrderFinanceOptions = CoreSyncOrderFinanceOptions;
 
 const ORDER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Контракт ядра (contracts.ts): `(tx, actor, orderId) → void`. Необов'язковий четвертий аргумент — годинник сервісу
- * викликача (`{ now: ctx.now() }`): пізні записи й події, спричинені рішенням власника, датуються моментом рішення.
+ * Контракт ядра (contracts.ts): `(tx, actor, orderId, opts?) → void`. Необов'язковий четвертий аргумент — годинник
+ * сервісу викликача (`{ now: ctx.now() }`): пізні записи й події, спричинені рішенням власника, датуються моментом рішення.
  */
 export const syncOrderFinance = ((tx: Tx, actor: PostingActor, orderId: string, opts?: SyncOrderFinanceOptions): Promise<void> =>
   syncOrderFinanceAt(tx, actor, orderId, opts)) satisfies SyncOrderFinance;
@@ -204,16 +203,6 @@ async function feeRuleOutcome(tx: Tx, facts: OrderFinanceFacts, date: string, on
   }
   if (zero === bases.size) return { state: "zero_confirmed" };
   return { state: "forecast", lines };
-}
-
-/** Сума ненульова (валюта, що не проводиться, або пошкоджена сума — вважається ненульовою: факт є, але невідомий). */
-function nonZeroAmount(amount: string, currency: string): boolean {
-  if (!isSupportedCurrency(currency)) return true;
-  try {
-    return toMinorForCurrency(amount, currency) !== 0n;
-  } catch {
-    return true;
-  }
 }
 
 /** Прогнози (усі, крім partner — їх веде WP7): бажаний стан → заміна рядків замовлення (§4). */
@@ -606,14 +595,10 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
             return t && t.status === "SUCCESS" && !t.test && isSupportedCurrency(x.currency) && !isDisputeFee(x);
           })
           .map((x) => ({ amount: x.amount, currency: x.currency }));
-  const paidTx = facts.transactions.filter((t) => t.status === "SUCCESS" && !t.test && (t.kind === "SALE" || t.kind === "CAPTURE") && nonZeroAmount(t.amount, t.currency));
-  const successTx = new Set(facts.transactions.filter((t) => t.status === "SUCCESS" && !t.test).map((t) => t.id));
-  const feeTxIds = new Set(facts.fees.filter((x) => !isDisputeFee(x) && isSupportedCurrency(x.currency) && successTx.has(x.transactionId)).map((x) => x.transactionId));
-  // Комісії, записані на авторизації (AUTHORIZATION → CAPTURE; на якому виді транзакції Shopify записує комісію —
-  // НЕДОКУМЕНТОВАНО, §8.1), покривають її списання: оплата CAPTURE з батьківською авторизацією, що має комісії, — відома.
-  const byShopifyId = new Map(facts.transactions.filter((t) => t.shopifyId).map((t) => [t.shopifyId!, t.id]));
-  const hasFeeRows = (t: { id: string; parentShopifyId?: string | null }) => feeTxIds.has(t.id) || Boolean(t.parentShopifyId && feeTxIds.has(byShopifyId.get(t.parentShopifyId) ?? ""));
-  const uncoveredTx = paidTx.filter((t) => !hasFeeRows(t));
+  // Покриття по оплатах — СПІЛЬНЕ правило з кандидатами суми періоду WP6 (fee-coverage.ts): комісії, записані на
+  // авторизації (AUTHORIZATION → CAPTURE; на якому виді транзакції Shopify записує комісію — НЕДОКУМЕНТОВАНО, §8.1),
+  // покривають її списання; оплата без жодного рядка — невідома (правило її шлюзу або «немає даних»).
+  const { paid: paidTx, uncovered: uncoveredTx } = paymentFeeCoverage(facts.transactions, facts.fees);
   const knownFees = paidTx.length > 0 ? uncoveredTx.length < paidTx.length : shopifyFees.length > 0;
   const ownerZero = Boolean(overrides.fees_zero_confirmed);
   const manualFees = facts.manualExpenseCategories.has("payment_fees") || facts.manualExpenseCategories.has("platform_fees");
