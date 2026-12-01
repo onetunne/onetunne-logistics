@@ -179,7 +179,7 @@
 4. Далі — раунд 4 (WP8, аналітика й фінансова панель); у нього передати відкрите питання WP7/WP8 з розділу 5.
 
 Сценарій раунду: `docs/stage6-handoffs/workflows/stage6-r3-wp5.js` (аргументи: `{id: "WP5", title, round: 3,
-ci2Commit: "3dcb46d", lenses: ["accounting","security","parity","ux"], lenses2: ["accounting","security"]}`).
+ci2Commit: "3dcb46d", base: "7c49cfb", lenses: ["accounting","security","parity","ux"], lenses2: ["accounting","security"]}`).
 Якщо раунд перервано: зберегти робоче дерево комітом «WIP», прочитати журнал агентів і продовжити з невиконаного кроку.
 
 ## 9. Інструкція для відновлення роботи (у тому числі в новій сесії Claude)
