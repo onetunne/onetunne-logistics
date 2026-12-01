@@ -31,3 +31,4 @@
   `r1/`, `r2/`, `ci1-handoff.md`, `wp0-*.md`, `design6/work-packages.json`).
 - Тестова база PostgreSQL: `service postgresql start`, далі `TEST_DATABASE_URL=<рядок підключення до локального
   PostgreSQL контейнера>` (у кожного тестового файлу — власна тимчасова база).
+- `r3/WP5-impl.md` — раунд 3 (WP5): звіт виконавця (API, ключі, рішення за правилами 3 і 10, запити до ядра); огляду ще не було.
