@@ -187,9 +187,9 @@ tests/            unit + інтеграційні тести (PGlite)
 - Тести: `tests/stage5`, `tests/pages` (PGlite; PostgreSQL — `TEST_DATABASE_URL`, тести блокувань лише там); імітація
   Admin API — `tests/stage5/inventory-sync-fixtures.ts`. E2E — `npm run test:e2e:stage5`, лише демо.
 
-## Етап 6 (фінанси й аналітика) — У РОБОТІ, ПРИЗУПИНЕНО 2026-11-28
-- ПЕРШИМ прочитай `DEVELOPMENT_CHECKPOINT.md` (стан, відкриті знахідки, наступний крок, як відновити роботу).
-  Гілка `claude/stage-6-finance-analytics`. Не продовжуй без команди власника; до етапу 7 — лише з його дозволу.
+## Етап 6 (фінанси й аналітика) — У РОБОТІ (відновлено 2026-12-01)
+- ПЕРШИМ прочитай `DEVELOPMENT_CHECKPOINT.md` (стан, відкриті питання, наступний крок, як відновити роботу).
+  Гілка `claude/stage-6-finance-analytics`. До етапу 7 — лише з дозволу власника.
 - Джерело правил — `docs/stage6-design.md` (дуже довгі рядки: `grep -n '^#'`, `sed -n`); «МАЄ/НІКОЛИ» — обов'язкові й
   покриваються тестами. Звіти раундів (точні API, ключі, відхилення) — `docs/stage6-handoffs/` (README там).
 - Робота пакетами з суворою власністю файлів (`docs/stage6-handoffs/work-packages.json`, §21): R0 WP0 → R1 (WP0-UI,
@@ -202,7 +202,12 @@ tests/            unit + інтеграційні тести (PGlite)
 - Відсутні гроші НІКОЛИ не стають 0 (стани actual/partial/forecast/missing/zero_confirmed/not_applicable); прогноз і факт —
   окремі числа («≈ Прогноз»); «Чистий прибуток» — лише для закритого місяця з усіма витратами.
 - Порядок блокувань §17.8/F10: замовлення → … → FINO; цикл по кількох замовленнях в одній транзакції — спершу
-  `lockFinanceOrders` (або `syncOrderFinanceMany`), ніколи новий FINO після синхронізації замовлення.
+  `lockFinanceOrders` (або `syncOrderFinanceMany`), ніколи новий FINO після синхронізації замовлення; щонайбільше один
+  `flushValuationResults` з наслідками для замовлень на транзакцію (`revalueBatchLinesInternal(..., {collect})`).
+- Одне джерело витрати (CI2): комісії — лише `order-finance/fee-coverage.ts` (на пару шлюз × вид); частка суми періоду,
+  що застаріла (`stale_share`), показується «немає даних — очікує перерозподілу» раніше за будь-який факт; факт доставки
+  — рядок діючого документа, що проводить (WP4 `active`+`hasActual` = WP6 `sourceFactExists`). Правила для WP5 і далі —
+  `docs/stage6-handoffs/ci2/CI2-fix2.md`, розділ B.
 - Тести, що запускають справжній WP4, не вставляють `order_finance`/прогнози вручну — шаблон `realOrder`/`ensureFeeRule`
   (`tests/stage6/expenses/helpers.ts`), золоті випадки — проти еталонної моделі `tests/stage6/reference/model`.
 - Збірка паралельно з іншими виконавцями — `flock /tmp/stage6-build.lock npm run build`. Тести PostgreSQL —
