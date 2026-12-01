@@ -194,7 +194,7 @@ export async function enqueueExpenseReallocation(
   const mode = opts.mode ?? (await resolveRateMode(db));
   if (mode === "demo") return { queued: 0, expenseIds: [] };
   const statuses = opts.statuses ?? (await coveringStatusForOrder(db, orderId, { mode }));
-  const expenseIds = [...new Set(statuses.filter((s) => s.state === "awaiting_reallocation").map((s) => s.expenseId))].sort();
+  const expenseIds = [...new Set(statuses.filter((s) => s.state === "awaiting_reallocation" || s.state === "stale_share").map((s) => s.expenseId))].sort();
   const runAt = new Date((opts.now ?? new Date()).getTime() + FINANCE_JOB_TIMING.expenseReallocateDelayMs);
   let queued = 0;
   for (const expenseId of expenseIds) if (await enqueueOrHoldReallocation(db, expenseId, { runAt })) queued++;

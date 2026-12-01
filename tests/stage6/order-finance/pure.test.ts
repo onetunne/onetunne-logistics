@@ -10,6 +10,7 @@ import { ratePerUnitScaled } from "~/lib/decimal";
 import type { EntryInput } from "~/modules/finance/core/entries.server";
 import { cardAmount, cardProfit, cardRows } from "~/modules/order-finance/card";
 import { feesComponent, isForecastCounted, shippingComponent, type ShippingInput } from "~/modules/order-finance/components";
+import { oneGatewayFees } from "./fees-input";
 import { baseKeyOf, diffEntries, type ActiveEntry } from "~/modules/order-finance/diff";
 import { orderFinanceListParamsOf, orderFinancePageHref } from "~/modules/order-finance/list-params";
 import { isFlagOverride, parseOrderOverrides, shippingOverrideOf } from "~/modules/order-finance/overrides";
@@ -165,11 +166,11 @@ describe("components (§2.6): fact replaces forecast; I16; revenue estimate neve
 
   it("fees: Shopify fees complete → actual; incomplete → partial awaiting_shopify; rule «no fees» → zero_confirmed; nothing → missing", () => {
     const fee = { state: "recognized" as const, shopifyFees: [], feesComplete: true, shopifyFacts: true, manual: false, covering: null, ownerZero: false, rule: { state: "none" as const } };
-    expect(feesComponent({ ...fee, shopifyFees: [{ amount: "-4.04", currency: "EUR" }] }).value).toMatchObject({ state: "actual", basis: "shopify" });
-    expect(feesComponent({ ...fee, shopifyFees: [{ amount: "-4.04", currency: "EUR" }], feesComplete: false }).value).toMatchObject({ state: "partial", reason: "awaiting_shopify" });
-    expect(feesComponent({ ...fee, rule: { state: "zero_confirmed" } }).value).toMatchObject({ state: "zero_confirmed", reason: "fee_rule_no_fees" });
-    expect(feesComponent({ ...fee, shopifyFacts: false }).value).toMatchObject({ state: "missing", reason: "no_fee_data" });
-    expect(feesComponent({ ...fee, state: "excluded" }).value).toMatchObject({ state: "not_applicable", required: false });
+    expect(feesComponent(oneGatewayFees({ ...fee, shopifyFees: [{ amount: "-4.04", currency: "EUR" }] })).value).toMatchObject({ state: "actual", basis: "shopify" });
+    expect(feesComponent(oneGatewayFees({ ...fee, shopifyFees: [{ amount: "-4.04", currency: "EUR" }], feesComplete: false })).value).toMatchObject({ state: "partial", reason: "awaiting_shopify" });
+    expect(feesComponent(oneGatewayFees({ ...fee, rule: { state: "zero_confirmed" } })).value).toMatchObject({ state: "zero_confirmed", reason: "fee_rule_no_fees" });
+    expect(feesComponent(oneGatewayFees({ ...fee, shopifyFacts: false })).value).toMatchObject({ state: "missing", reason: "no_fee_data" });
+    expect(feesComponent(oneGatewayFees({ ...fee, state: "excluded" })).value).toMatchObject({ state: "not_applicable", required: false });
   });
 
   it("the revenue estimate («Оцінка») is never counted in profit", () => {

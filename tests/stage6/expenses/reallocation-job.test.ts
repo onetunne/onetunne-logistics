@@ -105,7 +105,7 @@ describe("finance.expense_reallocate", () => {
 
     await runDue(env);
     expect((await reallocJobs(env, e.id))[0]).toMatchObject({ status: "succeeded" });
-    expect(await coveringStatusForOrder(db, late, { mode: "production" })).toEqual([{ component: "fees", category: "payment_fees", expenseId: e.id, expenseVersion: 2, state: "allocated" }]);
+    expect(await coveringStatusForOrder(db, late, { mode: "production" })).toEqual([{ component: "fees", category: "payment_fees", expenseId: e.id, expenseVersion: 2, gateway: "job-gw", carrierCode: null, state: "allocated" }]);
     expect(await coveringStatusForOrder(db, a, { mode: "production" })).toMatchObject([{ state: "allocated", expenseVersion: 2 }]);
     const [row] = await db.select().from(financeExpenses).where(eq(financeExpenses.id, e.id));
     expect(row!.version).toBe(2);

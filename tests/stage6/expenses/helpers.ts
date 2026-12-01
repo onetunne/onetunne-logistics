@@ -60,6 +60,8 @@ export interface OrderSpec {
  * арифметики WP6, що читають ваги одразу (до першої синхронізації WP4). Справжній WP4 (syncOrderFinance — його
  * викликають сервіси витрат для кожного замовлення суми, X1) перераховує ці рядки з фактів: вставлений прогноз без
  * правила комісії / фактів зникає. Тести, де WP4 встигає синхронізувати замовлення, — `realOrder` (нижче).
+ * Прогноз КОМІСІЙ (`fees`) вагою суми шлюзу НЕ є (огляд CI2: вага — прогноз правила виду на непокриті оплати шлюзу,
+ * fee-coverage.ts) — для ваг комісій лише `realOrder` + `ensureFeeRule`; доставка й упаковка — ваги з цих рядків.
  */
 export async function insertOrder(db: Db, spec: OrderSpec): Promise<string> {
   seq += 1;
@@ -131,8 +133,14 @@ export const REAL_FEE_PERCENT = "1";
  * Правило комісії шлюзу (1 % оплати, з 01.01.2026) через сервіс власника saveFeeRule — так, як його вводить власник.
  * Повтор із тими самими даними — без змін (duplicate).
  */
-export async function ensureFeeRule(env: TestEnv, gateway: string, opts: { percent?: string; appliesFrom?: string } = {}): Promise<void> {
-  await saveFeeRule(ctxAt(env, "2026-01-15T10:00:00Z"), { gateway, kind: "payment", percent: opts.percent ?? REAL_FEE_PERCENT, noFees: false, appliesFrom: opts.appliesFrom ?? "2026-01-01" });
+export async function ensureFeeRule(env: TestEnv, gateway: string, opts: { percent?: string; appliesFrom?: string; kind?: "payment" | "platform"; noFees?: boolean } = {}): Promise<void> {
+  await saveFeeRule(ctxAt(env, "2026-01-15T10:00:00Z"), {
+    gateway,
+    kind: opts.kind ?? "payment",
+    percent: opts.noFees ? "0" : (opts.percent ?? REAL_FEE_PERCENT),
+    noFees: opts.noFees ?? false,
+    appliesFrom: opts.appliesFrom ?? "2026-01-01",
+  });
 }
 
 export interface RealPayment {
@@ -170,6 +178,11 @@ export interface RealOrderSpec {
   shopifyFee?: string;
   /** Додаткові оплати (розділена оплата: Shopify Payments з комісією + PayPal без рядків). */
   payments?: RealPayment[];
+  /**
+   * WP3 прочитав комісії повністю (snapshot.status.fees = complete, як після справжнього читання OtOrderFinance):
+   * відома частина Shopify Payments — «Факт», а не «очікуємо Shopify». Типово — не читалося (not_read).
+   */
+  feesRead?: boolean;
 }
 
 /** Полудень Києва дати. */
@@ -217,7 +230,14 @@ export async function realOrder(db: Db, spec: RealOrderSpec, opts: { tx?: Tx; no
   }
   payments.push(...(spec.payments ?? []));
   const names = [...new Set([...(spec.gateway ? [spec.gateway] : []), ...payments.map((p) => p.gateway)])];
-  if (names.length > 0) await w.insert(orderShopifyFinance).values({ orderId: id, paymentGatewayNames: names, shopCurrency: currency });
+  if (names.length > 0 || spec.feesRead) {
+    await w.insert(orderShopifyFinance).values({
+      orderId: id,
+      paymentGatewayNames: names,
+      shopCurrency: currency,
+      ...(spec.feesRead ? { snapshot: { version: 1, status: { transactions: "complete", fees: "complete" } } } : {}),
+    });
+  }
   const gids: string[] = [];
   for (const p of payments) {
     const gid = `gid://shopify/OrderTransaction/${randomUUID()}`;

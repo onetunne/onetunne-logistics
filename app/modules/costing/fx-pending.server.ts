@@ -104,8 +104,10 @@ export const completeFxPendingLayers: CompleteFxPendingLayers = async (
       if (movementType === "receipt_production" && batchId) batches.add(batchId);
     }
   }
-  // Переоцінка партій (ціль могла змінитися, поки чекали курс) — баланси вже взято вище, у порядку.
-  for (const batchId of [...batches].sort()) await revalueBatchLinesInternal(tx, actor, batchId);
+  // Переоцінка партій (ціль могла змінитися, поки чекали курс) — баланси вже взято вище, у порядку. Її наслідки — у той
+  // самий масив: ОДИН flush на транзакцію (FINO усіх замовлень одним упорядкованим набором до першої синхронізації,
+  // §17.8/F10; два flush брали б FINO наступних замовлень уже після синхронізації попередніх — взаємоблокування).
+  for (const batchId of [...batches].sort()) await revalueBatchLinesInternal(tx, actor, batchId, { collect: results });
   await flushValuationResults(tx, results);
   return { completed };
 };

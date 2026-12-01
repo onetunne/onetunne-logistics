@@ -201,7 +201,12 @@ describe("stubs are no-ops; implemented hooks run in a real transaction", () => 
       const { inventoryCostLayers, inventoryValuations, orderReturns, orderFinance, orderFinanceForecasts, financeEntries, shippingForecastSnapshots, financeDiscrepancies, jobs } = await import("~/db/schema");
       // WP4 більше не заглушка (раунд 2): справжній syncOrderFinance у справжній транзакції.
       const wp4 = await vi.importActual<typeof import("~/modules/order-finance/sync.server")>("~/modules/order-finance/sync.server");
-      const foreign = (await db.select({ id: warehouses.id }).from(warehouses).limit(1))[0]?.id ?? "11111111-1111-4111-8111-111111111111";
+      // «Чужий UUID» — справжній рядок ІНШОЇ сутності (склад) у порожній базі: syncOrderFinance не знаходить замовлення з
+      // таким id, нічого не пише й не кидає (огляд CI2: раніше у seed:false-базі складів не було — перевірявся ще один
+      // відсутній UUID).
+      const [wh] = await db.insert(warehouses).values({ name: "Foreign entity", countryCode: "UA", city: "Kyiv" }).returning({ id: warehouses.id });
+      const foreign = wh!.id;
+      expect((await db.select({ id: warehouses.id }).from(warehouses)).map((w) => w.id)).toEqual([foreign]);
       const hook = await vi.importActual<typeof import("~/modules/costing/hook.server")>("~/modules/costing/hook.server");
       const pending = await import("~/modules/costing/fx-pending.server");
       const backfill = await import("~/modules/costing/backfill.server");
@@ -225,6 +230,8 @@ describe("stubs are no-ops; implemented hooks run in a real transaction", () => 
         expect(await wp4.rebuildOrderFinanceForDemo(tx, { mode: "demo" }, ACTOR)).toBe(0);
       });
       expect(await backfill.ensureValuationBackfill(db)).toBeUndefined();
+      // Рядок чужої сутності не змінено й не прив'язано до фінансів.
+      expect((await db.select({ id: warehouses.id }).from(warehouses)).map((w) => w.id)).toEqual([foreign]);
       for (const t of [inventoryValuations, inventoryCostLayers, orderReturns, orderFinance, orderFinanceForecasts, financeEntries, shippingForecastSnapshots, financeDiscrepancies, jobs]) {
         expect(await db.select().from(t)).toEqual([]);
       }

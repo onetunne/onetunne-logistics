@@ -32,7 +32,7 @@ import { syncOrderFinance } from "~/modules/order-finance/sync.server";
 import type { ServiceContext } from "~/server/types";
 import { loadCostingContext } from "./inputs.server";
 import { revalueBatchLinesInternal } from "./revalue.server";
-import { flushValuationResults, itemPairsInLockOrder, valueItemMovements } from "./valuation.server";
+import { flushValuationResults, itemPairsInLockOrder, valueItemMovements, type ValueItemResult } from "./valuation.server";
 
 /** Позиції з неоціненими рухами: стану немає або last_seq < max(seq). */
 async function pairsNeedingValuation(db: Db): Promise<Array<{ warehouseId: string; stockItemId: string }>> {
@@ -84,22 +84,23 @@ export const rebuildValuationForDemo: RebuildValuationForDemo = async (tx: Tx, c
   const all = await tx.select().from(inventoryMovements).orderBy(asc(inventoryMovements.createdAt), asc(inventoryMovements.seq));
   const pairs = itemPairsInLockOrder(all);
   if (pairs.length > 0) await lockBalances(tx, pairs);
-  const results = [];
+  const results: ValueItemResult[] = [];
   for (const pair of pairs) {
     const own = all.filter((m) => m.warehouseId === pair.warehouseId && m.stockItemId === pair.stockItemId);
     results.push(await valueItemMovements(tx, cctx, pair.warehouseId, pair.stockItemId, { movements: own, softC0: true }));
   }
-  await flushValuationResults(tx, results);
-  // Партії з надходженнями — ціль за поточною собівартістю (коригування датою перебудови).
+  // Партії з надходженнями — ціль за поточною собівартістю (коригування датою перебудови); наслідки — у той самий масив.
   const batches = await tx.selectDistinct({ id: productionReceipts.batchId }).from(productionReceipts).orderBy(asc(productionReceipts.batchId));
-  for (const b of batches) await revalueBatchLinesInternal(tx, SYSTEM_ACTOR, b.id);
-  // Фінанси замовлень, що мають оцінки (собівартість, упаковка, повернення).
+  for (const b of batches) await revalueBatchLinesInternal(tx, SYSTEM_ACTOR, b.id, { collect: results });
+  // Фінанси замовлень, що мають оцінки (собівартість, упаковка, повернення), і замовлення наслідків оцінки: FINO УСІХ —
+  // одним упорядкованим набором до першої синхронізації (§17.8, F10; огляд CI2: раніше перший flush синхронізував
+  // замовлення до блокування решти).
   const orderRows = await tx
     .selectDistinct({ orderId: inventoryValuations.orderId })
     .from(inventoryValuations)
     .where(isNotNull(inventoryValuations.orderId));
-  // FINO усіх замовлень одним упорядкованим набором до першої синхронізації (як WP4 syncOrderFinanceMany, §17.8).
-  const financeOrderIds = orderRows.map((r) => r.orderId!).sort();
+  const financeOrderIds = [...new Set([...orderRows.map((r) => r.orderId!), ...results.flatMap((r) => [...r.orders.keys()])])].sort();
   await lockFinanceOrders(tx, financeOrderIds);
+  await flushValuationResults(tx, results);
   for (const o of financeOrderIds) await syncOrderFinance(tx, SYSTEM_ACTOR, o);
 };

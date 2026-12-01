@@ -11,7 +11,7 @@ import { makeActor, type Actor } from "~/domain/permissions";
 import type { RequestContext } from "~/server/types";
 import { createTestEnv, OWNER, STAFF, type TestEnv } from "../../helpers";
 import { renderPage } from "../../pages/insights-render";
-import { closeMonthRow, insertOrder } from "./helpers";
+import { closeMonthRow, ensureFeeRule, insertOrder, realOrder } from "./helpers";
 
 const m = vi.hoisted(() => ({ ctx: null as RequestContext | null }));
 vi.mock("~/server/context.server", () => ({
@@ -153,9 +153,11 @@ describe("owner actions", () => {
   it("a period fee sum replaces forecasts by default and shows its allocation", async () => {
     setContext();
     const db = env.handle.db;
-    await insertOrder(db, { placedOn: "2026-11-03", gateway: "paypal", state: "recognized", forecasts: [{ component: "fees", amount: "3.00" }] });
-    await insertOrder(db, { placedOn: "2026-11-04", gateway: "paypal", state: "recognized", forecasts: [{ component: "fees", amount: "1.00" }] });
-    const r = await act({ intent: "create", operationId: (await load()).operationId, category: "payment_fees", amount: "8", currency: "EUR", dateMode: "single", expenseDate: "2026-11-30", gateway: "paypal", coverage: "covers" });
+    // Справжні потоки (огляд CI2): прогнози-ваги 3,00 / 1,00 — правило шлюзу WP4 (1 % оплати).
+    await ensureFeeRule(env, "wallet");
+    await realOrder(db, { placedOn: "2026-11-03", gateway: "wallet", state: "recognized", feeForecast: "3.00" });
+    await realOrder(db, { placedOn: "2026-11-04", gateway: "wallet", state: "recognized", feeForecast: "1.00" });
+    const r = await act({ intent: "create", operationId: (await load()).operationId, category: "payment_fees", amount: "8", currency: "EUR", dateMode: "single", expenseDate: "2026-11-30", gateway: "wallet", coverage: "covers" });
     expect(r).toMatchObject({ ok: true, extra: ["financeExpenses.result.allocated"], params: { orders: 2, entries: 2 } });
     const data = await load();
     const fee = data.list.items.find((i) => i.category === "payment_fees")!;
@@ -227,8 +229,9 @@ describe("owner actions", () => {
     const r = await act({ intent: "feeRule", gateway: "", gatewayOther: "paypal", kind: "payment", percent: "3,49", fixedAmount: "0,35", fixedCurrency: "EUR", appliesFrom: "2026-11-01" });
     expect(r).toMatchObject({ ok: true, message: "financeExpenses.result.feeRuleSaved" });
     const data = await load();
-    expect(data.rules).toHaveLength(1);
-    expect(data.rules[0]).toMatchObject({ gateway: "paypal", kind: "payment", percentBp: 349, fixedAmount: "0.35", current: true });
+    const paypal = data.rules.filter((x) => x.gateway === "paypal");
+    expect(paypal).toHaveLength(1);
+    expect(paypal[0]).toMatchObject({ gateway: "paypal", kind: "payment", percentBp: 349, fixedAmount: "0.35", current: true });
     const html = text(await renderPage(route() as never, "/demo/finance/expenses", OWNER));
     expect(html).toContain("3,49 %");
     expect(html).toContain("Чинне");

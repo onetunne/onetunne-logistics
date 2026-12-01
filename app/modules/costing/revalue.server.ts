@@ -125,7 +125,16 @@ export async function revalueBatchLinesInternal(
   tx: Tx,
   actor: PostingActor,
   batchId: string,
-  opts: { changeActor?: Pick<Actor, "id" | "role">; now?: Date } = {},
+  opts: {
+    changeActor?: Pick<Actor, "id" | "role">;
+    now?: Date;
+    /**
+     * Результати (записи й замовлення) — у масив викликача замість власного flushValuationResults: викликач, що в одній
+     * транзакції має й інші наслідки оцінки (завершення шарів fx_pending, перебудова демо), проводить їх ОДНИМ flush —
+     * FINO усіх замовлень одним упорядкованим набором до першої синхронізації (§17.8, F10; огляд CI2).
+     */
+    collect?: ValueItemResult[];
+  } = {},
 ): Promise<void> {
   const [batch] = await tx.select().from(productionBatches).where(eq(productionBatches.id, batchId));
   if (!batch || !batch.costCurrency) return;
@@ -322,7 +331,8 @@ export async function revalueBatchLinesInternal(
       addLine(t.batchLineId, { deltaStock: split.deltaStock, deltaSales: split.buckets.sales + split.buckets.loss });
     }
   }
-  await flushValuationResults(tx, results);
+  if (opts.collect) opts.collect.push(...results);
+  else await flushValuationResults(tx, results);
   if (opts.changeActor) {
     for (const [lineId, d] of [...lineDeltas].sort(([a], [b]) => (a < b ? -1 : 1))) {
       await writeFinanceChange(tx, opts.changeActor, {

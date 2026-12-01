@@ -264,18 +264,23 @@ function countAwaiting(row: ExpenseRow, allocations: readonly AllocationRow[], o
 }
 
 /**
- * Замовлення, FINANCE_ORDER_LOCK яких бере syncExpenseEntries для рядка: замовлення витрати, частки поточної версії й
- * замовлення діючих записів. Викликач, що проводить кілька витрат в одній транзакції (виправлення: стара + нова),
- * блокує об'єднання цих наборів ОДНИМ упорядкованим викликом lockFinanceOrders до першого проведення (F10): повторне
+ * Замовлення, FINANCE_ORDER_LOCK яких бере syncExpenseEntries для рядка: замовлення витрати, частки поточної й
+ * попередніх версій і замовлення діючих записів. Викликач, що проводить кілька витрат в одній транзакції (виправлення:
+ * стара + нова), блокує об'єднання цих наборів ОДНИМ упорядкованим викликом lockFinanceOrders до першого проведення (F10): повторне
  * блокування вже взятого замовлення миттєве, нових — поза порядком — не буде.
  */
 export async function expenseOrderIds(db: DbOrTx, row: ExpenseRow, allocations?: readonly AllocationRow[]): Promise<string[]> {
   const shares = allocations ?? (await loadAllocationsFor(db, row));
   const active = await activeExpenseEntries(db, row.id);
+  // Частки ПОПЕРЕДНІХ версій (огляд CI2): частка відкритого замовлення до визнання не проведена (записів немає), тож
+  // після анулювання / заміни / перерахунку без неї замовлення інакше не синхронізувалося б і лишалося «покритим
+  // часткою» (прогноз не рахувався б) до наступної синхронізації.
+  const earlier = await db.selectDistinct({ orderId: financeExpenseAllocations.orderId }).from(financeExpenseAllocations).where(eq(financeExpenseAllocations.expenseId, row.id));
   return [
     ...new Set([
       ...(row.orderId ? [row.orderId] : []),
       ...shares.map((a) => a.orderId),
+      ...earlier.map((a) => a.orderId),
       ...active.map((a) => a.orderId).filter((v): v is string => v !== null),
     ]),
   ];

@@ -117,6 +117,8 @@ export interface RefDisputeFact {
 }
 
 export type FeeRule = { kind: "percent"; percentBp: number; fixed?: string } | { kind: "no_fees" };
+export type RefFeeKind = "payment" | "platform";
+export type RefFeeCategory = "payment_fees" | "platform_fees";
 
 export interface RefOrderFacts {
   id: string;
@@ -148,7 +150,27 @@ export interface RefOrderFacts {
    * витрати або кінець періоду послуги): курс частки — за нею (WP6: Σ часток у валюті звітності = сума періоду; R3 —
    * «власна дата значення»); без неї — дата визнання.
    */
-  feeAllocations?: Array<{ expenseId: string; amount: string; currency: string; knownAt: string; expenseDate?: string }>;
+  feeAllocations?: Array<{
+    expenseId: string;
+    amount: string;
+    currency: string;
+    knownAt: string;
+    expenseDate?: string;
+    /** Категорія суми (огляд CI2; типово payment_fees) і її шлюз (типово — будь-який непокритий шлюз замовлення). */
+    category?: RefFeeCategory;
+    gateway?: string;
+  }>;
+  /**
+   * Правила шлюзів за видом (§8.1; огляд CI2: частина = (шлюз, вид)). Без поля — `feeRule` як платіжне правило кожного
+   * непокритого шлюзу (платформної комісії немає).
+   */
+  feeRules?: Array<{ gateway: string; kind: RefFeeKind; rule: FeeRule }>;
+  /** Ручні комісії із замовленням (категорії) — частина свого виду для кожного шлюзу. */
+  manualFeeCategories?: RefFeeCategory[];
+  /** Позначка власника «Шлюз без комісії». */
+  feesOwnerZero?: boolean;
+  /** Суми періоду (категорія, шлюз), що покривають замовлення, але розподіл ще не перераховано (I16). */
+  feeAwaiting?: Array<{ category: RefFeeCategory; gateway: string }>;
   partner?: { partnerId: string; rateBp: number; holdDays?: number } | "ambiguous" | null;
   disputes?: RefDisputeFact[];
   packagingForecast?: string | null;
@@ -393,7 +415,7 @@ export function postOrder(o: RefOrderFacts, asOf: string, s: RefPostingSettings 
     if (!known(a.knownAt, a.knownAt, asOf)) continue;
     allocFacts += 1;
     const late = instantMs(a.knownAt) > recT;
-    entries.push(entry({ key: `alloc:${a.expenseId}:${o.id}:v1`, orderId: o.id, category: "payment_fees", amount: str(-cents(a.amount)), currency: a.currency, recognizedOn, fxOn: a.expenseDate ?? recognizedOn, isLateCompletion: late, details: { basis: "allocated" } }, postAt(a.knownAt), closures));
+    entries.push(entry({ key: `alloc:${a.expenseId}:${o.id}:v1`, orderId: o.id, category: a.category ?? "payment_fees", amount: str(-cents(a.amount)), currency: a.currency, recognizedOn, fxOn: a.expenseDate ?? recognizedOn, isLateCompletion: late, details: { basis: "allocated" } }, postAt(a.knownAt), closures));
   }
 
   // --- Собівартість і упаковка з оцінок складу (§6.5): R1; повернення — R2; завершення — R3 ---
@@ -580,26 +602,12 @@ export function postOrder(o: RefOrderFacts, asOf: string, s: RefPostingSettings 
     }
   }
 
-  // §8.1 «Порожній fees = немає даних» — по транзакції: оплата SALE/CAPTURE без жодного рядка комісії поряд з оплатою,
-  // що має комісії, — невідома частина (правило шлюзу на її суму — прогноз; без правила — неповно), НІКОЛИ не 0.
-  const { paidTx, uncoveredTx } = paymentCoverage(txs);
-  const feesKnown = paidTx.length > 0 ? uncoveredTx.length < paidTx.length : shopifyFeeFacts > 0;
-  if (allocFacts > 0) comps.fees = cv("actual", { basis: "allocated" });
-  else if (feesKnown && (uncoveredTx.length === 0 || o.feeRule?.kind === "no_fees")) comps.fees = cv("actual", { basis: "shopify" });
-  else if (feesKnown) {
-    if (o.feeRule?.kind === "percent") {
-      const base = uncoveredTx.reduce((a, t) => a + cents(t.amount), 0n);
-      const amount = mulDiv(base, BigInt(o.feeRule.percentBp), 10000n) + (o.feeRule.fixed ? cents(o.feeRule.fixed) : 0n);
-      comps.fees = cv("partial", { reason: "no_fee_data", hasForecast: true, basis: "fee_rule" });
-      forecasts.push({ orderId: o.id, component: "fees", amount: str(-amount), currency: o.currency, fxOn: revenueFx, recognizedOn, basis: "fee_rule" });
-    } else comps.fees = cv("partial", { reason: "no_fee_data", basis: "shopify" });
-  } else if (o.feeRule?.kind === "no_fees") comps.fees = cv("zero_confirmed", { basis: "fee_rule" });
-  else if (o.feeRule?.kind === "percent") {
-    const paid = txs.filter((t) => t.status === "SUCCESS" && !t.test && (t.kind === "SALE" || t.kind === "CAPTURE")).reduce((a, t) => a + cents(t.amount), 0n);
-    const amount = mulDiv(paid, BigInt(o.feeRule.percentBp), 10000n) + (o.feeRule.fixed ? cents(o.feeRule.fixed) : 0n);
-    comps.fees = cv("forecast", { basis: "fee_rule", hasForecast: true });
-    forecasts.push({ orderId: o.id, component: "fees", amount: str(-amount), currency: o.currency, fxOn: revenueFx, recognizedOn, basis: "fee_rule" });
-  } else comps.fees = cv("missing", { reason: "no_fee_data" });
+  // §8.1 «Порожній fees = немає даних» — по оплаті; непокриті оплати — частини (шлюз, вид), у кожної одне джерело
+  // (огляд CI2): частка суми (категорія, шлюз) → ручна витрата категорії → «Шлюз без комісії» → сума ще не перерахована
+  // (I16) → правило виду → немає. Відома частина + прогноз решти → partial з прогнозом; частина без джерела — неповно.
+  const fees = feeParts(o, txs, shopifyFeeFacts, (a) => known(a.knownAt, a.knownAt, asOf));
+  comps.fees = fees.value;
+  for (const f of fees.forecastCents) forecasts.push({ orderId: o.id, component: "fees", amount: str(-f), currency: o.currency, fxOn: revenueFx, recognizedOn, basis: "fee_rule" });
 
   if (partnerComponent) comps.partner = partnerComponent;
   if (o.ddp) comps.duties_paid = dutyLines > 0 ? cv("actual", { basis: "invoice" }) : cv("missing", { reason: "no_invoice" });
@@ -611,6 +619,66 @@ export function postOrder(o: RefOrderFacts, asOf: string, s: RefPostingSettings 
   const out = forecasts.filter((f) => !settled(comps[f.component]?.state ?? "missing"));
   result.flags = [...new Set(result.flags)];
   return { order: result, entries, forecasts: out };
+}
+
+const FEE_CATEGORY: Record<RefFeeKind, RefFeeCategory> = { payment: "payment_fees", platform: "platform_fees" };
+
+type RefFeeSource = "allocated" | "manual" | "zero_owner" | "zero_rule" | "awaiting" | "forecast" | "unknown" | "absent";
+
+/**
+ * Складник «Комісії» визнаного замовлення за частинами (незалежна реалізація моделі, §8.1/§10.3 після огляду CI2).
+ * Без оплат: є рядок комісії — відомо; інакше — одна частина без шлюзу (база — Σ оплат, тобто 0).
+ */
+export function feeParts(
+  o: RefOrderFacts,
+  txs: readonly RefTransactionFact[],
+  shopifyFeeFacts: number,
+  allocationKnown: (a: NonNullable<RefOrderFacts["feeAllocations"]>[number]) => boolean,
+): { value: RefComponentValue; forecastCents: Cents[]; sources: Array<{ gateway: string | null; kind: RefFeeKind; source: RefFeeSource }> } {
+  const { paidTx, uncoveredTx } = paymentCoverage(txs);
+  const shopifyKnown = paidTx.length > 0 ? uncoveredTx.length < paidTx.length : shopifyFeeFacts > 0;
+  const groups = new Map<string | null, Cents>();
+  if (paidTx.length > 0) for (const t of uncoveredTx) groups.set(t.gateway || null, (groups.get(t.gateway || null) ?? 0n) + cents(t.amount));
+  else if (!shopifyKnown) groups.set(null, 0n);
+  const ruleOf = (gateway: string | null, kind: RefFeeKind): FeeRule | null =>
+    o.feeRules ? (gateway === null ? null : (o.feeRules.find((r) => r.gateway === gateway && r.kind === kind)?.rule ?? null)) : kind === "payment" ? (o.feeRule ?? null) : null;
+  const allocations = (o.feeAllocations ?? []).filter(allocationKnown);
+  const sources: Array<{ gateway: string | null; kind: RefFeeKind; source: RefFeeSource }> = [];
+  const forecastCents: Cents[] = [];
+  let unknownGroup = false;
+  for (const [gateway, base] of [...groups.entries()]) {
+    let any = false;
+    for (const kind of ["payment", "platform"] as const) {
+      const cat = FEE_CATEGORY[kind];
+      const rule = ruleOf(gateway, kind);
+      let source: RefFeeSource;
+      if (gateway !== null && allocations.some((a) => (a.category ?? "payment_fees") === cat && (a.gateway ?? gateway) === gateway)) source = "allocated";
+      else if (o.manualFeeCategories?.includes(cat)) source = "manual";
+      else if (o.feesOwnerZero) source = "zero_owner";
+      else if (gateway !== null && o.feeAwaiting?.some((x) => x.category === cat && x.gateway === gateway)) source = "awaiting";
+      else if (rule?.kind === "no_fees") source = "zero_rule";
+      else if (rule?.kind === "percent") {
+        source = "forecast";
+        forecastCents.push(mulDiv(base, BigInt(rule.percentBp), 10000n) + (rule.fixed ? cents(rule.fixed) : 0n));
+      } else source = "absent";
+      if (source !== "absent") any = true;
+      sources.push({ gateway, kind, source });
+    }
+    if (!any) unknownGroup = true;
+  }
+  const has = (x: RefFeeSource) => sources.some((s) => s.source === x);
+  const knownPart = shopifyKnown || has("allocated") || has("manual");
+  const reasonShopify = "no_fee_data";
+  let value: RefComponentValue;
+  if (groups.size === 0) value = o.manualFeeCategories?.length ? cv("actual", { basis: "manual" }) : cv("actual", { basis: "shopify" });
+  else if (has("awaiting")) value = cv("missing", { reason: "awaiting_reallocation" });
+  else if (unknownGroup) value = knownPart ? cv("partial", { reason: reasonShopify, basis: shopifyKnown ? "shopify" : has("allocated") ? "allocated" : "manual" }) : cv("missing", { reason: "no_fee_data" });
+  else if (forecastCents.length > 0) value = knownPart ? cv("partial", { reason: reasonShopify, hasForecast: true, basis: "fee_rule" }) : cv("forecast", { basis: "fee_rule", hasForecast: true });
+  else if (has("allocated")) value = cv("actual", { basis: "allocated" });
+  else if (has("manual")) value = cv("actual", { basis: "manual" });
+  else if (shopifyKnown) value = cv("actual", { basis: "shopify" });
+  else value = has("zero_owner") ? cv("zero_confirmed", { reason: "owner_confirmed", basis: "manual" }) : cv("zero_confirmed", { reason: "fee_rule_no_fees", basis: "fee_rule" });
+  return { value, forecastCents: value.hasForecast ? [forecastCents.reduce((a, c) => a + c, 0n)] : [], sources };
 }
 
 /**

@@ -8,12 +8,15 @@
  * рахується в «≈ Прогноз» лише коли складник не фактичний і `hasForecast` (isForecastCounted). Рядок прогнозу складника,
  * що покритий сумою періоду (`allocated` — факт; `awaiting_reallocation` — I16: прогноз НЕ рахується), лишається в
  * таблиці як вага розподілу (§10.3: «пропорційно їхнім прогнозам»), але `hasForecast = false` / стан фактичний.
+ * Комісії (огляд CI2) — за частинами (шлюз × вид, fee-coverage.ts): вага суми комісій — прогноз правила її частини, не
+ * рядок складника; рядок «Комісії» — лише прогноз частин без джерела (довідково — покритих).
  * `not_applicable` — лише за §2.6: платник Recipient (оцінка відправлення), позначки власника «Платить отримувач» /
  * «Без витрат на доставку», жодна позиція не потребує доставки; упаковка «обліковано загальною сумою».
  */
 import type { ComponentReason, ComponentState, FinanceBasis, OrderComponent, OrderFinanceState, ShippingForecastBasis } from "~/domain/finance";
 import { fromMinor, toMinorForCurrency } from "~/lib/decimal";
 import { isSettled, type ComponentValue } from "~/modules/finance/core/states";
+import { FEE_KINDS, type FeeGroupParts } from "./fee-coverage";
 
 export interface Money {
   amount: string;
@@ -79,6 +82,21 @@ function pendingManualForecast(component: OrderComponent, amounts: readonly Mone
  * «Факт», а прогноз з основою `allocated`; рядки прогнозу лишаються вагами розподілу (§10.3), у «≈ Прогноз» не входять.
  */
 const pendingAllocation = (forecasts: ForecastRow[]): ComponentResult => ({ value: draft("forecast", { basis: "allocated" }), forecasts });
+
+/**
+ * Частка суми періоду, що застаріла (WP6 `stale_share`; другий огляд CI2): частка поточної версії ще проведена (визнане;
+ * відкрите — буде проведена при визнанні) поряд із фактом іншого джерела, через який замовлення вже не кандидат
+ * (ручна витрата, зіставлений рядок рахунку, оцінка упаковки) — або замовлення вже не входить у вимір суми. Частка й факт
+ * НІКОЛИ не стають обидва «Фактом» (§4), а прогноз не рахується поряд із часткою (I16): складник обліковуваного замовлення
+ * — missing `awaiting_reallocation` без прогнозу, що рахується (замовлення не `final`, пункт чек-листа «замовлення не
+ * остаточні» блокує закриття), незалежно від того, що показав би факт. Рядки прогнозу (якщо є) лишаються довідковими.
+ * Знімає стан лише перерахунок розподілу (завдання WP6 / «Перерахувати розподіл»). Комісії мають те саме правило в
+ * feesComponent (`staleShare` → `anyAwaiting`).
+ */
+function staleShareOverride(state: OrderFinanceState, stale: boolean | undefined, r: ComponentResult): ComponentResult {
+  if (!stale || !counted(state)) return r;
+  return { value: draft("missing", { reason: "awaiting_reallocation" }), forecasts: r.forecasts };
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Виручка (§4: продажі угод; «Оцінка» за orders.subtotal; підтверджені власником суми)
@@ -186,6 +204,12 @@ export interface PackagingInput {
   /** Ручна витрата упаковки із замовленням. */
   manual: boolean;
   covering: "allocated" | "awaiting_reallocation" | null;
+  /**
+   * Частка поточної версії суми періоду упаковки, що ЗАСТАРІЛА (WP6 `stale_share`: замовлення вже не кандидат — з'явилася
+   * оцінка `material_consume`, ручна витрата упаковки; замовлення виключено): частка ще проведена (визнане) поряд із новим
+   * фактом, тож складник «очікує перерахунку» ПЕРШИМ — до гілок факту (§4 «факт замінює, ніколи не додається», §10.3).
+   */
+  staleShare?: boolean;
   /** Місяць підтверджено «Упаковку цих замовлень обліковано загальною сумою» або позначка власника на замовленні. */
   accountedInTotal: boolean;
   /** Прогноз за шаблоном комплектації (null — немає даних). */
@@ -200,6 +224,10 @@ export interface PackagingInput {
 }
 
 export function packagingComponent(i: PackagingInput): ComponentResult {
+  return staleShareOverride(i.state, i.staleShare, packagingComponentRaw(i));
+}
+
+function packagingComponentRaw(i: PackagingInput): ComponentResult {
   if (!counted(i.state)) return { value: NOT_COUNTED(), forecasts: [] };
   const kitRows = () => (i.kitForecast ? rowsOf("packaging", i.kitForecast, "kit_plan", -1) : []);
   // Відкрите замовлення: оцінені рухи, ручна витрата й частка суми періоду ще не проведені (проводяться при визнанні,
@@ -256,6 +284,11 @@ export interface ShippingInput {
   /** Ручна вартість доставки власника із замовленням. */
   manual: boolean;
   covering: "allocated" | "awaiting_reallocation" | null;
+  /**
+   * Частка поточної версії суми перевізника, що ЗАСТАРІЛА (WP6 `stale_share`: зіставлений рядок рахунку, ручна вартість
+   * доставки, інший перевізник, замовлення виключено) — «очікує перерахунку» ПЕРШИМ, до гілок факту (як упаковка).
+   */
+  staleShare?: boolean;
   /** Накладні замовлення (діючі відправлення застосунку й зовнішні номери). */
   waybills: readonly WaybillForecastInput[];
   /** Прогноз замовлення без накладної (рядок `order`). */
@@ -268,6 +301,10 @@ const hasAmount = (f: WaybillForecastInput["forecast"]): f is { basis: Exclude<S
   Boolean(f && f.basis !== "none" && f.amount !== null && f.currency !== null);
 
 export function shippingComponent(i: ShippingInput): ComponentResult {
+  return staleShareOverride(i.state, i.staleShare, shippingComponentRaw(i));
+}
+
+function shippingComponentRaw(i: ShippingInput): ComponentResult {
   if (!counted(i.state)) return { value: NOT_COUNTED(), forecasts: [] };
   if (!i.needsShipping) return { value: draft("not_applicable", { reason: "no_shippable_lines" }), forecasts: [] };
   if (i.override) return { value: draft("not_applicable", { reason: i.override, basis: "manual" }), forecasts: [] };
@@ -323,10 +360,8 @@ export function shippingComponent(i: ShippingInput): ComponentResult {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Комісії (§8.1)
+// Комісії (§8.1, §10.3 — частини (шлюз, вид), fee-coverage.ts)
 // ---------------------------------------------------------------------------------------------------------------
-
-export type FeeRuleOutcome = { state: "none" } | { state: "zero_confirmed" } | { state: "forecast"; lines: Money[] };
 
 export interface FeesInput {
   state: OrderFinanceState;
@@ -336,26 +371,32 @@ export interface FeesInput {
   feesComplete: boolean;
   /** Замовлення з фактами Shopify (інакше «немає даних» — no_fee_data, а не «очікуємо Shopify»). */
   shopifyFacts: boolean;
+  /**
+   * §8.1 «Порожній fees = немає даних» — ПО ОПЛАТІ: частина комісій відома з рядків Shopify (хоч одна SUCCESS-оплата
+   * SALE/CAPTURE покрита рядками — власними або батьківської AUTHORIZATION; без оплат — є рядок комісії).
+   */
+  shopifyKnown: boolean;
+  /**
+   * Непокриті оплати за шлюзом (fee-coverage.ts uncoveredFeeGroups) і джерело кожного виду комісії групи
+   * (resolveFeeKind): частка суми періоду / ручна витрата / «без комісії» / очікує перерахунку / прогноз правила /
+   * невідомо / вид не застосовний. Невідоме НІКОЛИ не стає 0.
+   */
+  groups: readonly FeeGroupParts[];
+  /**
+   * Замовлення тримає частку поточної версії суми періоду, але вже не кандидат (комісія стала відомою з іншого джерела —
+   * рядки Shopify, ручна витрата; замовлення скасовано): частка й новий факт не можуть обидва бути «Фактом» —
+   * складник «очікує перерахунку» (не остаточний), доки розподіл не перераховано (§4 «факт замінює, не додається»).
+   */
+  staleShare?: boolean;
+  /** Є ручна комісія із замовленням (будь-якої категорії комісій). */
   manual: boolean;
-  covering: "allocated" | "awaiting_reallocation" | null;
   /** Позначка власника «Шлюз без комісії» для замовлення. */
   ownerZero: boolean;
-  rule: FeeRuleOutcome;
   /**
    * Відкрита підтверджена розбіжність звірки, що впливає на комісії (§16.5: RC2 «Оплачено покупцем» ≠ netPaymentSet;
    * змінений незмінний TransactionFee) — WP3 partialComponents містить `fees`.
    */
   reconciliationPartial?: boolean;
-  /**
-   * §8.1 «Порожній fees = немає даних» — ПО ТРАНЗАКЦІЇ: хоч одна SUCCESS-оплата SALE/CAPTURE має рядки комісій Shopify
-   * (без оплат — є хоч одна комісія Shopify). Типово — `shopifyFees.length > 0`.
-   */
-  knownFees?: boolean;
-  /**
-   * SUCCESS-оплат SALE/CAPTURE без жодного рядка комісії (сторонній шлюз поряд із Shopify Payments, друга оплата з
-   * порожнім `fees`): їхня комісія невідома — правило шлюзу (`rule` — лише для цих оплат) або «немає даних», НІКОЛИ не 0.
-   */
-  uncoveredPayments?: number;
   /** Відкрите замовлення: Σ ручних комісій із замовленням (додатна — витрата). */
   pendingManual?: Money[];
 }
@@ -373,40 +414,68 @@ export function feesComponent(i: FeesInput): ComponentResult {
 function feesComponentRaw(i: FeesInput): ComponentResult {
   if (!counted(i.state)) return { value: NOT_COUNTED(), forecasts: [] };
   const open = i.state === "open";
-  const ruleRows = i.rule.state === "forecast" ? rowsOf("fees", i.rule.lines, "fee_rule", -1) : [];
-  if (i.covering === "allocated") return open ? pendingAllocation(ruleRows) : { value: draft("actual", { basis: "allocated" }), forecasts: ruleRows };
-  if (i.manual) return open ? pendingManualForecast("fees", i.pendingManual, "no_fee_data", rowsOf("fees", i.shopifyFees, "shopify", -1)) : { value: draft("actual", { basis: "manual" }), forecasts: [] };
-  const known = i.knownFees ?? i.shopifyFees.length > 0;
-  const uncovered = i.uncoveredPayments ?? 0;
-  if (known && (uncovered === 0 || i.ownerZero || i.rule.state === "zero_confirmed")) {
-    if (open) {
-      const rows = rowsOf("fees", i.shopifyFees, "shopify", -1);
-      return { value: draft("forecast", { basis: "shopify", hasForecast: true }), forecasts: rows };
-    }
+  const shopifyRows = () => rowsOf("fees", i.shopifyFees, "shopify", -1);
+  // Частини (шлюз, вид): одне джерело кожної (fee-coverage.ts resolveFeeKind).
+  const kinds = i.groups.flatMap((g) => FEE_KINDS.map((k) => g.kinds[k]));
+  const unknownGroup = i.groups.some((g) => FEE_KINDS.every((k) => g.kinds[k].state === "absent"));
+  const anyAwaiting = Boolean(i.staleShare) || kinds.some((k) => k.state === "awaiting");
+  const anyUnknown = unknownGroup || kinds.some((k) => k.state === "unknown");
+  const anyAllocated = kinds.some((k) => k.state === "allocated");
+  const anyManualKind = kinds.some((k) => k.state === "manual");
+  const forecastLines = kinds.flatMap((k) => (k.state === "forecast" ? k.lines : []));
+  const ruleRows = rowsOf("fees", forecastLines, "fee_rule", -1);
+  // Довідкові рядки (не «≈ Прогноз»): правило видів, покритих сумою періоду, + прогноз решти.
+  const infoRows = rowsOf("fees", [...i.groups.flatMap((g) => g.coveredRuleLines), ...forecastLines], "fee_rule", -1);
+  const ownerZeroOnly = kinds.every((k) => k.state !== "zero" || k.owner);
+  const zero = (): ComponentResult =>
+    i.ownerZero && ownerZeroOnly
+      ? { value: draft("zero_confirmed", { reason: "owner_confirmed", basis: "manual" }), forecasts: [] }
+      : { value: draft("zero_confirmed", { reason: "fee_rule_no_fees", basis: "fee_rule" }), forecasts: [] };
+  const missingReason: ComponentReason = i.shopifyFacts && !i.feesComplete ? "awaiting_shopify" : "no_fee_data";
+  const shopifyReason: ComponentReason = i.feesComplete ? "no_fee_data" : "awaiting_shopify";
+
+  // Усі оплати покриті рядками Shopify (або запасний шлях — є рядок комісії): правила й суми періоду не потрібні.
+  if (i.groups.length === 0 && !i.staleShare) {
+    if (i.manual) return open ? pendingManualForecast("fees", i.pendingManual, "no_fee_data", shopifyRows()) : { value: draft("actual", { basis: "manual" }), forecasts: [] };
+    if (!i.shopifyKnown) return { value: draft("missing", { reason: missingReason }), forecasts: [] };
+    if (open) return { value: draft("forecast", { basis: "shopify", hasForecast: true }), forecasts: shopifyRows() };
     if (i.feesComplete) return { value: draft("actual", { basis: "shopify" }), forecasts: [] };
     return { value: draft("partial", { reason: "awaiting_shopify", basis: "shopify" }), forecasts: [] };
   }
-  if (known) {
-    // Частина оплат має комісії Shopify, решта — порожній `fees` (немає даних, НІКОЛИ не 0, §8.1): відома частина —
-    // Shopify, невідома — прогноз правила шлюзу цих оплат, інакше складник неповний.
-    if (i.covering === "awaiting_reallocation") return { value: draft("missing", { reason: "awaiting_reallocation" }), forecasts: ruleRows };
-    const has = i.rule.state === "forecast" && ruleRows.length > 0;
-    if (open) {
-      return has
-        ? { value: draft("forecast", { basis: "shopify", hasForecast: true }), forecasts: [...rowsOf("fees", i.shopifyFees, "shopify", -1), ...ruleRows] }
-        : { value: draft("missing", { reason: "no_fee_data" }), forecasts: [] };
-    }
-    return { value: draft("partial", { reason: i.feesComplete ? "no_fee_data" : "awaiting_shopify", hasForecast: has, basis: has ? "fee_rule" : "shopify" }), forecasts: has ? ruleRows : [] };
+  // I16: сума періоду покриває частину, а розподіл ще не перераховано (або частка застаріла) — прогноз не рахується.
+  if (anyAwaiting) return { value: draft("missing", { reason: "awaiting_reallocation" }), forecasts: infoRows };
+  const knownPart = i.shopifyKnown || anyAllocated || anyManualKind;
+  if (anyUnknown) {
+    // Частина без жодного джерела — «немає даних», НІКОЛИ не 0: складник неповний (без прогнозу).
+    if (open) return { value: draft("missing", { reason: i.shopifyKnown ? "no_fee_data" : missingReason }), forecasts: [] };
+    if (knownPart) return { value: draft("partial", { reason: i.shopifyKnown ? shopifyReason : "no_fee_data", basis: i.shopifyKnown ? "shopify" : anyAllocated ? "allocated" : "manual" }), forecasts: [] };
+    return { value: draft("missing", { reason: missingReason }), forecasts: [] };
   }
-  if (i.ownerZero) return { value: draft("zero_confirmed", { reason: "owner_confirmed", basis: "manual" }), forecasts: [] };
-  if (i.covering === "awaiting_reallocation") return { value: draft("missing", { reason: "awaiting_reallocation" }), forecasts: ruleRows };
-  if (i.rule.state === "zero_confirmed") return { value: draft("zero_confirmed", { reason: "fee_rule_no_fees", basis: "fee_rule" }), forecasts: [] };
-  const missingReason: ComponentReason = i.shopifyFacts && !i.feesComplete ? "awaiting_shopify" : "no_fee_data";
-  if (i.rule.state === "forecast" && ruleRows.length > 0) {
-    if (i.state === "open") return { value: draft("forecast", { basis: "fee_rule", hasForecast: true }), forecasts: ruleRows };
+  if (open) {
+    // До визнання частка суми періоду не проводиться (§3.3, R1): частина з часткою в «≈ Прогноз» не входить (як доставка
+    // й упаковка); лише частки — складник «прогноз з основою allocated» без прогнозу, що рахується. Решта частин
+    // (відомі комісії Shopify, ручна, правило) — прогноз, що рахується (рядки — лише вони; ваги сум комісій — з правил).
+    if (anyAllocated && !i.shopifyKnown && !anyManualKind && ruleRows.length === 0) return pendingAllocation(infoRows);
+    if (anyManualKind) {
+      if (!i.pendingManual || i.pendingManual.length === 0) return { value: draft("missing", { reason: "no_fee_data" }), forecasts: [] };
+      return { value: draft("forecast", { basis: "manual", hasForecast: true }), forecasts: [...shopifyRows(), ...rowsOf("fees", i.pendingManual, "manual", -1), ...ruleRows] };
+    }
+    if (i.shopifyKnown) return { value: draft("forecast", { basis: "shopify", hasForecast: true }), forecasts: [...shopifyRows(), ...ruleRows] };
+    if (ruleRows.length > 0) return { value: draft("forecast", { basis: "fee_rule", hasForecast: true }), forecasts: ruleRows };
+    if (anyAllocated) return pendingAllocation(infoRows);
+    return zero();
+  }
+  if (forecastLines.length > 0) {
+    // Відома частина (Shopify / частка / ручна) + прогноз решти → partial з прогнозом (preliminary); лише прогноз → forecast.
+    if (knownPart) return { value: draft("partial", { reason: i.shopifyKnown ? shopifyReason : "no_fee_data", hasForecast: true, basis: "fee_rule" }), forecasts: ruleRows };
     return { value: draft("forecast", { basis: "fee_rule", hasForecast: true, reason: i.shopifyFacts && !i.feesComplete ? "awaiting_shopify" : null }), forecasts: ruleRows };
   }
-  return { value: draft("missing", { reason: missingReason }), forecasts: [] };
+  // Усі частини мають джерело без прогнозу (частка, ручна, «без комісії», рядки Shopify).
+  if (i.shopifyKnown && !i.feesComplete) return { value: draft("partial", { reason: "awaiting_shopify", basis: "shopify" }), forecasts: [] };
+  if (anyAllocated) return { value: draft("actual", { basis: "allocated" }), forecasts: infoRows };
+  if (anyManualKind) return { value: draft("actual", { basis: "manual" }), forecasts: [] };
+  if (i.shopifyKnown) return { value: draft("actual", { basis: "shopify" }), forecasts: [] };
+  return zero();
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -18,7 +18,9 @@
  *  3. ручні витрати й частки сум періоду (WP6 syncOrderExpenseEntries), заморожені прогнози доставки (визнання),
  *     винагорода партнера (WP7 syncPartnerCommission — confirmedProducts), випадки повернень (WP9);
  *  4. складники й прогнози (components.ts): стан, основа, «≈ Прогноз»; покриття сумою періоду (WP6
- *     coveringStatusForOrder): allocated → факт, awaiting_reallocation → missing (I16); стан прибутку, «Потребує перевірки»;
+ *     coveringStatusForOrder): allocated → факт, awaiting_reallocation → missing (I16), stale_share → missing
+ *     awaiting_reallocation раніше за будь-який факт (частка ще проведена поряд із фактом, §4); стан прибутку, «Потребує
+ *     перевірки»;
  *  5. ОСТАННІМ записом — постановка перерахунку розподілу (WP6 enqueueExpenseReallocation: утримання рядка завдання до
  *     фіксації транзакції — §10.3).
  * Ідемпотентно: повтор без змін фактів не додає записів (I3). Відсутнє НІКОЛИ не стає 0 (F4).
@@ -35,7 +37,7 @@ import { costingEntriesForOrder, loadOrderCostingFacts, type OrderCostFact } fro
 import { ownerStandardCost } from "~/modules/costing/forecast.server";
 import { coveringStatusForOrder, type OrderCoveringStatus } from "~/modules/expenses/allocation.server";
 import { loadFeeRules } from "~/modules/expenses/fee-rules.server";
-import { feeForecast } from "~/modules/expenses/fee-rules";
+import type { FeeRuleKind } from "~/modules/expenses/fee-rules";
 import { syncOrderExpenseEntries } from "~/modules/expenses/posting.server";
 import { enqueueExpenseReallocation } from "~/modules/expenses/reallocation.server";
 import { confirmItemEntries, isPackagingAccountedInTotal } from "~/modules/finance/periods/periods.server";
@@ -61,7 +63,6 @@ import {
   sumByCurrency,
   type ComponentDraft,
   type CogsLineInput,
-  type FeeRuleOutcome,
   type FeesInput,
   type ForecastRow,
   type Money,
@@ -70,7 +71,7 @@ import {
   type WaybillForecastInput,
 } from "./components";
 import { diffEntries } from "./diff";
-import { paymentFeeCoverage } from "./fee-coverage";
+import { FEE_KIND_CATEGORY, FEE_KINDS, feeKindRule, resolveFeeKind, uncoveredFeeGroups, type FeeGroupParts, type FeeKindSource, type FeeMoney } from "./fee-coverage";
 import { loadManagedEntries, loadOrderEntryTotals, loadOrderFinanceFacts, type OrderFinanceFacts } from "./facts.server";
 import { freezeShippingSnapshots, kitPackagingForecast, shippingForecastChain, unitForecastOf, type ShippingForecast, type WaybillRef } from "./forecast.server";
 import { parseOrderOverrides, shippingOverrideOf, type OrderOverrides } from "./overrides";
@@ -167,42 +168,6 @@ async function keepBothFeeDisputes(tx: Tx, orderId: string): Promise<Set<string>
   const out = new Set<string>();
   for (const r of rows) if (r.key.startsWith(prefix) && r.status === "resolved" && r.resolution === "kept_both") out.add(r.key.slice(prefix.length));
   return out;
-}
-
-/**
- * Прогноз правила шлюзів (база — SUCCESS SALE/CAPTURE шлюзу; без транзакцій — сума замовлення, §4). `only` — лише ці
- * оплати (§8.1 по транзакції: оплати без жодного рядка комісії поряд з оплатами, що мають комісії Shopify); оплата без
- * назви шлюзу серед них — правила не знайти (none).
- */
-async function feeRuleOutcome(tx: Tx, facts: OrderFinanceFacts, date: string, only?: ReadonlySet<string>): Promise<FeeRuleOutcome> {
-  const success = facts.transactions.filter((t) => t.status === "SUCCESS" && !t.test && (t.kind === "SALE" || t.kind === "CAPTURE"));
-  if (only && success.some((t) => only.has(t.id) && !t.gateway)) return { state: "none" };
-  const paid = success.filter((t) => t.gateway && (!only || only.has(t.id)));
-  const bases = new Map<string, { minor: bigint; currency: string }>();
-  for (const t of paid) {
-    if (!isSupportedCurrency(t.currency)) return { state: "none" };
-    const b = bases.get(t.gateway!) ?? { minor: 0n, currency: t.currency };
-    if (b.currency !== t.currency) return { state: "none" };
-    b.minor += toMinorForCurrency(t.amount, t.currency);
-    bases.set(t.gateway!, b);
-  }
-  if (bases.size === 0) {
-    if (only) return { state: "none" };
-    const gateways = facts.shopify?.paymentGatewayNames ?? [];
-    if (gateways.length !== 1 || !isSupportedCurrency(facts.order.currency)) return { state: "none" };
-    bases.set(gateways[0]!, { minor: toMinorForCurrency(facts.order.total, facts.order.currency), currency: facts.order.currency });
-  }
-  const rules = await loadFeeRules(tx, { gateways: [...bases.keys()] });
-  const lines: Money[] = [];
-  let zero = 0;
-  for (const [gateway, b] of [...bases].sort(([a], [c]) => (a < c ? -1 : 1))) {
-    const f = feeForecast(rules, { gateway, date, base: { amount: fromMinor(b.minor), currency: b.currency } });
-    if (f.state === "none") return { state: "none" };
-    if (f.state === "zero_confirmed") zero++;
-    else lines.push(...f.lines.map((l) => ({ amount: l.amount, currency: l.currency })));
-  }
-  if (zero === bases.size) return { state: "zero_confirmed" };
-  return { state: "forecast", lines };
 }
 
 /** Прогнози (усі, крім partner — їх веде WP7): бажаний стан → заміна рядків замовлення (§4). */
@@ -419,12 +384,16 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
   // синхронізоване вже після збереження суми (прогнозу-ваги ще немає), інакше не було б «awaiting_reallocation» і його
   // прогноз рахувався б поряд із сумою періоду (I16). Покриття є → складники комісій / доставки / упаковки — наново.
   let covering: OrderCoveringStatus[] = [];
+  // Доставка й упаковка — складником (без виміру в замовленні). Частка, що застаріла (замовлення вже не кандидат —
+  // з'явився факт джерела: ручна витрата, зіставлений рядок рахунку, оцінка упаковки), — окремий прапорець `staleShare`:
+  // складник «очікує перерахунку» ПЕРШИМ, до гілок факту (частка ще проведена поряд із фактом — §4, другий огляд CI2).
   const coveringOf = (c: OrderComponent): "allocated" | "awaiting_reallocation" | null => {
     const list = covering.filter((x) => x.component === c);
     if (list.some((x) => x.state === "allocated")) return "allocated";
     if (list.some((x) => x.state === "awaiting_reallocation")) return "awaiting_reallocation";
     return null;
   };
+  const staleOf = (c: OrderComponent): boolean => covering.some((x) => x.component === c && x.state === "stale_share");
   const totals = await loadOrderEntryTotals(tx, orderId);
   const actualOf = (c: OrderComponent) =>
     sumByCurrency(totals.filter((t) => (COMPONENT_CATEGORIES[c] as readonly string[]).includes(t.category)).map((t) => ({ amount: t.amount, currency: t.currency })));
@@ -523,7 +492,7 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
       (await isPackagingAccountedInTotal(tx, rec.recognizedOn)));
   const kitForecast =
     noPackagingFacts && !manualPackaging && (rec.state === "open" || rec.state === "recognized") ? await kitPackagingForecast(tx, orderId, facts.packingBoxMaterialId ?? facts.order.parcelBoxMaterialId, forecastDate) : null;
-  const packagingInput: Omit<PackagingInput, "covering"> = {
+  const packagingInput: Omit<PackagingInput, "covering" | "staleShare"> = {
     state: rec.state,
     hasValuedFacts: packagingFacts.some((x) => x.value !== null),
     unvaluedUnits,
@@ -535,7 +504,7 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
       rec.state === "open" ? packagingFacts.filter((x) => x.value !== null && isSupportedCurrency(x.currency)).map((x) => ({ amount: x.value!, currency: x.currency })) : [],
     pendingManual: pendingManualOf("packaging"),
   };
-  put("packaging", packagingComponent({ ...packagingInput, covering: coveringOf("packaging") }));
+  put("packaging", packagingComponent({ ...packagingInput, covering: coveringOf("packaging"), staleShare: staleOf("packaging") }));
 
   // Доставка.
   const activeLines = facts.invoiceLines.filter((l) => l.active);
@@ -570,7 +539,7 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
       orderForecast = { basis: live.basis, amount: live.amount, currency: live.currency };
     }
   }
-  const shippingInput: Omit<ShippingInput, "covering"> = {
+  const shippingInput: Omit<ShippingInput, "covering" | "staleShare"> = {
     state: rec.state,
     needsShipping: facts.lines.length === 0 || facts.lines.some((l) => l.requiresShipping !== false),
     override: shippingOverrideOf(overrides),
@@ -579,11 +548,14 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
     orderForecast,
     pendingManual: pendingManualOf("shipping_cost"),
   };
-  put("shipping_cost", shippingComponent({ ...shippingInput, covering: coveringOf("shipping_cost") }));
+  put("shipping_cost", shippingComponent({ ...shippingInput, covering: coveringOf("shipping_cost"), staleShare: staleOf("shipping_cost") }));
 
-  // Комісії. §8.1 «Порожній fees = немає даних» — по транзакції: SUCCESS-оплата SALE/CAPTURE без жодного рядка комісії
-  // (у валюті, що проводиться) має невідому комісію навіть поряд з оплатою, що має комісії Shopify (Shopify Payments +
-  // PayPal, дві оплати) — для неї правило шлюзу (прогноз / «без комісії») або «немає даних», НІКОЛИ не 0.
+  // Комісії. §8.1 «Порожній fees = немає даних» — по оплаті: SUCCESS-оплата SALE/CAPTURE без жодного рядка комісії
+  // (у валюті, що проводиться; ні власного, ні батьківської AUTHORIZATION) має невідому комісію навіть поряд з оплатою,
+  // що має комісії Shopify (Shopify Payments + PayPal) — СПІЛЬНЕ правило з кандидатами суми періоду WP6
+  // (fee-coverage.ts). Непокриті оплати — групи за шлюзом; кожна пара (шлюз, вид комісії) має рівно одне джерело:
+  // частка суми періоду (категорія, шлюз) → ручна витрата категорії → «Шлюз без комісії» → очікує перерахунку (I16) →
+  // правило шлюзу цього виду → немає (НІКОЛИ не 0).
   const feesStatus = facts.shopify?.snapshot.status.fees ?? "not_read";
   const isDisputeFee = (x: { type: string | null }) => Boolean(x.type && DISPUTE_FEE_TYPE_RE.test(x.type));
   const shopifyFees: Money[] =
@@ -595,41 +567,51 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
             return t && t.status === "SUCCESS" && !t.test && isSupportedCurrency(x.currency) && !isDisputeFee(x);
           })
           .map((x) => ({ amount: x.amount, currency: x.currency }));
-  // Покриття по оплатах — СПІЛЬНЕ правило з кандидатами суми періоду WP6 (fee-coverage.ts): комісії, записані на
-  // авторизації (AUTHORIZATION → CAPTURE; на якому виді транзакції Shopify записує комісію — НЕДОКУМЕНТОВАНО, §8.1),
-  // покривають її списання; оплата без жодного рядка — невідома (правило її шлюзу або «немає даних»).
-  const { paid: paidTx, uncovered: uncoveredTx } = paymentFeeCoverage(facts.transactions, facts.fees);
-  const knownFees = paidTx.length > 0 ? uncoveredTx.length < paidTx.length : shopifyFees.length > 0;
+  const feeGroups = uncoveredFeeGroups(facts.transactions, facts.fees, {
+    paymentGatewayNames: facts.shopify?.paymentGatewayNames ?? [],
+    orderTotal: { amount: facts.order.total, currency: facts.order.currency },
+  });
   const ownerZero = Boolean(overrides.fees_zero_confirmed);
-  const manualFees = facts.manualExpenseCategories.has("payment_fees") || facts.manualExpenseCategories.has("platform_fees");
-  const needRule = !ownerZero && !manualFees && (!knownFees || uncoveredTx.length > 0);
-  const uncoveredIds = knownFees && uncoveredTx.length > 0 ? new Set(uncoveredTx.map((t) => t.id)) : undefined;
-  let rule: FeeRuleOutcome = needRule ? await feeRuleOutcome(tx, facts, paymentDate, uncoveredIds) : { state: "none" };
-  const feesInput: Omit<FeesInput, "covering" | "rule"> = {
+  const feeRules = await loadFeeRules(tx, { gateways: feeGroups.groups.map((g) => g.gateway).filter((g): g is string => g !== null) });
+  const feePartsOf = (statuses: readonly OrderCoveringStatus[]): FeeGroupParts[] =>
+    feeGroups.groups.map((g) => {
+      const kinds = {} as Record<FeeRuleKind, FeeKindSource>;
+      const coveredRuleLines: FeeMoney[] = [];
+      for (const k of FEE_KINDS) {
+        const category = FEE_KIND_CATEGORY[k];
+        const own = statuses.filter((c) => c.component === "fees" && c.category === category && g.gateway !== null && c.gateway === g.gateway);
+        const cover = own.some((c) => c.state === "allocated") ? "allocated" : own.some((c) => c.state === "awaiting_reallocation") ? "awaiting_reallocation" : null;
+        const rule = feeKindRule(feeRules, g, k, paymentDate);
+        kinds[k] = resolveFeeKind({ covering: cover, manual: facts.manualExpenseCategories.has(category), ownerZero, rule });
+        if ((kinds[k].state === "allocated" || kinds[k].state === "awaiting") && rule.state === "forecast") coveredRuleLines.push(...rule.lines);
+      }
+      return { gateway: g.gateway, kinds, coveredRuleLines };
+    });
+  const feesInput: Omit<FeesInput, "groups" | "staleShare"> = {
     state: rec.state,
     shopifyFees,
     feesComplete: facts.shopify ? feesStatus === "complete" : facts.order.source !== "shopify",
     shopifyFacts: facts.order.source === "shopify",
-    manual: manualFees,
+    shopifyKnown: feeGroups.shopifyKnown,
+    manual: facts.manualExpenseCategories.has("payment_fees") || facts.manualExpenseCategories.has("platform_fees"),
     ownerZero,
     reconciliationPartial: facts.reconciliation.partialComponents.includes("fees"),
-    knownFees,
-    uncoveredPayments: uncoveredTx.length,
     pendingManual: pendingManualOf("payment_fees", "platform_fees"),
   };
-  put("fees", feesComponent({ ...feesInput, rule, covering: coveringOf("fees") }));
+  const feesWith = (statuses: readonly OrderCoveringStatus[]) =>
+    feesComponent({ ...feesInput, groups: feePartsOf(statuses), staleShare: statuses.some((c) => c.component === "fees" && c.state === "stale_share") });
+  put("fees", feesWith(covering));
 
   // Прогнози цього замовлення — до перевірки покриття (ваги розподілу), потім покриття й складники, яких воно стосується.
   await writeForecastRows(tx, orderId, forecastRows, now);
-  if (rec.state === "open" || rec.state === "recognized") {
-    covering = await coveringStatusForOrder(tx, orderId, { mode, includeTestOrders: settings.includeTestOrders });
-    if (covering.length > 0) {
-      if (!needRule && coveringOf("fees") !== null) rule = await feeRuleOutcome(tx, facts, paymentDate, uncoveredIds);
-      put("packaging", packagingComponent({ ...packagingInput, covering: coveringOf("packaging") }));
-      put("shipping_cost", shippingComponent({ ...shippingInput, covering: coveringOf("shipping_cost") }));
-      put("fees", feesComponent({ ...feesInput, rule, covering: coveringOf("fees") }));
-      await writeForecastRows(tx, orderId, forecastRows, now);
-    }
+  // Покриття сумами періоду. Замовлення поза розрахунком (скасоване до відвантаження, виключене) кандидатом уже не є:
+  // його частка поточної версії — `stale_share` (перерахунок ставиться нижче), складники не змінюються.
+  covering = await coveringStatusForOrder(tx, orderId, { mode, includeTestOrders: settings.includeTestOrders, state: rec.state });
+  if (covering.length > 0 && (rec.state === "open" || rec.state === "recognized")) {
+    put("packaging", packagingComponent({ ...packagingInput, covering: coveringOf("packaging"), staleShare: staleOf("packaging") }));
+    put("shipping_cost", shippingComponent({ ...shippingInput, covering: coveringOf("shipping_cost"), staleShare: staleOf("shipping_cost") }));
+    put("fees", feesWith(covering));
+    await writeForecastRows(tx, orderId, forecastRows, now);
   }
 
   // Мито компанії (DDP: умова зі знімка відправлення; без відправлення — налаштування customs.incoterm).
@@ -677,7 +659,7 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
     .where(eq(orderFinance.orderId, orderId));
 
   // 5. ОСТАННІЙ запис транзакції: постановка (утримання) перерахунку розподілу сум, що чекають (§10.3).
-  if (covering.some((c) => c.state === "awaiting_reallocation")) await enqueueExpenseReallocation(tx, orderId, { mode, statuses: covering, now });
+  if (covering.some((c) => c.state === "awaiting_reallocation" || c.state === "stale_share")) await enqueueExpenseReallocation(tx, orderId, { mode, statuses: covering, now });
 }
 
 // ---------------------------------------------------------------------------------------------------------------

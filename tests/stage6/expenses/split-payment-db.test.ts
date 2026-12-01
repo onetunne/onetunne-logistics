@@ -114,6 +114,8 @@ describe("split payment + a PayPal period sum (end to end, real WP4)", () => {
       state: "recognized",
       recognizedOn: "2026-10-06",
       total: "129.00",
+      // WP3 прочитав комісії повністю: частина Shopify Payments — «Факт» (не «очікуємо Shopify»).
+      feesRead: true,
       payments: [
         { gateway: "shopify_payments", amount: "79.00", fee: "2.50" },
         { gateway: "paypal", amount: "50.00" },
@@ -138,7 +140,7 @@ describe("split payment + a PayPal period sum (end to end, real WP4)", () => {
     expect(await feesOf(split)).toMatchObject({ state: "actual", basis: "allocated" });
     expect(isForecastCounted("fees", await feesOf(split))).toBe(false);
     expect((await activeOrderEntries(split)).filter((e) => e.sourceType === "shopify_fee").map((e) => e.id)).toEqual(shopifyFeeEntry.map((e) => e.id));
-    expect(await coveringStatusForOrder(db, split, { mode: "demo" })).toEqual([{ component: "fees", category: "payment_fees", expenseId: r.id, expenseVersion: 1, state: "allocated" }]);
+    expect(await coveringStatusForOrder(db, split, { mode: "demo" })).toEqual([{ component: "fees", category: "payment_fees", expenseId: r.id, expenseVersion: 1, gateway: "paypal", carrierCode: null, state: "allocated" }]);
 
     // Виписка Shopify Payments за жовтень: частина Shopify Payments замовлення вже має рядки — не кандидат (запис періоду).
     const sp = await createExpense(ctxAt(env, NOW), fees({ gateway: "shopify_payments", amount: "1,00" }));
@@ -156,6 +158,7 @@ describe("split payment + a PayPal period sum (end to end, real WP4)", () => {
       gateway: "shopify_payments",
       state: "open",
       total: "129.00",
+      feesRead: true,
       payments: [
         { gateway: "shopify_payments", amount: "79.00", fee: "2.50" },
         { gateway: "paypal", amount: "50.00" },
@@ -167,7 +170,11 @@ describe("split payment + a PayPal period sum (end to end, real WP4)", () => {
     const { recalculateAllocation } = await import("~/modules/expenses/expenses.server");
     await recalculateAllocation(ctxAt(env, NOW), { expenseId: r.id });
     expect((await db.select().from(financeExpenseAllocations).where(eq(financeExpenseAllocations.expenseId, r.id))).map((s) => [s.orderId, s.amount, s.expenseVersion])).toEqual([[late, "2.00", 2]]);
-    expect(await feesOf(late)).toMatchObject({ state: "forecast", basis: "allocated", hasForecast: false });
+    // Частку PayPal до визнання не проведено й у «≈ Прогноз» вона не входить; рахується лише відома комісія Shopify
+    // Payments (прогноз до визнання), прогнозу PayPal за правилом більше немає (огляд CI2: частини (шлюз, вид)).
+    expect(await feesOf(late)).toMatchObject({ state: "forecast", basis: "shopify", hasForecast: true });
+    const openRows = await db.select().from(orderFinanceForecasts).where(and(eq(orderFinanceForecasts.orderId, late), eq(orderFinanceForecasts.component, "fees")));
+    expect(openRows.map((x) => [x.amount, x.basis])).toEqual([["-2.50", "shopify"]]);
     await recognizeReal(db, late, "2026-10-02");
     const own = await activeOrderEntries(late);
     expect(own.filter((e) => e.category === "payment_fees").map((e) => [e.sourceType, e.amount]).sort()).toEqual([["allocation", "-2.00"], ["shopify_fee", "-2.50"]].sort());

@@ -67,10 +67,11 @@ export const financeKeys = {
   fee: (feeId: string, generation?: number) => gen(`fee:${feeId}`, generation),
   /** Коригування курсу транзакції Shopify (довідково). */
   fxAdjustment: (adjustmentId: string, generation?: number) => gen(`fxadj:${adjustmentId}`, generation),
-  /** Chargeback зі спору: втрата / податкова частина / комісія, версія рішення. */
+  /**
+   * Chargeback зі спору: втрата / податкова частина / комісія, версія рішення. Ручний спір (інші шлюзи) — рядок
+   * order_disputes з dispute_gid `manual:<operationId>` (ідемпотентність — operation_id) і ТІ САМІ ключі за його id.
+   */
   chargeback: (disputeId: string, part: "loss" | "tax" | "fee", version: number) => `cb:${disputeId}:${part}:${v(version)}`,
-  /** Ручний chargeback (інші шлюзи). */
-  chargebackManual: (operationId: string, part?: string) => withPart(`cb:manual:${operationId}`, part),
   /** Наслідок оцінки складу без замовлення (inventory_loss/gain, packaging_unlinked, довідкові). */
   valuation: (valuationId: string, part?: string, generation?: number) => gen(withPart(`val:${valuationId}`, part), generation),
   /** Собівартість замовлення з оцінки виходу (консьюм) — проводить syncOrderFinance. */

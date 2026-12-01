@@ -152,12 +152,20 @@ describe("G13 — the period sum replaces forecasts", () => {
 describe("weights and dimensions", () => {
   it("orders without a forecast get no share (stay «no data», never 0) when others have forecasts", async () => {
     const db = env.handle.db;
-    const withF = await insertOrder(db, { placedOn: "2026-09-03", gateway: "stripe", state: "recognized", forecasts: [{ component: "fees", amount: "2.00" }] });
-    const noF = await insertOrder(db, { placedOn: "2026-09-04", gateway: "stripe", state: "recognized" });
+    // Справжні потоки (огляд CI2: вага суми шлюзу — прогноз правила на непокриті оплати шлюзу, не рядки прогнозу):
+    // правило Stripe діє з 05.09 — замовлення, оплачене 04.09, прогнозу не має.
+    await ensureFeeRule(env, "stripe", { appliesFrom: "2026-09-05" });
+    const withF = await realOrder(db, { placedOn: "2026-09-05", gateway: "stripe", state: "recognized", recognizedOn: "2026-09-06", feeForecast: "2.00" });
+    const noF = await realOrder(db, { placedOn: "2026-09-04", gateway: "stripe", state: "recognized", recognizedOn: "2026-09-06", payments: [{ gateway: "stripe", amount: "100.00" }] });
     const r = await createExpense(ctxAt(env, NOW), fees({ gateway: "stripe", amount: "5,00", expenseDate: "2026-09-30" }));
+    expect(r.weightBasis).toBe("forecast");
     const rows = await allocationRows(r.id);
     expect(rows.map((x) => [x.orderId, x.amount])).toEqual([[withF, "5.00"]]);
     expect(rows.some((x) => x.orderId === noF)).toBe(false);
+    // «Немає даних», не 0: складник не фактичний і без прогнозу.
+    const [fin] = await db.select().from(orderFinance).where(eq(orderFinance.orderId, noF));
+    expect((fin!.components as { fees?: { state: string; hasForecast: boolean } }).fees).toMatchObject({ state: "missing", hasForecast: false });
+    expect(fin!.profitState).toBe("incomplete");
   });
 
   it("no forecasts at all → by order revenue (largest remainder; equal weights if all zero)", async () => {
@@ -176,9 +184,13 @@ describe("weights and dimensions", () => {
     const db = env.handle.db;
     await rate(db, "EUR", "2026-07-10", "45.0000");
     await rate(db, "USD", "2026-07-11", "40.0000");
-    const eur = await insertOrder(db, { placedOn: "2026-07-10", gateway: "wise", forecasts: [{ component: "fees", amount: "1.00", currency: "EUR" }] });
-    const usd = await insertOrder(db, { placedOn: "2026-07-11", currency: "USD", gateway: "wise", forecasts: [{ component: "fees", amount: "1.00", currency: "USD" }] });
+    // Справжні потоки: прогноз 1,00 EUR і 1,00 USD (правило 1 %) за різних сум замовлень (за виручкою частки були б
+    // іншими — ваги справді з прогнозу).
+    await ensureFeeRule(env, "wise");
+    const eur = await realOrder(db, { placedOn: "2026-07-10", gateway: "wise", total: "300.00", feeForecast: "1.00" });
+    const usd = await realOrder(db, { placedOn: "2026-07-11", currency: "USD", gateway: "wise", total: "100.00", feeForecast: "1.00" });
     const r = await createExpense(ctxAt(env, NOW), fees({ gateway: "wise", amount: "850", currency: "UAH", expenseDate: "2026-07-31" }));
+    expect(r.weightBasis).toBe("forecast");
     const rows = await allocationRows(r.id);
     expect(Object.fromEntries(rows.map((x) => [x.orderId, x.amount]))).toEqual({ [eur]: "450.00", [usd]: "400.00" });
   });

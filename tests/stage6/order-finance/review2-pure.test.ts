@@ -11,7 +11,8 @@
 import { describe, expect, it } from "vitest";
 import { profitStateOf } from "~/modules/finance/core/states";
 import type { EntryInput } from "~/modules/finance/core/entries.server";
-import { feesComponent, packagingComponent, shippingComponent, type FeesInput, type PackagingInput, type ShippingInput } from "~/modules/order-finance/components";
+import { feesComponent, isForecastCounted, packagingComponent, shippingComponent, type PackagingInput, type ShippingInput } from "~/modules/order-finance/components";
+import { oneGatewayFees, type OneGatewayFees } from "./fees-input";
 import { diffEntries, type ActiveEntry } from "~/modules/order-finance/diff";
 import { invoiceLineEntries, type InvoiceLineFact, type PlanContext } from "~/modules/order-finance/plan";
 
@@ -111,7 +112,7 @@ describe("invoiceLineEntries: перший документ накладної �
 });
 
 describe("feesComponent: комісії по транзакції (§8.1 «порожній fees — немає даних, НІКОЛИ не 0»)", () => {
-  const base: FeesInput = {
+  const base: OneGatewayFees = {
     state: "recognized",
     shopifyFees: [{ amount: "2.50", currency: "EUR" }],
     feesComplete: true,
@@ -124,43 +125,43 @@ describe("feesComponent: комісії по транзакції (§8.1 «по�
     uncoveredPayments: 1,
   };
   it("Shopify Payments (комісія 2,50) + PayPal без комісій, правило 3 % → partial з прогнозом −1,50 (не «Факт»), preliminary", () => {
-    const r = feesComponent({ ...base, rule: { state: "forecast", lines: [{ amount: "1.50", currency: "EUR" }] } });
+    const r = feesComponent(oneGatewayFees({ ...base, rule: { state: "forecast", lines: [{ amount: "1.50", currency: "EUR" }] } }));
     expect(r.value).toMatchObject({ state: "partial", reason: "no_fee_data", hasForecast: true, basis: "fee_rule" });
     expect(r.forecasts).toEqual([{ component: "fees", amount: "-1.50", currency: "EUR", basis: "fee_rule" }]);
     expect(profitStateOf({ fees: { ...r.value, actual: [] } })).toBe("preliminary");
   });
   it("без правила для оплати без комісій → partial без прогнозу → incomplete (невідоме не стає 0)", () => {
-    const r = feesComponent(base);
+    const r = feesComponent(oneGatewayFees(base));
     expect(r.value).toMatchObject({ state: "partial", reason: "no_fee_data", hasForecast: false });
     expect(r.forecasts).toEqual([]);
     expect(profitStateOf({ fees: { ...r.value, actual: [] } })).toBe("incomplete");
   });
   it("правило «без комісії» для решти / позначка власника «Шлюз без комісії» / усі оплати з комісіями → actual (Shopify)", () => {
-    expect(feesComponent({ ...base, rule: { state: "zero_confirmed" } }).value).toMatchObject({ state: "actual", basis: "shopify" });
-    expect(feesComponent({ ...base, ownerZero: true }).value).toMatchObject({ state: "actual", basis: "shopify" });
-    expect(feesComponent({ ...base, uncoveredPayments: 0 }).value).toMatchObject({ state: "actual", basis: "shopify" });
+    expect(feesComponent(oneGatewayFees({ ...base, rule: { state: "zero_confirmed" } })).value).toMatchObject({ state: "actual", basis: "shopify" });
+    expect(feesComponent(oneGatewayFees({ ...base, ownerZero: true })).value).toMatchObject({ state: "actual", basis: "shopify" });
+    expect(feesComponent(oneGatewayFees({ ...base, uncoveredPayments: 0 })).value).toMatchObject({ state: "actual", basis: "shopify" });
     // Типові значення (без полів по транзакції) — як раніше: є комісії Shopify → actual.
     const { knownFees: _k, uncoveredPayments: _u, ...legacy } = base;
-    expect(feesComponent(legacy).value).toMatchObject({ state: "actual", basis: "shopify" });
+    expect(feesComponent(oneGatewayFees(legacy)).value).toMatchObject({ state: "actual", basis: "shopify" });
   });
   it("відкрите змішане: прогноз = комісії Shopify + правило; без правила — missing", () => {
-    const r = feesComponent({ ...base, state: "open", rule: { state: "forecast", lines: [{ amount: "1.50", currency: "EUR" }] } });
+    const r = feesComponent(oneGatewayFees({ ...base, state: "open", rule: { state: "forecast", lines: [{ amount: "1.50", currency: "EUR" }] } }));
     expect(r.value).toMatchObject({ state: "forecast", hasForecast: true });
     expect(r.forecasts.map((f) => [f.amount, f.basis])).toEqual([
       ["-2.50", "shopify"],
       ["-1.50", "fee_rule"],
     ]);
-    expect(feesComponent({ ...base, state: "open" }).value).toMatchObject({ state: "missing", reason: "no_fee_data" });
+    expect(feesComponent(oneGatewayFees({ ...base, state: "open" })).value).toMatchObject({ state: "missing", reason: "no_fee_data" });
   });
   it("сума періоду ще не розподілена на замовлення (I16) → missing awaiting_reallocation, прогноз-вага не рахується", () => {
-    const r = feesComponent({ ...base, covering: "awaiting_reallocation", rule: { state: "forecast", lines: [{ amount: "1.50", currency: "EUR" }] } });
+    const r = feesComponent(oneGatewayFees({ ...base, covering: "awaiting_reallocation", rule: { state: "forecast", lines: [{ amount: "1.50", currency: "EUR" }] } }));
     expect(r.value).toMatchObject({ state: "missing", reason: "awaiting_reallocation", hasForecast: false });
   });
 });
 
 describe("відкрите замовлення (§3.3): ручна витрата й частка суми періоду — не «Факт» без записів", () => {
   const ship: ShippingInput = { state: "open", needsShipping: true, override: null, manual: false, covering: null, waybills: [], orderForecast: { basis: "owner_table", amount: "500.00", currency: "UAH" } };
-  const fees: FeesInput = { state: "open", shopifyFees: [], feesComplete: true, shopifyFacts: true, manual: false, covering: null, ownerZero: false, rule: { state: "forecast", lines: [{ amount: "1.00", currency: "EUR" }] } };
+  const fees: OneGatewayFees = { state: "open", shopifyFees: [], feesComplete: true, shopifyFacts: true, manual: false, covering: null, ownerZero: false, rule: { state: "forecast", lines: [{ amount: "1.00", currency: "EUR" }] } };
   const pack: PackagingInput = { state: "open", hasValuedFacts: false, unvaluedUnits: 0, unvaluedForecast: null, manual: false, covering: null, accountedInTotal: false, kitForecast: [{ amount: "12.00", currency: "UAH" }] };
   const pending = [{ amount: "300.00", currency: "UAH" }];
   it("ручна витрата (доставка / комісія / упаковка) → forecast з основою manual, рядок — відома сума; визнане — actual manual", () => {
@@ -168,18 +169,18 @@ describe("відкрите замовлення (§3.3): ручна витрат
       value: expect.objectContaining({ state: "forecast", basis: "manual", hasForecast: true }),
       forecasts: [{ component: "shipping_cost", amount: "-300.00", currency: "UAH", basis: "manual" }],
     });
-    expect(feesComponent({ ...fees, manual: true, pendingManual: [{ amount: "2.00", currency: "EUR" }] }).value).toMatchObject({ state: "forecast", basis: "manual" });
+    expect(feesComponent(oneGatewayFees({ ...fees, manual: true, pendingManual: [{ amount: "2.00", currency: "EUR" }] })).value).toMatchObject({ state: "forecast", basis: "manual" });
     expect(packagingComponent({ ...pack, manual: true, pendingManual: [{ amount: "15.00", currency: "UAH" }] }).forecasts).toEqual([{ component: "packaging", amount: "-15.00", currency: "UAH", basis: "manual" }]);
     expect(shippingComponent({ ...ship, state: "recognized", manual: true }).value).toMatchObject({ state: "actual", basis: "manual" });
     // Сума ручної витрати невідома (валюта, що не проводиться) → «немає даних», не 0.
     expect(shippingComponent({ ...ship, manual: true, pendingManual: [] }).value).toMatchObject({ state: "missing", reason: "no_invoice" });
   });
   it("частка суми періоду (allocated) → forecast з основою allocated, прогноз — вага розподілу, у «≈ Прогноз» не входить; визнане — actual", () => {
-    for (const r of [shippingComponent({ ...ship, covering: "allocated" }), feesComponent({ ...fees, covering: "allocated" }), packagingComponent({ ...pack, covering: "allocated" })]) {
+    for (const r of [shippingComponent({ ...ship, covering: "allocated" }), feesComponent(oneGatewayFees({ ...fees, covering: "allocated" })), packagingComponent({ ...pack, covering: "allocated" })]) {
       expect(r.value).toMatchObject({ state: "forecast", basis: "allocated", hasForecast: false });
       expect(r.forecasts.length).toBe(1);
     }
-    expect(feesComponent({ ...fees, state: "recognized", covering: "allocated" }).value).toMatchObject({ state: "actual", basis: "allocated" });
+    expect(feesComponent(oneGatewayFees({ ...fees, state: "recognized", covering: "allocated" })).value).toMatchObject({ state: "actual", basis: "allocated" });
   });
   it("оцінена упаковка + ручна витрата упаковки → прогноз обох (основа valuation), не actual", () => {
     const r = packagingComponent({ ...pack, hasValuedFacts: true, pendingValued: [{ amount: "21.00", currency: "UAH" }], manual: true, pendingManual: [{ amount: "15.00", currency: "UAH" }] });
@@ -192,10 +193,66 @@ describe("відкрите замовлення (§3.3): ручна витрат
         for (const hasValuedFacts of [false, true]) {
           const states = [
             shippingComponent({ ...ship, manual, covering, pendingManual: pending }).value.state,
-            feesComponent({ ...fees, manual, covering, pendingManual: pending }).value.state,
+            feesComponent(oneGatewayFees({ ...fees, manual, covering, pendingManual: pending })).value.state,
             packagingComponent({ ...pack, manual, covering, hasValuedFacts, pendingValued: hasValuedFacts ? pending : [], pendingManual: pending }).value.state,
           ];
           expect(states.filter((s) => s === "actual")).toEqual([]);
         }
+  });
+});
+
+describe("другий огляд CI2: частка, що застаріла (stale_share), — доставка й упаковка «очікують перерахунку» раніше за будь-який факт (§4, §10.3)", () => {
+  const awaiting = { state: "missing", reason: "awaiting_reallocation", basis: null, hasForecast: false, required: true };
+  const pack: PackagingInput = { state: "recognized", hasValuedFacts: false, unvaluedUnits: 0, unvaluedForecast: null, manual: false, covering: null, accountedInTotal: false, kitForecast: [{ amount: "12.00", currency: "UAH" }] };
+  const ship: ShippingInput = {
+    state: "recognized",
+    needsShipping: true,
+    override: null,
+    manual: false,
+    covering: null,
+    waybills: [{ key: "shipment:a", hasActual: false, payerRecipient: false, forecast: { basis: "carrier_reported", amount: "520.00", currency: "UAH" } }],
+    orderForecast: null,
+  };
+  const packFacts: Array<[string, Partial<PackagingInput>]> = [
+    ["оцінка material_consume", { hasValuedFacts: true }],
+    ["ручна витрата", { manual: true, pendingManual: [{ amount: "4.00", currency: "UAH" }] }],
+    ["частка іншої суми (allocated)", { covering: "allocated" }],
+    ["обліковано загальною сумою", { accountedInTotal: true, kitForecast: null }],
+    ["одиниці без вартості", { hasValuedFacts: true, unvaluedUnits: 1, unvaluedForecast: [{ amount: "5.00", currency: "UAH" }] }],
+  ];
+  const shipFacts: Array<[string, Partial<ShippingInput>]> = [
+    ["зіставлений рядок рахунку", { waybills: [{ ...ship.waybills[0]!, hasActual: true, invoiced: [{ amount: "540.00", currency: "UAH" }] }] }],
+    ["ручна вартість", { manual: true, pendingManual: [{ amount: "7.00", currency: "UAH" }] }],
+    ["частка іншої суми (allocated)", { covering: "allocated" }],
+    ["платить отримувач (перевізник)", { waybills: [{ ...ship.waybills[0]!, payerRecipient: true }] }],
+    ["позначка власника «Без витрат на доставку»", { override: "no_shipping_cost" }],
+    ["немає позицій для доставки", { needsShipping: false }],
+  ];
+  it("визнане й відкрите замовлення: кожна гілка факту з staleShare → missing awaiting_reallocation без прогнозу, що рахується", () => {
+    for (const state of ["recognized", "open"] as const) {
+      for (const [name, over] of packFacts) {
+        const r = packagingComponent({ ...pack, ...over, state, staleShare: true });
+        expect(r.value, `packaging ${state}: ${name}`).toEqual(awaiting);
+        expect(isForecastCounted("packaging", r.value), name).toBe(false);
+      }
+      for (const [name, over] of shipFacts) {
+        const r = shippingComponent({ ...ship, ...over, state, staleShare: true });
+        expect(r.value, `shipping ${state}: ${name}`).toEqual(awaiting);
+        expect(isForecastCounted("shipping_cost", r.value), name).toBe(false);
+      }
+    }
+  });
+  it("без застарілої частки — як раніше (факт); поза розрахунком (скасоване, виключене) — не рахується, незалежно від частки", () => {
+    expect(packagingComponent({ ...pack, hasValuedFacts: true, staleShare: false }).value).toMatchObject({ state: "actual", basis: "valuation" });
+    expect(shippingComponent({ ...ship, manual: true }).value).toMatchObject({ state: "actual", basis: "manual" });
+    for (const state of ["closed_unrecognized", "excluded"] as const) {
+      expect(packagingComponent({ ...pack, state, staleShare: true }).value).toMatchObject({ state: "not_applicable", required: false });
+      expect(shippingComponent({ ...ship, state, staleShare: true }).value).toMatchObject({ state: "not_applicable", required: false });
+    }
+  });
+  it("рядки прогнозу лишаються довідковими (вага / інформація), але не рахуються", () => {
+    const r = packagingComponent({ ...pack, staleShare: true });
+    expect(r.forecasts).toEqual([{ component: "packaging", amount: "-12.00", currency: "UAH", basis: "kit_plan" }]);
+    expect(isForecastCounted("packaging", r.value)).toBe(false);
   });
 });

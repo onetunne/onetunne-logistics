@@ -18,10 +18,14 @@
  *   без жодної оплати — шлюз із paymentGatewayNames і жодного рядка комісії. Так кожна пара (замовлення, шлюз, місяць)
  *   рахується рівно один раз: рядки Shopify, частка суми періоду або прогноз (лише доки не покрито, I16);
  *   упаковка — оцінка виходу `material_consume` з order_id (`inventory_valuations`); доставка — зіставлений рядок
- *   рахунку перевізника (`carrier_invoice_lines` matched/manual, нарахування доставки, не мито й не зворотна доставка);
+ *   рахунку перевізника (`carrier_invoice_lines` matched/manual діючого документа, що проводить, — §7.3; нарахування
+ *   доставки, не мито, не зворотна доставка / переадресація / кредит, сума > 0: той самий предикат, що `hasActual` WP4);
  * - немає діючої ручної витрати замовлення тієї самої категорії (вона ще може чекати визнання);
- * - замовлення не покрите поточною версією розподілу ІНШОЇ діючої (додатної) суми періоду тієї самої категорії.
- * Ваги — прогнози складника (`order_finance_forecasts`, §4; кілька валют → гривні за курсом дати оформлення); замовлення
+ * - замовлення не покрите поточною версією розподілу ІНШОЇ діючої (додатної) суми періоду тієї самої категорії (для
+ *   комісій — тієї самої категорії й шлюзу: частини (шлюз, вид) незалежні, огляд CI2).
+ * Ваги — прогнози складника (`order_finance_forecasts`, §4) для доставки й упаковки; для комісій — прогноз правила виду
+ * суми (payment / platform) на непокриті оплати її шлюзу (fee-coverage.ts feeAllocationWeightLines), не рядок складника
+ * (кілька валют → гривні за курсом дати оформлення); замовлення
  * без прогнозу (вага 0) у розподіл не входять — лишаються «Немає даних» (F4: невідоме не стає нулем). Якщо прогнозів
  * немає в жодного кандидата — за виручкою (`orders.total` замовлення; усі 0 — порівну). Частки — найбільші остачі в
  * цілих одиницях валюти, Σ = сума точно; нічия — раніше оформлене замовлення.
@@ -31,6 +35,7 @@ import { alias } from "drizzle-orm/pg-core";
 import type { DbOrTx } from "~/db/client.server";
 import {
   carrierInvoiceLines,
+  carrierInvoices,
   financeEntries,
   financeExpenseAllocations,
   financeExpenses,
@@ -62,7 +67,10 @@ import {
   type CoveringCategory,
 } from "./rules";
 import { resolveRateMode } from "~/modules/finance/core/rate-mode.server";
-import { uncoveredFeeGateways } from "~/modules/order-finance/fee-coverage";
+import { feeAllocationWeightLines, feeKindOfCategory, uncoveredFeeGroups, type FeeMoney, type UncoveredFeeGroups } from "~/modules/order-finance/fee-coverage";
+import { parseOrderOverrides } from "~/modules/order-finance/overrides";
+import { paymentDateOf } from "~/modules/order-finance/recognition";
+import { loadFeeRules } from "./fee-rules.server";
 
 const reversals = alias(financeEntries, "fe_alloc_rev");
 
@@ -85,6 +93,13 @@ interface Candidate {
   placedAt: Date;
   currency: string;
   total: string;
+  /**
+   * Сума комісій (категорія, шлюз): вага — прогноз правила ЦЬОГО виду комісії на непокриті оплати шлюзу (додатні рядки;
+   * [] — прогнозу немає: «Шлюз без комісії» власника, правила цього виду немає, «без комісії»). Не рядки
+   * order_finance_forecasts: там одна сума на валюту для всього складника «Комісії» (відома частина Shopify Payments,
+   * інший вид, інший шлюз) — розподіл був би непропорційним (огляд CI2).
+   */
+  feeWeight?: FeeMoney[];
 }
 
 /** Активний запис журналу (не сторно й не сторнований). */
@@ -114,9 +129,17 @@ function sourceFactExists(category: CoveringCategory): SQL | null {
     return sql`exists (select 1 from ${inventoryValuations} where ${inventoryValuations.orderId} = ${orders.id}
       and ${inventoryValuations.kind} = 'outflow' and ${inventoryValuations.details}->>'movementType' = 'material_consume')`;
   }
-  return sql`exists (select 1 from ${carrierInvoiceLines} where ${carrierInvoiceLines.orderId} = ${orders.id}
+  // Той самий предикат, що «є фактичний рядок вартості» WP4 (facts.server `active` + sync `hasActual`): рядок ДІЮЧОГО
+  // документа, що ПРОВОДИТЬ (§7.3: проводяться лише його рядки; замінений / анульований документ чи специфікація без
+  // проведення фактом не є), зіставлений, нарахування доставки (не мито, не зворотна доставка / переадресація / кредит,
+  // додатне). Інакше WP4 рахував би прогноз доставки, а сума перевізника цього замовлення не покривала б — подвійний
+  // облік (другий огляд CI2).
+  return sql`exists (select 1 from ${carrierInvoiceLines} join ${carrierInvoices} on ${carrierInvoices.id} = ${carrierInvoiceLines.invoiceId}
+    where ${carrierInvoiceLines.orderId} = ${orders.id}
+    and ${carrierInvoices.status} = 'active' and ${carrierInvoices.posting}
     and ${carrierInvoiceLines.matchStatus} in ('matched', 'manual') and ${carrierInvoiceLines.lineKind} = 'charge'
-    and ${carrierInvoiceLines.chargeType} not in ('customs_duty', 'return_delivery', 'redirect'))`;
+    and ${carrierInvoiceLines.chargeType} not in ('customs_duty', 'return_delivery', 'redirect', 'credit')
+    and ${carrierInvoiceLines.amount} > 0)`;
 }
 
 /** Кандидати розподілу витрати (див. вгорі файла); onlyOrderId — перевірити одне замовлення. */
@@ -186,11 +209,13 @@ export async function allocationCandidates(
   conds.push(
     sql`not exists (select 1 from ${financeExpenses} fx where fx.order_id = ${orders.id} and fx.category = ${category} and fx.status = 'active')`,
   );
-  // Покрите поточною версією розподілу іншої діючої (додатної) суми періоду тієї самої категорії.
+  // Покрите поточною версією розподілу іншої діючої (додатної) суми періоду тієї самої категорії — для комісій тієї
+  // самої (категорії, шлюзу): частка суми PayPal не робить фактичною частину Stripe того самого замовлення (§8.1).
+  const sameDimension = feesByPayment && row.gateway ? sql`and fo.gateway = ${row.gateway}` : sql``;
   conds.push(
     sql`not exists (select 1 from ${financeExpenseAllocations} fa join ${financeExpenses} fo on fo.id = fa.expense_id
       where fa.order_id = ${orders.id} and fa.expense_version = fo.version and fo.status = 'active'
-        and fo.covers_forecast and fo.amount > 0 and fo.category = ${category} and fo.id <> ${row.id})`,
+        and fo.covers_forecast and fo.amount > 0 and fo.category = ${category} and fo.id <> ${row.id} ${sameDimension})`,
   );
   const rows = await db
     .select({ id: orders.id, placedAt: orders.placedAt, currency: orders.currency, total: orders.total })
@@ -198,20 +223,29 @@ export async function allocationCandidates(
     .leftJoin(orderFinance, eq(orderFinance.orderId, orders.id))
     .where(and(...conds))
     .orderBy(asc(orders.placedAt), asc(orders.id));
-  const out = rows.map((r) => ({ id: r.id, placedAt: r.placedAt, currency: r.currency.trim(), total: r.total }));
+  const out: Candidate[] = rows.map((r) => ({ id: r.id, placedAt: r.placedAt, currency: r.currency.trim(), total: r.total }));
   if (!feesByPayment || !row.gateway) return out;
-  const uncovered = await feeGatewayUncovered(db, out.map((r) => r.id), row.gateway);
-  return out.filter((r) => uncovered.has(r.id));
+  const kind = feeKindOfCategory(category)!;
+  const facts = await feeFactsOf(db, out);
+  const rules = await loadFeeRules(db, { gateways: [row.gateway] });
+  const result: Candidate[] = [];
+  for (const c of out) {
+    const f = facts.get(c.id)!;
+    if (!f.groups.groups.some((g) => g.gateway === row.gateway)) continue;
+    result.push({ ...c, feeWeight: f.ownerZero ? [] : feeAllocationWeightLines(f.groups, rules, row.gateway, kind, f.paymentDate) });
+  }
+  return result;
 }
 
 /**
- * Замовлення (з ids), у яких комісія оплат шлюзу `gateway` НЕ відома з рядків Shopify (fee-coverage.ts — те саме
- * правило, що складник «Комісії» WP4): частина шлюзу ще не фактична — кандидат суми періоду цього шлюзу.
+ * Факти комісій кандидатів (fee-coverage.ts — те саме правило, що складник «Комісії» WP4): непокриті оплати за шлюзом
+ * (кандидат суми шлюзу G — лише з непокритою оплатою G), дата оплати (дата правила) і позначка «Шлюз без комісії».
  */
-async function feeGatewayUncovered(db: DbOrTx, orderIds: readonly string[], gateway: string): Promise<Set<string>> {
-  const out = new Set<string>();
-  for (let i = 0; i < orderIds.length; i += 500) {
-    const ids = orderIds.slice(i, i + 500);
+async function feeFactsOf(db: DbOrTx, candidates: readonly Candidate[]): Promise<Map<string, { groups: UncoveredFeeGroups; paymentDate: string; ownerZero: boolean }>> {
+  const out = new Map<string, { groups: UncoveredFeeGroups; paymentDate: string; ownerZero: boolean }>();
+  for (let i = 0; i < candidates.length; i += 500) {
+    const chunk = candidates.slice(i, i + 500);
+    const ids = chunk.map((c) => c.id);
     // Послідовно: одна транзакція — один клієнт pg.
     const txs = await db
       .select({
@@ -223,6 +257,7 @@ async function feeGatewayUncovered(db: DbOrTx, orderIds: readonly string[], gate
         gateway: orderTransactions.gateway,
         amount: orderTransactions.amount,
         currency: orderTransactions.currency,
+        processedAt: orderTransactions.processedAt,
         shopifyId: orderTransactions.shopifyTransactionId,
         parentShopifyId: orderTransactions.parentTransactionId,
       })
@@ -236,10 +271,13 @@ async function feeGatewayUncovered(db: DbOrTx, orderIds: readonly string[], gate
       .select({ orderId: orderShopifyFinance.orderId, names: orderShopifyFinance.paymentGatewayNames })
       .from(orderShopifyFinance)
       .where(inArray(orderShopifyFinance.orderId, ids));
-    for (const id of ids) {
-      const t = txs.filter((x) => x.orderId === id).map((x) => ({ ...x, currency: x.currency.trim() }));
-      const f = fees.filter((x) => x.orderId === id).map((x) => ({ ...x, currency: x.currency.trim() }));
-      if (uncoveredFeeGateways(t, f, names.find((x) => x.orderId === id)?.names ?? []).has(gateway)) out.add(id);
+    const marks = await db.select({ orderId: orderFinance.orderId, overrides: orderFinance.overrides }).from(orderFinance).where(inArray(orderFinance.orderId, ids));
+    for (const c of chunk) {
+      const t = txs.filter((x) => x.orderId === c.id).map((x) => ({ ...x, currency: x.currency.trim() }));
+      const f = fees.filter((x) => x.orderId === c.id).map((x) => ({ ...x, currency: x.currency.trim() }));
+      const groups = uncoveredFeeGroups(t, f, { paymentGatewayNames: names.find((x) => x.orderId === c.id)?.names ?? [], orderTotal: { amount: c.total, currency: c.currency } });
+      const ownerZero = Boolean(parseOrderOverrides(marks.find((x) => x.orderId === c.id)?.overrides).fees_zero_confirmed);
+      out.set(c.id, { groups, paymentDate: paymentDateOf(t, c.placedAt), ownerZero });
     }
   }
   return out;
@@ -278,10 +316,15 @@ export async function computeAllocation(
   if (candidates.length === 0) return null;
   const component = COVERING_COMPONENT[row.category as keyof typeof COVERING_COMPONENT];
   const dateOf = new Map(candidates.map((c) => [c.id, businessDate(c.placedAt)]));
-  const forecasts = await db
-    .select({ orderId: orderFinanceForecasts.orderId, currency: orderFinanceForecasts.currency, amount: orderFinanceForecasts.amount })
-    .from(orderFinanceForecasts)
-    .where(and(inArray(orderFinanceForecasts.orderId, candidates.map((c) => c.id)), eq(orderFinanceForecasts.component, component)));
+  // Комісії: вага — прогноз правила виду суми на непокриті оплати її шлюзу (allocationCandidates); доставка й упаковка —
+  // прогноз складника (order_finance_forecasts).
+  const forecasts =
+    component === "fees" && row.gateway
+      ? candidates.flatMap((c) => (c.feeWeight ?? []).map((l) => ({ orderId: c.id, currency: l.currency, amount: l.amount })))
+      : await db
+          .select({ orderId: orderFinanceForecasts.orderId, currency: orderFinanceForecasts.currency, amount: orderFinanceForecasts.amount })
+          .from(orderFinanceForecasts)
+          .where(and(inArray(orderFinanceForecasts.orderId, candidates.map((c) => c.id)), eq(orderFinanceForecasts.component, component)));
   // Прогнози order_finance_forecasts — зі знаком впливу на прибуток (витрата «−», WP4/WP7, модель WP12a): вага —
   // величина прогнозу витрати (|сума|), інакше кожен справжній прогноз комісії / доставки / упаковки відкидався б (> 0) і
   // розподіл завжди падав би на виручку (§10.3 «пропорційно їхнім прогнозам», G13).
@@ -342,26 +385,38 @@ export interface OrderCoveringStatus {
   category: CoveringCategory;
   expenseId: string;
   expenseVersion: number;
+  /** Вимір суми: шлюз (комісії) / перевізник (доставка); null — без виміру (упаковка). */
+  gateway: string | null;
+  carrierCode: string | null;
   /**
-   * - `allocated` — у замовлення є рядок частки ПОТОЧНОЇ версії діючої суми: складник фактичний (`basis = allocated`,
-   *   частка може бути 0), прогноз складника НЕ рахується;
+   * - `allocated` — у замовлення є рядок частки ПОТОЧНОЇ версії діючої суми, і воно досі кандидат: частина складника
+   *   (для комісій — пара (категорія, шлюз) суми) фактична (`basis = allocated`, частка може бути 0), прогноз її НЕ
+   *   рахується;
    * - `awaiting_reallocation` — замовлення входить у вимір і вікно діючої суми й перерахунок дав би йому частку, але
-   *   частки поточної версії немає (оформлене / імпортоване / знову враховане після збереження суми): прогноз складника
-   *   НЕ рахується в «≈ Прогноз» (I16), доки власник не натисне «Перерахувати розподіл» (сторінка «Витрати» показує
-   *   попередження «Розподіл застарів»).
+   *   частки поточної версії немає (оформлене / імпортоване / знову враховане після збереження суми): прогноз НЕ
+   *   рахується в «≈ Прогноз» (I16), доки розподіл не перераховано (завдання / «Перерахувати розподіл»);
+   * - `stale_share` — частка поточної версії Є, але замовлення вже НЕ кандидат (комісія / доставка / упаковка стала
+   *   відомою з іншого джерела: рядки комісій Shopify, ручна витрата замовлення, зіставлений рахунок, оцінка упаковки;
+   *   замовлення скасовано чи виключено): частка й новий факт не можуть обидва бути «Фактом» (§4) — складник «очікує
+   *   перерахунку» (не остаточний; місяць не закривається), WP4 ставить перерахунок.
    */
-  state: "allocated" | "awaiting_reallocation";
+  state: "allocated" | "awaiting_reallocation" | "stale_share";
 }
 
 /**
  * ВНУТРІШНЄ (WP4 syncOrderFinance, у його транзакції; без перевірки актора, без грошей): які складники замовлення
- * покриває сума періоду (§10.3, I16). Один рядок на (категорію, суму). Порожньо — сум немає.
+ * покриває сума періоду (§10.3, I16). Один рядок на (категорію, суму). Порожньо — сум немає. `state` — стан фінансів
+ * замовлення (поза open / recognized кандидатом бути не може: лише частки, що застаріли).
  */
-export async function coveringStatusForOrder(db: DbOrTx, orderId: string, opts: { mode?: AppMode; includeTestOrders?: boolean } = {}): Promise<OrderCoveringStatus[]> {
+export async function coveringStatusForOrder(
+  db: DbOrTx,
+  orderId: string,
+  opts: { mode?: AppMode; includeTestOrders?: boolean; state?: string } = {},
+): Promise<OrderCoveringStatus[]> {
   const out: OrderCoveringStatus[] = [];
   const seen = new Set<string>();
   const allocated = await db
-    .select({ expenseId: financeExpenses.id, version: financeExpenses.version, category: financeExpenses.category })
+    .select({ expense: financeExpenses })
     .from(financeExpenseAllocations)
     .innerJoin(financeExpenses, eq(financeExpenses.id, financeExpenseAllocations.expenseId))
     .where(
@@ -374,12 +429,27 @@ export async function coveringStatusForOrder(db: DbOrTx, orderId: string, opts: 
       ),
     )
     .orderBy(asc(financeExpenses.id));
-  for (const a of allocated) {
+  const counted = opts.state === undefined || opts.state === "open" || opts.state === "recognized";
+  let includeTestOrders = opts.includeTestOrders;
+  const testSetting = async () => (includeTestOrders ??= (await loadFinanceSettings(db)).includeTestOrders);
+  for (const { expense: a } of allocated) {
     if (!isCoveringCategory(a.category as never)) continue;
     const category = a.category as CoveringCategory;
-    seen.add(a.expenseId);
-    out.push({ component: COVERING_COMPONENT[category], category, expenseId: a.expenseId, expenseVersion: a.version, state: "allocated" });
+    seen.add(a.id);
+    // Частка поточної версії лишається чинною, лише поки замовлення — кандидат цієї суми (той самий предикат, що
+    // розподіл); інакше факт з іншого джерела й частка рахувалися б обидва (огляд CI2).
+    const candidate = counted && (await allocationCandidates(db, a, { includeTestOrders: await testSetting(), onlyOrderId: orderId })).length > 0;
+    out.push({
+      component: COVERING_COMPONENT[category],
+      category,
+      expenseId: a.id,
+      expenseVersion: a.version,
+      gateway: a.gateway,
+      carrierCode: a.carrierCode,
+      state: candidate ? "allocated" : "stale_share",
+    });
   }
+  if (!counted) return out;
   const [order] = await db.select({ placedAt: orders.placedAt }).from(orders).where(eq(orders.id, orderId));
   if (!order) return out;
   const day = businessDate(order.placedAt);
@@ -401,7 +471,7 @@ export async function coveringStatusForOrder(db: DbOrTx, orderId: string, opts: 
     .orderBy(asc(financeExpenses.id));
   const pending = sums.filter((r) => !seen.has(r.id) && isAllocatableRow(r));
   if (pending.length === 0) return out;
-  const includeTestOrders = opts.includeTestOrders ?? (await loadFinanceSettings(db)).includeTestOrders;
+  const tests = await testSetting();
   // syncOrderFinance (WP4) не знає режиму: ядро (resolveRateMode) — робочий сервер завжди production; демо й тести —
   // demo за наявністю демо-курсів (як costingRateMode WP2).
   const mode: AppMode = opts.mode ?? (await resolveRateMode(db));
@@ -409,13 +479,15 @@ export async function coveringStatusForOrder(db: DbOrTx, orderId: string, opts: 
     const category = r.category as CoveringCategory;
     let wouldShare: boolean;
     try {
-      const computed = await computeAllocation(db, r, { mode, includeTestOrders });
+      const computed = await computeAllocation(db, r, { mode, includeTestOrders: tests });
       wouldShare = computed?.shares.some((x) => x.orderId === orderId) ?? false;
     } catch {
       // Немає курсу для ваг різних валют: обережно — кандидат виміру й вікна вважається непокритим.
-      wouldShare = (await allocationCandidates(db, r, { includeTestOrders, onlyOrderId: orderId })).length > 0;
+      wouldShare = (await allocationCandidates(db, r, { includeTestOrders: tests, onlyOrderId: orderId })).length > 0;
     }
-    if (wouldShare) out.push({ component: COVERING_COMPONENT[category], category, expenseId: r.id, expenseVersion: r.version, state: "awaiting_reallocation" });
+    if (wouldShare) {
+      out.push({ component: COVERING_COMPONENT[category], category, expenseId: r.id, expenseVersion: r.version, gateway: r.gateway, carrierCode: r.carrierCode, state: "awaiting_reallocation" });
+    }
   }
   return out;
 }

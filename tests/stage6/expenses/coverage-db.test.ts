@@ -28,7 +28,7 @@ import type { Db } from "~/db/client.server";
 import { coveringStatusForOrder } from "~/modules/expenses/allocation.server";
 import { coverageWarnings, createExpense, recalculateAllocation, voidExpense, type ExpenseInput } from "~/modules/expenses/expenses.server";
 import type { TestEnv } from "../../helpers";
-import { activeEntriesOf, ctxAt, ensureFeeRule, entriesOf, insertOrder, op, openEnv, rate, realOrder, recognize, sumMinor, sumUah } from "./helpers";
+import { activeEntriesOf, ctxAt, ensureFeeRule, entriesOf, insertOrder, op, openEnv, rate, realOrder, recognizeReal, sumMinor, sumUah } from "./helpers";
 
 let env: TestEnv;
 const NOW = "2026-12-03T10:00:00Z";
@@ -82,12 +82,14 @@ async function packagingConsumed(db: Db, orderId: string, on: string): Promise<v
   });
 }
 
+/** Рядок рахунку перевізника в ДІЮЧОМУ документі, що проводить (§7.3; лише такі рядки — факт доставки для WP4 і WP6). */
 async function invoiceLine(db: Db, orderId: string, matchStatus: "matched" | "unmatched"): Promise<void> {
   const [inv] = await db
     .insert(carrierInvoices)
     .values({
       carrierCode: "nova_post",
       documentKind: "invoice",
+      posting: true,
       invoiceNumber: `INV-${randomUUID().slice(0, 8)}`,
       invoiceNumberNorm: randomUUID(),
       fileSha256: randomUUID().replace(/-/g, "").padEnd(64, "0"),
@@ -123,8 +125,10 @@ describe("a sum replaces forecasts only with its dimension and a positive amount
   it("a credit never covers: G13 forecasts + credit −1,00 → a +1,00 period entry; the real 7,00 sum is still allocated 3,50 / 2,33 / 1,17", async () => {
     const db = env.handle.db;
     const ids: string[] = [];
+    // Справжні потоки: прогнози G13 робить правило шлюзу WP4 (1 % оплати).
+    await ensureFeeRule(env, "credit-gw");
     for (const [d, f] of [["03", "3.00"], ["10", "2.00"], ["20", "1.00"]] as const) {
-      ids.push(await insertOrder(db, { placedOn: `2026-03-${d}`, gateway: "credit-gw", state: "recognized", recognizedOn: `2026-03-${d}`, forecasts: [{ component: "fees", amount: f }] }));
+      ids.push(await realOrder(db, { placedOn: `2026-03-${d}`, gateway: "credit-gw", state: "recognized", recognizedOn: `2026-03-${d}`, feeForecast: f }));
     }
     const credit = await createExpense(ctxAt(env, NOW), fees({ gateway: "credit-gw", amount: "-1,00", expenseDate: "2026-03-31", coverage: "covers" }));
     expect(credit).toMatchObject({ allocatedOrders: null, coverageNote: "credit" });
@@ -203,9 +207,9 @@ describe("I16 after the sum was saved (coveringStatusForOrder for WP4)", () => {
     await ensureFeeRule(env, "other-gw");
     const a = await realOrder(db, { placedOn: "2026-08-03", gateway: "late-gw", state: "recognized", recognizedOn: "2026-08-04", feeForecast: "3.00" });
     const r = await createExpense(ctxAt(env, "2026-08-15T10:00:00Z"), fees({ gateway: "late-gw", amount: "7,00", expenseDate: "2026-08-15" }));
-    expect(await coveringStatusForOrder(db, a, { mode: "demo" })).toEqual([{ component: "fees", category: "payment_fees", expenseId: r.id, expenseVersion: 1, state: "allocated" }]);
+    expect(await coveringStatusForOrder(db, a, { mode: "demo" })).toEqual([{ component: "fees", category: "payment_fees", expenseId: r.id, expenseVersion: 1, gateway: "late-gw", carrierCode: null, state: "allocated" }]);
     const late = await realOrder(db, { placedOn: "2026-08-25", gateway: "late-gw", state: "open", feeForecast: "4.00" });
-    expect(await coveringStatusForOrder(db, late, { mode: "demo" })).toEqual([{ component: "fees", category: "payment_fees", expenseId: r.id, expenseVersion: 1, state: "awaiting_reallocation" }]);
+    expect(await coveringStatusForOrder(db, late, { mode: "demo" })).toEqual([{ component: "fees", category: "payment_fees", expenseId: r.id, expenseVersion: 1, gateway: "late-gw", carrierCode: null, state: "awaiting_reallocation" }]);
     // Як викликає WP4 (режим і includeTestOrders — з бази й налаштувань).
     expect(await coveringStatusForOrder(db, late)).toMatchObject([{ expenseId: r.id, state: "awaiting_reallocation" }]);
     // Без прогнозу (частку за прогнозом не отримає) — подвійного обліку немає, не позначається; інший шлюз / місяць — теж.
@@ -215,7 +219,7 @@ describe("I16 after the sum was saved (coveringStatusForOrder for WP4)", () => {
     for (const id of [noForecast, otherGw, otherMonth]) expect(await coveringStatusForOrder(db, id, { mode: "demo" })).toEqual([]);
     expect((await coverageWarnings(ctxAt(env, NOW), "2026-08-01")).stale.map((s) => s.expenseId)).toEqual([r.id]);
     await recalculateAllocation(ctxAt(env, NOW), { expenseId: r.id, expectedVersion: 1 });
-    expect(await coveringStatusForOrder(db, late, { mode: "demo" })).toEqual([{ component: "fees", category: "payment_fees", expenseId: r.id, expenseVersion: 2, state: "allocated" }]);
+    expect(await coveringStatusForOrder(db, late, { mode: "demo" })).toEqual([{ component: "fees", category: "payment_fees", expenseId: r.id, expenseVersion: 2, gateway: "late-gw", carrierCode: null, state: "allocated" }]);
     expect(await coveringStatusForOrder(db, a, { mode: "demo" })).toMatchObject([{ state: "allocated", expenseVersion: 2 }]);
     // Анульована сума нічого не покриває.
     await voidExpense(ctxAt(env, NOW), { expenseId: r.id, reason: "тест" });
@@ -228,13 +232,13 @@ describe("rate date of a share (§3.3 R3)", () => {
     const db = env.handle.db;
     await rate(db, "EUR", "2026-11-30", "50.0000");
     await rate(db, "EUR", "2026-12-02", "40.0000");
-    const o1 = await insertOrder(db, { placedOn: "2026-11-27", gateway: "fx-gw", state: "recognized", recognizedOn: "2026-12-02", forecasts: [{ component: "fees", amount: "1.00" }] });
-    const o2 = await insertOrder(db, { placedOn: "2026-11-28", gateway: "fx-gw", state: "open", forecasts: [{ component: "fees", amount: "2.00" }] });
+    // Справжні потоки: прогнози 1,00 / 2,00 — правило шлюзу WP4; визнання — передане відправлення (WP4 проводить частку).
+    await ensureFeeRule(env, "fx-gw");
+    const o1 = await realOrder(db, { placedOn: "2026-11-27", gateway: "fx-gw", state: "recognized", recognizedOn: "2026-12-02", feeForecast: "1.00" });
+    const o2 = await realOrder(db, { placedOn: "2026-11-28", gateway: "fx-gw", state: "open", feeForecast: "2.00" });
     const r = await createExpense(ctxAt(env, NOW), fees({ gateway: "fx-gw", amount: "3,00" }));
     expect((await activeEntriesOf(db, r.id)).map((e) => [e.orderId, e.amount, e.recognizedOn, e.fxOn])).toEqual([[o1, "-1.00", "2026-12-02", "2026-11-30"]]);
-    await recognize(db, o2, "2026-12-05");
-    const { syncOrderExpenseEntries } = await import("~/modules/expenses/posting.server");
-    await db.transaction((tx) => syncOrderExpenseEntries(tx, { id: "system" }, o2));
+    await recognizeReal(db, o2, "2026-12-05");
     const all = await activeEntriesOf(db, r.id);
     expect(all.map((e) => e.fxOn)).toEqual(["2026-11-30", "2026-11-30"]);
     expect(sumUah(all, { EUR: { "2026-11-30": "50.0000" } })).toBe("-150.00");

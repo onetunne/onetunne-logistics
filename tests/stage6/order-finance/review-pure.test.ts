@@ -9,7 +9,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { profitStateOf, type OrderComponents } from "~/modules/finance/core/states";
-import { feesComponent, packagingComponent, shippingComponent, type FeesInput, type PackagingInput, type ShippingInput } from "~/modules/order-finance/components";
+import { feesComponent, packagingComponent, shippingComponent, type PackagingInput, type ShippingInput } from "~/modules/order-finance/components";
+import { oneGatewayFees, type OneGatewayFees } from "./fees-input";
 import { chargebackEntries, invoiceLineEntries, saleEntries, type DisputeFact, type InvoiceLineFact, type PlanContext, type SaleFact } from "~/modules/order-finance/plan";
 import { chargebackNetPart } from "~/modules/partners/commission";
 import { toMinorForCurrency } from "~/lib/decimal";
@@ -100,10 +101,10 @@ describe("chargeback у валюті з 0 знаками (JPY / KRW) — ціл�
 });
 
 describe("RC2 / змінений TransactionFee → комісії partial (reconciliation_mismatch), не final (§16.5)", () => {
-  const base: FeesInput = { state: "recognized", shopifyFees: [{ amount: "4.04", currency: "EUR" }], feesComplete: true, shopifyFacts: true, manual: false, covering: null, ownerZero: false, rule: { state: "none" } };
+  const base: OneGatewayFees = { state: "recognized", shopifyFees: [{ amount: "4.04", currency: "EUR" }], feesComplete: true, shopifyFacts: true, manual: false, covering: null, ownerZero: false, rule: { state: "none" } };
   it("без розбіжності — actual; з відкритою підтвердженою розбіжністю — partial reconciliation_mismatch (basis лишається), прибуток не final", () => {
-    expect(feesComponent(base).value).toMatchObject({ state: "actual", basis: "shopify" });
-    const r = feesComponent({ ...base, reconciliationPartial: true });
+    expect(feesComponent(oneGatewayFees(base)).value).toMatchObject({ state: "actual", basis: "shopify" });
+    const r = feesComponent(oneGatewayFees({ ...base, reconciliationPartial: true }));
     expect(r.value).toMatchObject({ state: "partial", reason: "reconciliation_mismatch", basis: "shopify", hasForecast: false });
     const settled: NonNullable<OrderComponents["fees"]> = { state: "actual", reason: null, basis: "shopify", hasForecast: false, required: true, actual: [] };
     const comps: OrderComponents = { revenue: settled, cogs: settled, packaging: settled, shipping_cost: settled, fees: { ...r.value, actual: [] } };
@@ -111,9 +112,9 @@ describe("RC2 / змінений TransactionFee → комісії partial (reco
     expect(profitStateOf({ ...comps, fees: settled })).toBe("final");
   });
   it("«без комісії» (zero_confirmed) і ручна комісія теж стають partial; відкрите замовлення — без змін (прогноз)", () => {
-    expect(feesComponent({ ...base, shopifyFees: [], ownerZero: true, reconciliationPartial: true }).value).toMatchObject({ state: "partial", reason: "reconciliation_mismatch" });
-    expect(feesComponent({ ...base, manual: true, reconciliationPartial: true }).value).toMatchObject({ state: "partial", basis: "manual" });
-    expect(feesComponent({ ...base, state: "open", reconciliationPartial: true }).value).toMatchObject({ state: "forecast", hasForecast: true });
+    expect(feesComponent(oneGatewayFees({ ...base, shopifyFees: [], ownerZero: true, reconciliationPartial: true })).value).toMatchObject({ state: "partial", reason: "reconciliation_mismatch" });
+    expect(feesComponent(oneGatewayFees({ ...base, manual: true, reconciliationPartial: true })).value).toMatchObject({ state: "partial", basis: "manual" });
+    expect(feesComponent(oneGatewayFees({ ...base, state: "open", reconciliationPartial: true })).value).toMatchObject({ state: "forecast", hasForecast: true });
   });
 });
 
