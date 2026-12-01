@@ -50,6 +50,7 @@ import {
   looksLikePdf,
   mapCalculationToQuotes,
   parseNovaPostErrors,
+  reportedCostFromCreated,
   summarizeErrorDetails,
   toCreatedShipment,
   type NovaPostCalculationResult,
@@ -209,7 +210,14 @@ export class NovaPostAdapter implements CarrierAdapter {
       if (!created) {
         throw new CarrierError("unknown_outcome", NOVA_POST_CODE, `Nova Post returned ${res.status} without shipment id/number`);
       }
-      return created;
+      // Етап 6 (WP5, §7.1): «Розрахунок перевізника» з тієї самої відповіді 201 (додаткових запитів немає). Пошкоджене
+      // значення → оцінки немає; накладна вже створена й лишається такою (без винятку, без повтору).
+      const reportedCost = reportedCostFromCreated(res.body, {
+        tariffCurrency: settings.novaPost.tariffCurrency,
+        deliveryType: body.deliveryType ?? null,
+        payerType: body.payerType,
+      });
+      return reportedCost ? { ...created, reportedCost } : created;
     }
     throw classifyCreateFailure(res.status, parseNovaPostErrors(res.errorBody, res.errorText));
   }

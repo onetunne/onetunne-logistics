@@ -22,6 +22,7 @@ import {
   type CarrierDocumentKind,
   type CarrierErrorDetail,
   type CarrierParty,
+  type CarrierReportedCost,
   type CreateShipmentRequest,
   type CreatedShipment,
   type CustomsDeclaration,
@@ -177,6 +178,11 @@ export interface NovaPostCreatedResponse {
   status?: string | null;
   createdAt?: string | null;
   deletedAt?: string | null;
+  /**
+   * Етап 6 (WP5): «Total cost calculated for the delivery services…» відповіді 201 POST /shipments (docs/stage6-design.md
+   * §7.1) — БЕЗ валюти. Лише прогноз («Розрахунок перевізника, не рахунок»); остаточність і ПДВ не документовані.
+   */
+  cost?: number | string | null;
 }
 
 export interface NovaPostShipmentListItem {
@@ -785,6 +791,30 @@ export function toCreatedShipment(item: NovaPostCreatedResponse | NovaPostShipme
   // Номер не перевіряємо за шаблоном ^[A-Z]{4}\d{10}$ зі схеми: для України це 14-значна експрес-накладна.
   if (!id || !number) return null;
   return { carrierShipmentId: id, waybillNumber: number, trackingNumber: number, createdAt: parseDate(item.createdAt) ?? fallbackCreatedAt };
+}
+
+/**
+ * Етап 6 (WP5, §7.1): `cost` відповіді створення → «Розрахунок перевізника, не рахунок». Розбирає наявний amountToMinor
+ * (без float); валюти у відповіді немає → валюта тарифу з налаштувань (novaPost.tariffCurrency) з currencyAssumed = true.
+ * Тариф і платник — ті, що МИ передали в запиті (body.deliveryType, body.payerType). Будь-яке пошкоджене / відсутнє /
+ * від'ємне значення → null: оцінки немає, а накладна лишається створеною (ніколи не помилка й не повтор).
+ */
+export function reportedCostFromCreated(
+  response: unknown,
+  opts: { tariffCurrency: string; deliveryType?: string | null; payerType?: string | null },
+): CarrierReportedCost | null {
+  try {
+    if (!response || typeof response !== "object") return null;
+    const minor = amountToMinor((response as NovaPostCreatedResponse).cost);
+    if (minor === null || minor < 0n || minor > 99_999_999_999n) return null;
+    const currency = typeof opts.tariffCurrency === "string" ? opts.tariffCurrency.trim().toUpperCase() : "";
+    if (!/^[A-Z]{3}$/.test(currency)) return null;
+    const serviceCode = typeof opts.deliveryType === "string" && opts.deliveryType.trim() ? opts.deliveryType.trim().slice(0, 40) : null;
+    const payer = typeof opts.payerType === "string" && opts.payerType.trim() ? opts.payerType.trim().slice(0, 40) : null;
+    return { amount: fromMinor(minor), currency, currencyAssumed: true, serviceCode, payer };
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -168,6 +168,9 @@ describe("NovaPostAdapter.createShipment", () => {
       waybillNumber: WAYBILL,
       trackingNumber: WAYBILL,
       createdAt: new Date("2026-11-26T10:00:00Z"),
+      // Етап 6 (WP5, §7.1): «Розрахунок перевізника, не рахунок» з тієї самої відповіді 201 (cost: 410) — валюта з
+      // налаштувань (у відповіді її немає) → currencyAssumed; платник і тариф — ті, що ми передали.
+      reportedCost: { amount: "410.00", currency: "UAH", currencyAssumed: true, serviceCode: null, payer: "Sender" },
     });
     await adapter.createShipment(request());
     expect(api.authCalls()).toHaveLength(1);
@@ -198,6 +201,24 @@ describe("NovaPostAdapter.createShipment", () => {
     await adapter.createShipment({ ...request(), serviceCode: "express" });
     expect(api.apiCalls().map((c) => (c.body as { deliveryType?: string }).deliveryType)).toEqual(["economy", "express"]);
     expect(api.apiCalls()[0]!.body).toMatchObject({ payerContractNumber: "CN-12345" });
+  });
+
+  it("stage 6 (WP5): the cost of the 201 response becomes reportedCost; a missing or garbage cost never fails the creation", async () => {
+    const tariff = setup(() => ({ status: 201, json: { ...CREATED, cost: "1234.5" } }), {
+      settings: { novaPost: { ...SETTINGS.novaPost, tariffCurrency: "uah", deliveryType: "economy" } },
+    });
+    expect((await tariff.adapter.createShipment(request())).reportedCost).toEqual({ amount: "1234.50", currency: "UAH", currencyAssumed: true, serviceCode: "economy", payer: "Sender" });
+    for (const cost of [undefined, null, "", "abc", -5, "12,50", Number.NaN, Number.POSITIVE_INFINITY, { amount: 1 }, [410], "1e400"]) {
+      const { adapter, api } = setup(() => ({ status: 201, json: { ...CREATED, cost } }));
+      const created = await adapter.createShipment(request());
+      expect(created).toEqual({ carrierShipmentId: CREATED.id, waybillNumber: WAYBILL, trackingNumber: WAYBILL, createdAt: new Date("2026-11-26T10:00:00Z") });
+      expect(created.reportedCost).toBeUndefined();
+      // Жодного додаткового запиту до перевізника (лише одне POST /shipments).
+      expect(api.apiCalls().map((c) => `${c.method} ${c.path}`)).toEqual(["POST /shipments"]);
+    }
+    // Помилкова валюта тарифу в налаштуваннях → оцінки немає, накладна створена.
+    const badCurrency = setup(() => ({ status: 201, json: CREATED }), { settings: { novaPost: { ...SETTINGS.novaPost, tariffCurrency: "hryvnia" } } });
+    expect((await badCurrency.adapter.createShipment(request())).reportedCost).toBeUndefined();
   });
 
   it("2xx without id/number → unknown_outcome (must be reconciled)", async () => {
