@@ -8,7 +8,8 @@
  * - нерозподілені рядки документа, що проводить (номер не знайдено / неоднозначно / пошкоджено / без номера /
  *   скасоване відправлення / інший перевізник): `shipping_unallocated` (мито — `duties_paid` без замовлення) датою
  *   `charge_date ?? invoice_date`, ключ `inv:<lineId>:m<matchVersion>` (financeKeys.invoiceLine) — вартість не губиться;
- * - рахунок лише з підсумком: один `shipping_unallocated` датою рахунку, ключ `inv:<invoiceId>:m1:total`;
+ * - рахунок лише з підсумком: один `shipping_unallocated` датою рахунку, ключ `inv:<invoiceId>:m1:total`
+ *   (financeKeys.invoiceTotal);
  * - зняття з проведення (заміна версії, документ вищого пріоритету, анулювання): сторно цих записів (ядро
  *   reverseEntries — дата й курс оригіналу; закритий місяць → пізній запис).
  * Повторне проведення після сторно — repostEntries (нове покоління ключа `:g<n>`).
@@ -29,11 +30,6 @@ const reversals = alias(financeEntries, "fe_post_rev");
 
 /** Статуси рядків, що лишаються нерозподіленими (вартість періоду). */
 export const UNALLOCATED_MATCH_STATUSES = ["unmatched", "ambiguous", "invalid"] as const;
-
-/** Ключ запису підсумку рахунку без рядків. */
-export function invoiceTotalKey(invoiceId: string): string {
-  return financeKeys.invoiceLine(invoiceId, 1, "total");
-}
 
 /**
  * Проводить нерозподілені рядки документа й (для рахунку без рядків) підсумок. Документ має бути діючим і таким, що
@@ -81,7 +77,7 @@ export async function postDocumentPeriodEntries(tx: Tx, actor: PostingActor, inv
     const currency = doc.currency?.trim() ?? "";
     if (hasLines.length === 0 && isSupportedCurrency(currency) && toMinorForCurrency(doc.controlTotal, currency) !== 0n) {
       entries.push({
-        idempotencyKey: invoiceTotalKey(doc.id),
+        idempotencyKey: financeKeys.invoiceTotal(doc.id),
         category: "shipping_unallocated",
         recognizedOn: fallback,
         fxOn: fallback,

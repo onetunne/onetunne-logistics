@@ -7,8 +7,9 @@
  *   у прогнозі, неповне — ніде; конвертація кожного запису за курсом його fx_on, запис без курсу — окремо, не 0.
  */
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { fxRates, orderFinanceForecasts, partnerAttributions } from "~/db/schema";
+import { fxRates, orderFinance, orderFinanceForecasts, partnerAttributions } from "~/db/schema";
 import { ForbiddenError, makeActor, SYSTEM_ACTOR } from "~/domain/permissions";
 import { postEntries } from "~/modules/finance/core/entries.server";
 import {
@@ -121,7 +122,15 @@ describe("G19 — partner payback through the journal", () => {
     await db.insert(orderFinanceForecasts).values([
       { orderId: prelim, component: "shipping_cost", currency: "UAH", amount: "-300.00", basis: "owner_table" },
       { orderId: prelim, component: "partner", currency: "UAH", amount: "-20.00", basis: "shopify" },
+      // Вага розподілу (§10.3): комісії покрито сумою періоду — рядок лишається, але в «≈ Прогноз» не входить (S1).
+      { orderId: prelim, component: "fees", currency: "UAH", amount: "-50.00", basis: "fee_rule" },
     ]);
+    // Стани складників — як їх записав би WP4: прогноз доставки й винагороди рахується, комісії — частка суми (факт).
+    const c = (state: "forecast" | "actual", basis: "owner_table" | "shopify" | "allocated", hasForecast: boolean) => ({ state, reason: null, basis, hasForecast, actual: [], required: true });
+    await db
+      .update(orderFinance)
+      .set({ components: { shipping_cost: c("forecast", "owner_table", true), partner: c("forecast", "shopify", true), fees: c("actual", "allocated", false) } })
+      .where(eq(orderFinance.orderId, prelim));
     await db.insert(fxRates).values({ source: "demo", currency: "EUR", effectiveDate: "2026-11-05", rate: "48", units: 1, ratePerUnit: "48.0000000000" });
   });
 
@@ -134,7 +143,7 @@ describe("G19 — partner payback through the journal", () => {
     expect(s.fact.profitBefore).toBe("4200.00");
     expect(s.fact.payback).toBe("3.40");
     expect(s).toMatchObject({ orders: 4, final: 2, preliminary: 1, incomplete: 1, withRevenue: 4, returnOrders: 1, fixedFees: "200.00" });
-    // Прогноз: + попереднє (1000 − 100) + прогнози (−300 − 20).
+    // Прогноз: + попереднє (1000 − 100) + прогнози, що рахуються (−300 − 20); вага комісій (−50) — ні (S1).
     expect(s.forecast).toMatchObject({ profitAfter: "3979.84", commission: "920.16" });
     expect(v.unconverted).toEqual([]);
     expect(s).toMatchObject({ complete: { revenue: true, commission: true, chargeback: true, fixedFees: true }, paybackMissing: null });

@@ -88,6 +88,12 @@ export const financeKeys = {
   batchAdjustment: (movementId: string, lineVersion: number, part?: string) => withPart(`adj:${movementId}:${v(lineVersion)}`, part),
   /** Рядок рахунку перевізника, версія зіставлення. */
   invoiceLine: (lineId: string, matchVersion: number, part?: string) => withPart(`inv:${lineId}:m${matchVersion}`, part),
+  /**
+   * Рахунок перевізника лише з підсумком (без рядків послуг, WP5 §7.3 крок 4): один запис `shipping_unallocated`
+   * `inv:<invoiceId>:m1:total`. Простір id рахунків і рядків різний (uuid), тож ключ не перетинається з invoiceLine;
+   * повторне проведення після сторно — нове покоління ядра (`:g<n>`).
+   */
+  invoiceTotal: (invoiceId: string) => withPart(`inv:${invoiceId}:m1`, "total"),
   /** Ручна витрата; з періодом послуги — по запису на день (yyyy-mm-dd). */
   expense: (expenseId: string, version: number, day?: string) => withPart(`exp:${expenseId}:${v(version)}`, day),
   /** Частка суми періоду, розподілена на замовлення. */

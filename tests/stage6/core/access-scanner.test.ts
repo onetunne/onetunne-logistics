@@ -410,6 +410,51 @@ describe("scanner: internal posting functions stay internal (F8)", () => {
     for (const m of ["sync.server", "facts.server", "forecast.server"]) expect(internal.has(`~/modules/order-finance/${m}`)).toBe(true);
   });
 
+  it("S1 (WP5 core request 1 + audit): shipping-cost / carrier-invoice / settings / Shopify-read internals are caught; WP5 owner services are allowed (self-check)", () => {
+    const page = path.join(APP, "pages", "_scanner_sample.tsx");
+    const caught = (src: string) => violationsIn(page, src, EXPOSED).length > 0;
+    for (const [name, mod] of [
+      ["recordCarrierEstimate", "shipping-costs/estimates.server"],
+      ["postDocumentPeriodEntries", "finance-import/posting.server"],
+      ["unpostDocumentPeriodEntries", "finance-import/posting.server"],
+      ["activePeriodEntryIds", "finance-import/posting.server"],
+      ["orderIdsOfInvoices", "finance-import/posting.server"],
+      ["UNALLOCATED_MATCH_STATUSES", "finance-import/posting.server"],
+      ["buildImportPlan", "finance-import/plan.server"],
+      ["loadCandidates", "finance-import/plan.server"],
+      ["baseNumberNorm", "finance-import/plan.server"],
+      ["autoResolveForInvoice", "finance-import/import.server"],
+      ["loadFinanceSettings", "finance/core/settings.server"],
+      ["readOrderFinance", "finance-sync/read.server"],
+      ["readAllAgreements", "finance-sync/read.server"],
+      ["readOrderRefunds", "finance-sync/read.server"],
+      ["MAX_AGREEMENT_PAGES", "finance-sync/read.server"],
+      ["ensureFinanceState", "finance/core/store.server"],
+      ["updateFinanceState", "finance/core/store.server"],
+    ] as const) {
+      expect(caught(`import { ${name} } from "~/modules/${mod}";`), `${name} from ${mod}`).toBe(true);
+      expect(caught(`import { ${name} as x } from "../modules/${mod}.ts";`), `${name} aliased/relative from ${mod}`).toBe(true);
+    }
+    for (const mod of ["shipping-costs/estimates.server", "finance-import/posting.server", "finance-import/plan.server", "finance-sync/read.server"]) {
+      expect(caught(`import * as m from "~/modules/${mod}";`), `namespace ${mod}`).toBe(true);
+      expect(caught(`const m = await import("~/modules/${mod}");`), `dynamic ${mod}`).toBe(true);
+      expect(caught(`export * from "~/modules/${mod}";`), `export * ${mod}`).toBe(true);
+    }
+    expect(caught(`import type { ImportPlan } from "~/modules/finance-import/plan.server";`)).toBe(true);
+    expect(caught(`import type { RecordCarrierEstimateInput } from "~/modules/shipping-costs/estimates.server";`)).toBe(true);
+    // Змішані модулі: простір імен / динамічний імпорт відкривають внутрішню функцію.
+    expect(caught(`import * as imp from "~/modules/finance-import/import.server";`)).toBe(true);
+    expect(caught(`const s = await import("~/modules/finance/core/settings.server");`)).toBe(true);
+    // Дозволено: сервіси власника WP5 (requireFinance першим рядком) і чисті модулі.
+    expect(caught(`import { checkImport, inspectImport, saveImport } from "~/modules/finance-import/import.server";`)).toBe(false);
+    expect(caught(`import { actOnInvoiceDiscrepancy, getCarrierInvoice, ignoreInvoiceLine, listCarrierInvoices, matchInvoiceLine, voidCarrierInvoice } from "~/modules/finance-import/invoices.server";`)).toBe(false);
+    expect(caught(`import { loadShippingStatistics } from "~/modules/shipping-costs/stats.server";`)).toBe(false);
+    expect(caught(`import { buildDemoSample } from "~/modules/finance-import/sample.server";`)).toBe(false);
+    expect(caught(`import { saveImportProfile } from "~/modules/finance-import/profiles.server";`)).toBe(false);
+    expect(caught(`import { getFinanceSettings, saveFinanceSettings } from "~/modules/finance/core/settings.server";`)).toBe(false);
+    expect(caught(`import { validReportedCost } from "~/modules/shipping-costs/estimates";`)).toBe(false);
+  });
+
   it("exposure is transitive through real re-export files (export * / export { x as y } from)", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "f8-scan-"));
     try {
@@ -434,6 +479,226 @@ describe("scanner: internal posting functions stay internal (F8)", () => {
       expect(violationsIn(sample, `import { pairs } from "./bridge-d";`, exposed2)).not.toEqual([]);
       expect(violationsIn(sample, `import * as y from "./bridge-d";`, exposed2)).not.toEqual([]);
       expect(violationsIn(sample, `import { DASH } from "./bridge-d";`, exposed2)).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * Аудит S1 (F8, §14.1): експорти фінансових модулів, які досягають бази / Shopify (параметр Db / Tx / ServiceContext з
+ * `db` / AdminGraphql…), але не перевіряють актора й НЕ є внутрішніми за реєстром, — кожен перевірено вручну: грошей не
+ * повертають і фінансових таблиць не пишуть. Новий такий експорт без рішення (сервіс власника / реєстр F8 / рядок тут з
+ * причиною) — тест падає.
+ */
+const AUDITED_NO_MONEY: Record<string, { names: readonly string[]; why: string }> = {
+  "app/modules/finance/core/closed-month.server": {
+    names: ["closedMonthsAmong", "closedMonthsBetween", "isMonthClosed", "assertMonthOpen", "assertMonthsOpen"],
+    why: "period status (open / closed) only",
+  },
+  "app/modules/finance/core/locks.server": {
+    names: ["lockFinanceOrder", "lockFinanceOrders", "lockFinanceOperation", "lockFinanceImport", "lockFinancePartner", "lockFinancePeriodShared", "lockFinancePeriodExclusive", "lockValuation"],
+    why: "advisory locks, no data",
+  },
+  "app/modules/finance/core/profit-label.server": { names: ["loadMonthStatuses", "loadProfitLabel"], why: "month status / profit label code" },
+  "app/modules/finance/core/rate-mode.server": { names: ["resolveRateMode"], why: "rate mode code" },
+  "app/modules/finance/core/settings.server": { names: ["isValuationCurrencyLocked"], why: "boolean" },
+  "app/modules/finance/core/store.server": { names: ["getDefaultStore"], why: "store row (id, name, shop currency code); creates the default row idempotently" },
+  "app/modules/finance/periods/periods.server": {
+    names: ["loadPeriodRow", "isPackagingAccountedInTotal", "confirmItemEntries", "confirmItemExpenses", "computeChecklistFacts"],
+    why: "month status, checklist counts",
+  },
+  "app/modules/fx/rate-for.server": { names: ["rateFor", "createRateResolver"], why: "exchange rates (reference data), no business amounts" },
+  "app/modules/fx/rate-lock.server": { names: ["lockRateDates"], why: "advisory locks" },
+  "app/modules/costing/batch-writeoff.server": { names: ["writeOffEligibleBatchIds"], why: "batch ids" },
+  "app/modules/costing/manual-costs.server": { names: ["resolveCostTarget", "nextEffectiveFrom", "unvaluedCounts", "soldWithoutCostSplit"], why: "ids, dates, unit counts" },
+  "app/modules/finance-sync/backfill-status.server": { names: ["countOrdersWithoutFacts", "countUnreadableOrders"], why: "counts" },
+  "app/modules/finance-sync/facts-view.server": { names: ["loadReconciliationState"], why: "check statuses / codes only (expected / actual amounts are dropped)" },
+  "app/modules/expenses/expenses.server": { names: ["resolveOrderRef"], why: "order id / number" },
+  "app/modules/partners/currency.server": { names: ["shopCurrencyOf", "commissionCurrenciesOf"], why: "currency codes" },
+  "app/modules/returns/amounts.server": { names: ["returnsCurrency", "sumGroups"], why: "currency codes; sumGroups converts rows the caller already holds (reads only rates)" },
+  "app/modules/returns/cases.server": {
+    names: ["resolveReturnOrder", "listReturnCases", "listCarrierReturnHints", "getReturnCase", "returnFormOrder", "createManualReturnCase", "openReturnFromCarrierHint", "updateReturnCase", "returnCasesOfOrder"],
+    why: "WP9 staff services without amounts (orders.view / orders.edit, §14.2); amounts — amounts.server (requireFinance)",
+  },
+  "app/modules/returns/facts.server": {
+    names: ["loadShippingFacts", "loadRefundSources", "loadRefundSourcesForOrders", "loadReceiptMovementIds", "loadReceiptSources"],
+    why: "return sources: ids, dates, quantities",
+  },
+  "app/modules/returns/insights.server": { names: ["loadLineOrigins", "loadCaseLines", "caseInsights"], why: "units and flags" },
+  "app/modules/returns/stats.server": { names: ["includeTestOrdersSetting", "returnRate", "returnStats"], why: "boolean; case counts and rates (amounts — returnMoneyStats, requireFinance)" },
+  "app/modules/finance-import/profiles.server": { names: ["findProfileBySignature"], why: "column-mapping profile, no amounts" },
+};
+
+const SERVICE_FIRST = /^requireFinance\((?:ctx|\{ actor \}), "(?:view|manage)"\);$/;
+/** Типи, через які функція досягає бази чи мережі (Shopify, перевізники). */
+const REACH_TYPE = /\b(?:Db|Tx|DbOrTx|AdminGraphql|\w*Deps|DatabaseHandle|RequestContext)\b/;
+const REACH_CONTEXT_KEYS = /"(?:db|shopify|carriers)"/;
+/** Ідентифікатори типів параметрів-контекстів, що самі бази не досягають (ServiceContext — лише як Pick без db, typeReaches). */
+const SAFE_TYPE_IDENTS = new Set(["Actor", "Pick", "Omit", "Partial", "Readonly", "Record", "ReadonlyArray", "Array", "Date", "AppMode", "ServiceContext", "Promise"]);
+
+/** Чи може параметр (текст типу з розгорнутими локальними псевдонімами) дістатися бази / мережі. */
+function typeReaches(typeText: string): boolean {
+  if (REACH_TYPE.test(typeText)) return true;
+  const stripped = typeText.replace(/Pick<\s*ServiceContext\s*,([^>]*)>/g, (_m, keys: string) => (REACH_CONTEXT_KEYS.test(keys) ? "Db" : "Picked"));
+  return REACH_TYPE.test(stripped) || /\bServiceContext\b/.test(stripped);
+}
+
+interface ExportedFn {
+  name: string;
+  first: string;
+  reaches: boolean;
+  calleeOfFirst: string | null;
+}
+
+/** Експортовані функції файла (оголошення й `export const x = (…) =>`) з першим оператором і досяжністю бази. */
+function exportedFunctionsOf(file: string): { fns: ExportedFn[]; local: Map<string, string> } {
+  const src = fs.readFileSync(file, "utf8");
+  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true);
+  const aliases = new Map<string, string>();
+  for (const st of sf.statements) {
+    if (ts.isTypeAliasDeclaration(st)) aliases.set(st.name.text, st.type.getText(sf));
+    if (ts.isInterfaceDeclaration(st)) aliases.set(st.name.text, st.getText(sf));
+  }
+  const expand = (text: string, depth = 0): string =>
+    depth > 3 ? text : text.replace(/\b[A-Z][A-Za-z0-9_]*\b/g, (id) => (aliases.has(id) ? `(${expand(aliases.get(id)!, depth + 1)})` : id));
+  const firstOf = (body: ts.ConciseBody | undefined) => (body && ts.isBlock(body) ? (body.statements[0]?.getText(sf) ?? "") : body ? `return ${body.getText(sf)}` : "");
+  const calleeOf = (first: string) => /^(?:(?:const|let)\s+[\w${}\s,[\]]+\s*=\s*)?(?:return\s+)?(?:await\s+)?([A-Za-z_$][\w$]*)\(\s*ctx\b/.exec(first)?.[1] ?? null;
+  const fns: ExportedFn[] = [];
+  /** Усі функції файла (для делегування: перший оператор сервісу — виклик сервісу того самого файла). */
+  const local = new Map<string, string>();
+  const visit = (name: string, params: ts.NodeArray<ts.ParameterDeclaration>, body: ts.ConciseBody | undefined, exported: boolean) => {
+    const first = firstOf(body);
+    local.set(name, first);
+    if (!exported) return;
+    // Консервативно: параметр із назвою контексту / бази / клієнта досягає бази, якщо його тип не доведено безпечним —
+    // кожен ідентифікатор типу або локальний (розгорнуто й перевірено вище), або з переліку безпечних (актор, Pick
+    // ServiceContext без db / shopify / carriers — це перевіряє typeReaches, утиліти TS).
+    const reaches = params.some((p) => {
+      const raw = p.type ? p.type.getText(sf) : "";
+      if (typeReaches(expand(raw))) return true;
+      if (!/^(?:db|tx|ctx|deps|admin|context|database|handle|client)$/i.test(p.name.getText(sf))) return false;
+      const idents = raw.match(/\b[A-Z][A-Za-z0-9_]*\b/g) ?? [];
+      return raw === "" || !idents.every((id) => aliases.has(id) || SAFE_TYPE_IDENTS.has(id));
+    });
+    fns.push({ name, first, reaches, calleeOfFirst: calleeOf(first) });
+  };
+  for (const st of sf.statements) {
+    const exported = ts.canHaveModifiers(st) && (ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    if (ts.isFunctionDeclaration(st) && st.name) visit(st.name.text, st.parameters, st.body, exported);
+    if (ts.isVariableStatement(st)) {
+      for (const d of st.declarationList.declarations) {
+        let init = d.initializer;
+        while (init && (ts.isParenthesizedExpression(init) || ts.isSatisfiesExpression(init) || ts.isAsExpression(init))) init = init.expression;
+        if (ts.isIdentifier(d.name) && init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) visit(d.name.text, init.parameters, init.body, exported);
+      }
+    }
+  }
+  return { fns, local };
+}
+
+/**
+ * Рішення для кожної експортованої функції фінансових модулів: «internal-module» | «registered» | «service» |
+ * «delegating-service» | «pure» | «audited» — або порушення (рядок).
+ */
+function auditFinanceExports(dirs: readonly string[], audited: typeof AUDITED_NO_MONEY) {
+  const registered = INTERNAL_POSTING_FUNCTIONS as Record<string, string>;
+  const decisions = new Map<string, string>();
+  const violations: string[] = [];
+  for (const dir of dirs) {
+    for (const file of walk(path.resolve(dir)).filter((f) => /\.tsx?$/.test(f) && !/\.d\.ts$/.test(f))) {
+      const id = fileModuleId(file);
+      const spec = `~/${id.replace(/^app\//, "")}`;
+      const { fns, local } = exportedFunctionsOf(file);
+      for (const f of fns) {
+        const key = `${id}#${f.name}`;
+        let decision: string;
+        if (INTERNAL_ONLY.has(id)) decision = "internal-module";
+        else if (registered[f.name] === spec) decision = "registered";
+        else if (SERVICE_FIRST.test(f.first)) decision = "service";
+        else if (f.calleeOfFirst && SERVICE_FIRST.test(local.get(f.calleeOfFirst) ?? "")) decision = "delegating-service";
+        else if (!f.reaches) decision = "pure";
+        else if (audited[id]?.names.includes(f.name)) decision = "audited";
+        else {
+          violations.push(`${key}: reaches the database / network without requireFinance and is neither registered in INTERNAL_POSTING_FUNCTIONS nor audited (first statement: ${f.first.slice(0, 70)})`);
+          continue;
+        }
+        decisions.set(key, decision);
+      }
+    }
+  }
+  return { decisions, violations };
+}
+
+describe("audit S1: every export of a stage-6 finance module is an owner service, registered internal, pure or audited no-money (F8, §14.1)", () => {
+  it("no unclassified export that reaches the database / Shopify", () => {
+    const { decisions, violations } = auditFinanceExports(FINANCE_MODULE_DIRS, AUDITED_NO_MONEY);
+    expect(violations).toEqual([]);
+    // Аудит не порожній і не застарілий: кожна назва переліку справді існує й досі потребує рішення «audited».
+    for (const [mod, { names }] of Object.entries(AUDITED_NO_MONEY)) {
+      for (const n of names) expect(decisions.get(`${mod}#${n}`), `${mod}#${n}`).toBe("audited");
+    }
+    const count = (d: string) => [...decisions.values()].filter((v) => v === d).length;
+    expect(count("service")).toBeGreaterThanOrEqual(90);
+    expect(count("registered") + count("internal-module")).toBeGreaterThanOrEqual(100);
+    // Сервіси WP5 (requireFinance першим рядком або делегування сервісу того самого файла) і реєстр WP5.
+    for (const k of [
+      "app/modules/finance-import/import.server#inspectImport",
+      "app/modules/finance-import/import.server#checkImport",
+      "app/modules/finance-import/import.server#saveImport",
+      "app/modules/finance-import/invoices.server#listCarrierInvoices",
+      "app/modules/finance-import/invoices.server#getCarrierInvoice",
+      "app/modules/finance-import/invoices.server#matchInvoiceLine",
+      "app/modules/finance-import/invoices.server#voidCarrierInvoice",
+      "app/modules/finance-import/profiles.server#saveImportProfile",
+      "app/modules/finance-import/sample.server#loadDemoSampleLines",
+      "app/modules/shipping-costs/stats.server#loadShippingStatistics",
+    ]) {
+      expect(decisions.get(k), k).toBe("service");
+    }
+    expect(decisions.get("app/modules/finance-import/sample.server#buildDemoSample")).toBe("delegating-service");
+    expect(decisions.get("app/modules/finance-import/import.server#autoResolveForInvoice")).toBe("registered");
+    expect(decisions.get("app/modules/finance/core/settings.server#loadFinanceSettings")).toBe("registered");
+    for (const k of ["app/modules/shipping-costs/estimates.server#recordCarrierEstimate", "app/modules/finance-import/posting.server#postDocumentPeriodEntries", "app/modules/finance-import/plan.server#buildImportPlan", "app/modules/finance-sync/read.server#readOrderFinance"]) {
+      expect(decisions.get(k), k).toBe("internal-module");
+    }
+  });
+
+  it("self-check: an unregistered money reader / writer without requireFinance is reported; registering or a requireFinance first line clears it", () => {
+    // Поза app/ (інші тести обходять app/ паралельно); ідентичність модуля — шлях від кореня проєкту.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "f8-audit-"));
+    try {
+      const file = path.join(dir, "probe.server.ts");
+      fs.writeFileSync(
+        file,
+        [
+          `import type { DbOrTx } from "~/db/client.server";`,
+          `import type { ServiceContext } from "~/server/types";`,
+          `type Ctx = Pick<ServiceContext, "db" | "actor">;`,
+          `export async function leakTotals(db: DbOrTx) { return db; }`,
+          `export async function leakViaCtx(ctx: Ctx) { return ctx.db; }`,
+          `export async function ownerTotals(ctx: Ctx) {\n  requireFinance(ctx, "view");\n  return ctx.db;\n}`,
+          `export async function ownerExport(ctx: Ctx) {\n  const t = await ownerTotals(ctx);\n  return t;\n}`,
+          `export function pureSum(a: string, ctx: Pick<ServiceContext, "now" | "mode">) { return a + ctx.mode; }`,
+          `export const leakArrow = async (tx: DbOrTx) => tx;`,
+          `export async function leakDeps(deps: ImportedJobDeps) { return deps; }`,
+          `export async function leakUnknownCtx(ctx: ImportedCtx) { return ctx; }`,
+          `export async function leakUntyped(db) { return db; }`,
+          `export function actorOnly(ctx: { actor: Actor }) { return ctx.actor.id; }`,
+          `interface PlainCtx { state: string; recognizedOn: string | null }`,
+          `export function planLike(lines: readonly string[], ctx: PlainCtx & { shopCurrency: string }) { return lines.length + ctx.state; }`,
+        ].join("\n"),
+      );
+      const r = auditFinanceExports([dir], {});
+      const id = fileModuleId(file);
+      const leaks = [`${id}#leakArrow`, `${id}#leakDeps`, `${id}#leakTotals`, `${id}#leakUnknownCtx`, `${id}#leakUntyped`, `${id}#leakViaCtx`];
+      expect(r.violations.map((v) => v.split(":")[0]).sort()).toEqual(leaks);
+      expect(r.decisions.get(`${id}#ownerTotals`)).toBe("service");
+      expect(r.decisions.get(`${id}#ownerExport`)).toBe("delegating-service");
+      for (const pure of ["pureSum", "actorOnly", "planLike"]) expect(r.decisions.get(`${id}#${pure}`), pure).toBe("pure");
+      // Рішення через перелік аудиту знімає порушення лише для названих функцій.
+      const r2 = auditFinanceExports([dir], { [id]: { names: ["leakTotals"], why: "probe" } });
+      expect(r2.violations.map((v) => v.split(":")[0]).sort()).toEqual(leaks.filter((l) => !l.endsWith("#leakTotals")));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

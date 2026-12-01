@@ -7,7 +7,9 @@
  * працівників: накладна, передача, пакування, надходження, закриття партії), записують лише posted_by і НЕ повертають
  * грошей (void або кількості). Імпортувати їх у app/pages/**, app/routes/**, команди складу/фінансів і інструменти ШІ
  * заборонено — тест-сканер tests/stage6/core/access-scanner.test.ts (розв'язує `~/`, відносні шляхи й `.ts`; ловить
- * іменовані, простір імен `* as`, динамічні `import()` і реекспорти).
+ * іменовані, простір імен `* as`, динамічні `import()` і реекспорти). Аудит S1 там само: КОЖЕН експорт фінансових
+ * модулів, що досягає бази / Shopify, — сервіс власника (requireFinance першим рядком), внутрішній за цим реєстром, чистий
+ * або в переліку AUDITED_NO_MONEY (без грошей і без запису фінансових таблиць) з причиною.
  */
 import type { Db, Tx } from "~/db/client.server";
 import type {
@@ -203,6 +205,26 @@ export const INTERNAL_POSTING_FUNCTIONS = {
   resetStoresForDemo: "~/modules/finance/core/store.server",
   createFinanceJobHandlers: "~/modules/finance/jobs.server",
   ensureFinanceSchedules: "~/modules/finance/jobs.server",
+  // Ядро (аудит S1): налаштування finance для внутрішніх розрахунків — суми власника (таблиця прогнозу доставки, пороги
+  // розбіжностей) без перевірки актора. Змішаний модуль: сторінки — лише getFinanceSettings (requireFinance).
+  loadFinanceSettings: "~/modules/finance/core/settings.server",
+  // Ядро (аудит S1): запис стану фінансів магазину (finance_state: водяні знаки й курсори завдань) — лише завдання.
+  ensureFinanceState: "~/modules/finance/core/store.server",
+  updateFinanceState: "~/modules/finance/core/store.server",
+  // WP3 (аудит S1): читання фінансових документів замовлення з Admin API (суми Shopify) — лише завдання синхронізації.
+  readOrderFinance: "~/modules/finance-sync/read.server",
+  readAllAgreements: "~/modules/finance-sync/read.server",
+  readOrderRefunds: "~/modules/finance-sync/read.server",
+  // WP5 (запит ядра 1, перевірено S1) — доставка: «Розрахунок перевізника» при створенні накладної (потік працівника,
+  // пише shipment_cost_estimates без перевірки актора; повертає лише ознаку); проведення / сторно записів періоду
+  // документа перевізника; автоматичне закриття розбіжностей документа; план імпорту й кандидати (внутрішні читання з
+  // сумами без requireFinance — їх викликають лише сервіси керування імпортом).
+  recordCarrierEstimate: "~/modules/shipping-costs/estimates.server",
+  postDocumentPeriodEntries: "~/modules/finance-import/posting.server",
+  unpostDocumentPeriodEntries: "~/modules/finance-import/posting.server",
+  autoResolveForInvoice: "~/modules/finance-import/import.server",
+  buildImportPlan: "~/modules/finance-import/plan.server",
+  loadCandidates: "~/modules/finance-import/plan.server",
 } as const;
 export type InternalPostingFunction = keyof typeof INTERNAL_POSTING_FUNCTIONS;
 
@@ -243,6 +265,10 @@ export const INTERNAL_ONLY_MODULES = [
   "~/modules/partners/events.server",
   "~/modules/finance-sync/schedule.server",
   "~/modules/finance/jobs.server",
+  "~/modules/finance-sync/read.server",
+  "~/modules/shipping-costs/estimates.server",
+  "~/modules/finance-import/posting.server",
+  "~/modules/finance-import/plan.server",
 ] as const;
 
 /**

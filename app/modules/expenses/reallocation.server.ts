@@ -27,10 +27,9 @@
  */
 import { and, eq, sql } from "drizzle-orm";
 import type { Db, DbOrTx, Tx } from "~/db/client.server";
-import { financeExpenseAllocations, financeExpenses, jobs } from "~/db/schema";
+import { financeExpenses, jobs } from "~/db/schema";
 import type { Actor } from "~/domain/permissions";
 import { ConflictError, DomainError, NotFoundError } from "~/lib/errors";
-import { fromMinor } from "~/lib/decimal";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { writeFinanceChange } from "~/modules/finance/core/change-log.server";
 import { assertMonthsOpen } from "~/modules/finance/core/closed-month.server";
@@ -40,7 +39,7 @@ import { loadFinanceSettings } from "~/modules/finance/core/settings.server";
 import { FINANCE_JOB, FINANCE_JOB_TIMING, financeJobDedupe } from "~/modules/finance/jobs";
 import { enqueueJob } from "~/modules/jobs/queue.server";
 import type { AppMode } from "~/server/types";
-import { computeAllocation, coveringStatusForOrder, currentAllocations, sameAllocation, type OrderCoveringStatus } from "./allocation.server";
+import { computeAllocation, coveringStatusForOrder, currentAllocations, insertAllocationRows, sameAllocation, type OrderCoveringStatus } from "./allocation.server";
 import { syncExpenseEntries } from "./posting.server";
 import { datesTouched } from "./rules";
 
@@ -84,7 +83,7 @@ export async function reallocateExpenseInTx(
   await assertMonthsOpen(tx, datesTouched(row));
   const { includeTestOrders } = await loadFinanceSettings(tx);
   const current = await currentAllocations(tx, row);
-  const computed = await computeAllocation(tx, row, { mode: opts.mode, includeTestOrders });
+  const computed = await computeAllocation(tx, row, { mode: opts.mode, includeTestOrders, now: opts.now });
   if (sameAllocation(current, computed)) {
     const r = await syncExpenseEntries(tx, actor, row.id, { now: opts.now });
     return { changed: false, version: row.version, allocatedOrders: current.length, ...r };
@@ -95,18 +94,7 @@ export async function reallocateExpenseInTx(
     .where(and(eq(financeExpenses.id, row.id), eq(financeExpenses.version, row.version)))
     .returning();
   if (!next) throw new ConflictError();
-  if (computed) {
-    await tx.insert(financeExpenseAllocations).values(
-      computed.shares.map((s) => ({
-        expenseId: row.id,
-        expenseVersion: next.version,
-        orderId: s.orderId,
-        amount: fromMinor(s.minor),
-        currency: row.currency,
-        weightBasis: computed.weightBasis,
-      })),
-    );
-  }
+  if (computed) await insertAllocationRows(tx, row, next.version, computed);
   const r = await syncExpenseEntries(tx, actor, row.id, { now: opts.now });
   await writeFinanceChange(tx, actor, {
     entityType: "expense_allocation",

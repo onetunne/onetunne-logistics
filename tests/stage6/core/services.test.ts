@@ -18,7 +18,7 @@ import {
   resolveDiscrepancy,
 } from "~/modules/finance/core/discrepancies.server";
 import { emptyReportData } from "~/modules/finance/core/fakes";
-import { financeKeys, valuationEventKeys } from "~/modules/finance/core/keys";
+import { financeKeys, isBaseFactKey, valuationEventKeys, withGeneration } from "~/modules/finance/core/keys";
 import { profitLabelFor } from "~/modules/finance/core/profit-label";
 import { loadProfitLabel } from "~/modules/finance/core/profit-label.server";
 import { canonicalJson, saveReportSnapshot, sha256Hex } from "~/modules/finance/core/snapshots.server";
@@ -238,5 +238,14 @@ describe("keys (§14.5)", () => {
     expect(financeKeys.reversal("fee:1")).toBe("fee:1:rev");
     expect(valuationEventKeys.movement("m1")).toBe("mv:m1");
     expect(() => financeKeys.standardCogs("l1", 0)).toThrow();
+  });
+
+  it("S1: invoiceTotal — the WP5 total-only invoice key, byte-identical to the former ad-hoc invoiceLine(id, 1, 'total'); a base fact key with generations", () => {
+    const id = "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f";
+    expect(financeKeys.invoiceTotal(id)).toBe(`inv:${id}:m1:total`);
+    expect(financeKeys.invoiceTotal(id)).toBe(financeKeys.invoiceLine(id, 1, "total"));
+    expect(isBaseFactKey(financeKeys.invoiceTotal(id))).toBe(true);
+    expect(withGeneration(financeKeys.invoiceTotal(id), 2)).toBe(`inv:${id}:m1:total:g2`);
+    expect(financeKeys.invoiceTotal(id)).not.toBe(financeKeys.invoiceLine(id, 1));
   });
 });

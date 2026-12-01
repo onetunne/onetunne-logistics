@@ -263,7 +263,12 @@ function packagingComponentRaw(i: PackagingInput): ComponentResult {
 
 export interface WaybillForecastInput {
   key: string;
-  /** Є діючий фактичний рядок рахунку вартості (не R2-типу). */
+  /** Перевізник накладної (вимір суми періоду доставки); null — невідомий (зовнішній номер без перевізника). */
+  carrierCode?: string | null;
+  /**
+   * Вартість доставки накладної відома з рахунку — спільний предикат WP4 / WP6 (waybill-coverage.ts
+   * `isWaybillCostFact`: зіставлений рядок нарахування доставки діючого документа, що проводить, сума > 0).
+   */
   hasActual: boolean;
   /** Платник Recipient у розрахунку перевізника. */
   payerRecipient: boolean;
@@ -274,6 +279,13 @@ export interface WaybillForecastInput {
    * (§3.3), тож це прогноз з основою `invoice`, а не факт.
    */
   invoiced?: Money[];
+  /**
+   * Покриття НЕОПЛАЧЕНОЇ накладної сумою періоду її перевізника (WP6 coveringStatusForOrder за `carrierCode`, правило 3
+   * §10.3): `allocated` — частка поточної версії покриває її (прогноз накладної НЕ рахується в «≈ Прогноз»; визнане —
+   * факт частки), `awaiting_reallocation` — сума покриває, розподіл ще не перераховано (I16), null — не покрито (прогноз
+   * накладної). undefined — як `ShippingInput.covering` (одна сума на всі неоплачені накладні; чисті тести).
+   */
+  covering?: "allocated" | "awaiting_reallocation" | null;
 }
 
 export interface ShippingInput {
@@ -283,6 +295,10 @@ export interface ShippingInput {
   override: "recipient_pays" | "no_shipping_cost" | null;
   /** Ручна вартість доставки власника із замовленням. */
   manual: boolean;
+  /**
+   * Покриття за замовчуванням для неоплачених накладних без власного `covering` (і для замовлення без накладної).
+   * syncOrderFinance передає покриття ПО НАКЛАДНІЙ (за перевізником) і тут — null.
+   */
   covering: "allocated" | "awaiting_reallocation" | null;
   /**
    * Частка поточної версії суми перевізника, що ЗАСТАРІЛА (WP6 `stale_share`: зіставлений рядок рахунку, ручна вартість
@@ -304,59 +320,83 @@ export function shippingComponent(i: ShippingInput): ComponentResult {
   return staleShareOverride(i.state, i.staleShare, shippingComponentRaw(i));
 }
 
+const amountOf = (w: WaybillForecastInput): Money => ({ amount: w.forecast!.amount!, currency: w.forecast!.currency! });
+const weightsOf = (list: readonly WaybillForecastInput[]): Money[] => list.filter((w) => hasAmount(w.forecast)).map(amountOf);
+
+/** Довідкові рядки прогнозу накладних (основа — першої накладної з сумою). */
+function waybillForecastRows(list: readonly WaybillForecastInput[]): ForecastRow[] {
+  const basis = list.find((w) => hasAmount(w.forecast))?.forecast?.basis;
+  return rowsOf("shipping_cost", weightsOf(list), !basis || basis === "none" ? "owner_table" : (basis as FinanceBasis), -1);
+}
+
+/** Замовлення без накладної (рядок прогнозу `order`). Сума перевізника такого замовлення не покриває (немає накладної). */
+function noWaybillShipping(i: ShippingInput): ComponentResult {
+  const f = i.orderForecast;
+  const has = hasAmount(f);
+  if (i.covering === "allocated") {
+    const forecasts = has ? rowsOf("shipping_cost", [{ amount: f!.amount!, currency: f!.currency! }], f!.basis as FinanceBasis, -1) : [];
+    return i.state === "open" ? pendingAllocation(forecasts) : { value: draft("actual", { basis: "allocated" }), forecasts };
+  }
+  const forecasts = has ? rowsOf("shipping_cost", [{ amount: f!.amount!, currency: f!.currency! }], f!.basis as FinanceBasis, -1) : [];
+  // I16: сума періоду покриває складник, розподіл ще не перераховано — прогноз лишається довідковим, але не рахується.
+  if (i.covering === "awaiting_reallocation") return { value: draft("missing", { reason: "awaiting_reallocation" }), forecasts };
+  if (i.state === "open" && has) return { value: draft("forecast", { basis: f!.basis as FinanceBasis, hasForecast: true }), forecasts };
+  return { value: draft("missing", { reason: "no_waybill", hasForecast: has, basis: has ? (f!.basis as FinanceBasis) : null }), forecasts };
+}
+
+/**
+ * Доставка ПО НАКЛАДНІЙ (правило 3, §10.3, §7.1): кожна накладна, за яку платить магазин, має рівно одне джерело —
+ * рядок рахунку (`hasActual`), частку суми періоду свого перевізника (`covering = allocated`: прогноз накладної НЕ
+ * рахується), «очікує перерахунку» (I16) або власний прогноз «≈» (не покрита). Ніколи прогноз і частку разом.
+ * Складник: усі накладні мають факт / частку → `actual`; є непокриті → `partial` (з фактом / часткою) / `forecast` /
+ * `missing` — замовлення не остаточне, доки кожна накладна не отримала рахунок, частку або ручну суму.
+ */
 function shippingComponentRaw(i: ShippingInput): ComponentResult {
   if (!counted(i.state)) return { value: NOT_COUNTED(), forecasts: [] };
   if (!i.needsShipping) return { value: draft("not_applicable", { reason: "no_shippable_lines" }), forecasts: [] };
   if (i.override) return { value: draft("not_applicable", { reason: i.override, basis: "manual" }), forecasts: [] };
   if (i.manual) return i.state === "open" ? pendingManualForecast("shipping_cost", i.pendingManual, "no_invoice") : { value: draft("actual", { basis: "manual" }), forecasts: [] };
   const active = i.waybills;
-  const weights = (list: readonly WaybillForecastInput[]) =>
-    list.filter((w) => hasAmount(w.forecast)).map((w) => ({ amount: w.forecast!.amount!, currency: w.forecast!.currency! }));
-  if (i.covering === "allocated") {
-    const basis = active.find((w) => hasAmount(w.forecast))?.forecast?.basis ?? i.orderForecast?.basis ?? "owner_table";
-    const rows = active.length ? weights(active) : hasAmount(i.orderForecast) ? [{ amount: i.orderForecast!.amount!, currency: i.orderForecast!.currency! }] : [];
-    const forecasts = rowsOf("shipping_cost", rows, basis === "none" ? "owner_table" : basis, -1);
-    return i.state === "open" ? pendingAllocation(forecasts) : { value: draft("actual", { basis: "allocated" }), forecasts };
-  }
-  if (active.length > 0 && active.every((w) => w.payerRecipient)) return { value: draft("not_applicable", { reason: "recipient_pays", basis: "carrier_reported" }), forecasts: [] };
-  if (i.state === "open" && active.length > 0 && active.some((w) => w.hasActual && (w.invoiced?.length ?? 0) > 0)) {
-    // Рахунок до передачі: вартість відома, але проводиться лише при визнанні — прогноз (рахунок або прогноз накладної).
-    const rows: Money[] = [];
-    let basis: FinanceBasis | null = null;
-    let all = true;
-    for (const w of active) {
-      if (w.payerRecipient) continue;
-      if (w.hasActual && (w.invoiced?.length ?? 0) > 0) {
-        rows.push(...w.invoiced!);
-        basis ??= "invoice";
-      } else if (hasAmount(w.forecast)) {
-        rows.push({ amount: w.forecast.amount, currency: w.forecast.currency });
-        basis ??= w.forecast.basis as FinanceBasis;
-      } else all = false;
+  if (active.length === 0) return noWaybillShipping(i);
+  if (active.every((w) => w.payerRecipient)) return { value: draft("not_applicable", { reason: "recipient_pays", basis: "carrier_reported" }), forecasts: [] };
+  const coverOf = (w: WaybillForecastInput) => (w.covering !== undefined ? w.covering : i.covering) ?? null;
+  const uninvoiced = active.filter((w) => !w.payerRecipient && !w.hasActual);
+  const shared = uninvoiced.filter((w) => coverOf(w) === "allocated");
+  const pending = uninvoiced.filter((w) => coverOf(w) === null);
+  // I16: сума періоду перевізника покриває неоплачену накладну, розподіл ще не перераховано — прогнози накладних
+  // довідкові, складник не рахується (замовлення не остаточне).
+  if (uninvoiced.some((w) => coverOf(w) === "awaiting_reallocation")) return { value: draft("missing", { reason: "awaiting_reallocation" }), forecasts: waybillForecastRows(uninvoiced) };
+  if (i.state === "open") {
+    // До визнання записів немає (§3.3): рахунок і частка проводяться при визнанні. Рахунок — прогноз з основою `invoice`,
+    // частка — не рахується (основа allocated), непокриті накладні — власний прогноз.
+    const known = active.filter((w) => !w.payerRecipient && !shared.includes(w));
+    if (known.length === 0) return pendingAllocation(waybillForecastRows(shared));
+    if (known.some((w) => w.hasActual && (w.invoiced?.length ?? 0) > 0)) {
+      const rows: Money[] = [];
+      let basis: FinanceBasis | null = null;
+      let all = true;
+      for (const w of known) {
+        if (w.hasActual && (w.invoiced?.length ?? 0) > 0) {
+          rows.push(...w.invoiced!);
+          basis ??= "invoice";
+        } else if (hasAmount(w.forecast)) {
+          rows.push(amountOf(w));
+          basis ??= w.forecast.basis as FinanceBasis;
+        } else all = false;
+      }
+      const forecasts = all ? rowsOf("shipping_cost", rows, basis ?? "invoice", -1) : [];
+      return forecasts.length > 0 ? { value: draft("forecast", { basis: basis ?? "invoice", hasForecast: true }), forecasts } : { value: draft("missing", { reason: "no_invoice" }), forecasts: [] };
     }
-    const forecasts = all ? rowsOf("shipping_cost", rows, basis ?? "invoice", -1) : [];
-    if (i.covering === "awaiting_reallocation") return { value: draft("missing", { reason: "awaiting_reallocation" }), forecasts };
-    return forecasts.length > 0 ? { value: draft("forecast", { basis: basis ?? "invoice", hasForecast: true }), forecasts } : { value: draft("missing", { reason: "no_invoice" }), forecasts: [] };
   }
-  let result: ComponentResult;
-  if (active.length === 0) {
-    const f = i.orderForecast;
-    const has = hasAmount(f);
-    const forecasts = has ? rowsOf("shipping_cost", [{ amount: f!.amount!, currency: f!.currency! }], f!.basis as FinanceBasis, -1) : [];
-    result = { value: draft("missing", { reason: "no_waybill", hasForecast: has, basis: has ? (f!.basis as FinanceBasis) : null }), forecasts };
-  } else {
-    const pending = active.filter((w) => !w.hasActual && !w.payerRecipient);
-    if (pending.length === 0) return { value: draft("actual", { basis: "invoice" }), forecasts: [] };
-    const has = pending.every((w) => hasAmount(w.forecast));
-    const st: ComponentState = pending.length < active.length ? "partial" : has ? "forecast" : "missing";
-    const basis = has ? (pending[0]!.forecast!.basis as FinanceBasis) : null;
-    const forecasts = has ? rowsOf("shipping_cost", weights(pending), basis!, -1) : [];
-    result = { value: draft(st, { reason: has && st === "forecast" ? null : "no_invoice", hasForecast: has, basis }), forecasts };
-  }
-  // I16: сума періоду покриває складник, розподіл ще не перераховано — прогноз лишається вагою, але не рахується.
-  if (i.covering === "awaiting_reallocation") return { value: draft("missing", { reason: "awaiting_reallocation" }), forecasts: result.forecasts };
-  if (i.state === "open" && result.value.hasForecast) return { value: draft("forecast", { basis: result.value.basis, hasForecast: true }), forecasts: result.forecasts };
-  return result;
+  // Факт кожної накладної — рахунок або частка (рядки — довідкові ваги часток, не рахуються).
+  if (pending.length === 0) return { value: draft("actual", { basis: shared.length > 0 ? "allocated" : "invoice" }), forecasts: waybillForecastRows(shared) };
+  // Непокриті накладні — їхній прогноз (лише вони: прогноз накладної з часткою не додається — I16).
+  const has = pending.every((w) => hasAmount(w.forecast));
+  const st: ComponentState = pending.length < active.length ? "partial" : has ? "forecast" : "missing";
+  const basis = has ? (pending[0]!.forecast!.basis as FinanceBasis) : null;
+  const forecasts = has ? rowsOf("shipping_cost", weightsOf(pending), basis!, -1) : [];
+  if (i.state === "open" && has) return { value: draft("forecast", { basis, hasForecast: true }), forecasts };
+  return { value: draft(st, { reason: has && st === "forecast" ? null : "no_invoice", hasForecast: has, basis }), forecasts };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

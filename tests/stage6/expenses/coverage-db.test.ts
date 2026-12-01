@@ -21,6 +21,7 @@ import {
   orderTransactionFees,
   orderTransactions,
   packagingMaterials,
+  shipments,
   stockItems,
   warehouses,
 } from "~/db/schema";
@@ -82,8 +83,13 @@ async function packagingConsumed(db: Db, orderId: string, on: string): Promise<v
   });
 }
 
-/** Рядок рахунку перевізника в ДІЮЧОМУ документі, що проводить (§7.3; лише такі рядки — факт доставки для WP4 і WP6). */
+/**
+ * Рядок рахунку перевізника в ДІЮЧОМУ документі, що проводить (§7.3; лише такі рядки — факт доставки для WP4 і WP6),
+ * зіставлений з НАКЛАДНОЮ замовлення (правило 3: рахунок оплачує свою накладну; рядок без накладної — окрема витрата
+ * замовлення, накладну не оплачує).
+ */
 async function invoiceLine(db: Db, orderId: string, matchStatus: "matched" | "unmatched"): Promise<void> {
+  const [ship] = await db.select({ id: shipments.id }).from(shipments).where(eq(shipments.orderId, orderId));
   const [inv] = await db
     .insert(carrierInvoices)
     .values({
@@ -99,7 +105,7 @@ async function invoiceLine(db: Db, orderId: string, matchStatus: "matched" | "un
       importedBy: "test",
     })
     .returning();
-  await db.insert(carrierInvoiceLines).values({ invoiceId: inv!.id, rowNumber: 1, lineKind: "charge", chargeType: "delivery", amount: "480.00", currency: "UAH", orderId, matchStatus });
+  await db.insert(carrierInvoiceLines).values({ invoiceId: inv!.id, rowNumber: 1, lineKind: "charge", chargeType: "delivery", amount: "480.00", currency: "UAH", orderId, shipmentId: ship?.id ?? null, matchStatus });
 }
 
 describe("a sum replaces forecasts only with its dimension and a positive amount (§10.3, §8.1)", () => {

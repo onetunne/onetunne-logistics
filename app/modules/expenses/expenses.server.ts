@@ -48,7 +48,7 @@ import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
 import { confirmItemEntries, isPackagingAccountedInTotal } from "~/modules/finance/periods/periods.server";
 import { maskFreeTextNote } from "~/modules/privacy/notes";
 import type { AppMode, ServiceContext } from "~/server/types";
-import { allocationCandidates, computeAllocation, currentAllocations, sameAllocation, type ComputedAllocation } from "./allocation.server";
+import { allocationCandidates, computeAllocation, currentAllocations, insertAllocationRows, sameAllocation, type ComputedAllocation } from "./allocation.server";
 import { expenseOrderIds, loadOrderPostingStates, syncExpenseEntries } from "./posting.server";
 import { lockExpenseRow, reallocateExpenseInTx } from "./reallocation.server";
 import {
@@ -286,9 +286,9 @@ type AllocationOutcome = Pick<ExpenseSaveResult, "allocatedOrders" | "weightBasi
  * записи анульованої старої витрати (сторно ще попереду, після одного блокування замовлень) не роблять складник
  * фактичним.
  */
-async function planAllocation(tx: Tx, row: ExpenseRow, mode: AppMode, replacedId?: string): Promise<{ computed: ComputedAllocation | null } | null> {
+async function planAllocation(tx: Tx, row: ExpenseRow, mode: AppMode, now: Date, replacedId?: string): Promise<{ computed: ComputedAllocation | null } | null> {
   if (!row.coversForecast || row.status !== "active") return null;
-  return { computed: await computeAllocation(tx, row, { mode, ...(await settingsOf(tx)), ...(replacedId ? { ignoreExpenseId: replacedId } : {}) }) };
+  return { computed: await computeAllocation(tx, row, { mode, now, ...(await settingsOf(tx)), ...(replacedId ? { ignoreExpenseId: replacedId } : {}) }) };
 }
 
 /** Частки (план з planAllocation) + історія розподілу + записи журналу для нової версії рядка. */
@@ -304,16 +304,7 @@ async function allocateAndPost(
   if (plan) {
     const computed = plan.computed;
     if (computed) {
-      await tx.insert(financeExpenseAllocations).values(
-        computed.shares.map((s) => ({
-          expenseId: row.id,
-          expenseVersion: row.version,
-          orderId: s.orderId,
-          amount: fromMinor(s.minor),
-          currency: row.currency,
-          weightBasis: computed.weightBasis,
-        })),
-      );
+      await insertAllocationRows(tx, row, row.version, computed);
       allocatedOrders = computed.shares.length;
       weightBasis = computed.weightBasis;
     } else allocatedOrders = 0;
@@ -363,7 +354,7 @@ export async function createExpense(ctx: Ctx, input: ExpenseInput): Promise<Expe
       .insert(financeExpenses)
       .values({ id, ...withoutNote(n), operationId: op, createdBy: ctx.actor.id })
       .returning();
-    const plan = await planAllocation(tx, row!, ctx.mode);
+    const plan = await planAllocation(tx, row!, ctx.mode, ctx.now());
     const r = await allocateAndPost(tx, ctx.actor, row!, plan, ctx.now());
     await writeFinanceChange(tx, ctx.actor, {
       entityType: "expense",
@@ -447,7 +438,7 @@ export async function replaceExpense(ctx: Ctx, input: ReplaceExpenseInput): Prom
     // «Фактом» (прогнозу-ваги не було); після анулювання WP4 повертає прогноз. Розподіл нової версії — ПІСЛЯ цього
     // (лише читання), інакше замовлення старої витрати лишилося б без частки (вага 0), а розподіл — застарілим (CI2).
     const oldEntries = await syncExpenseEntries(tx, ctx.actor, old.id, { now: voidedAt });
-    const plan = await planAllocation(tx, row!, ctx.mode, old.id);
+    const plan = await planAllocation(tx, row!, ctx.mode, ctx.now(), old.id);
     // Учасники ⊆ кандидати (уже заблоковано); повторне блокування взятого — миттєве.
     await lockFinanceOrders(tx, plannedOrderIds(row!, plan));
     const r = await allocateAndPost(tx, ctx.actor, row!, plan, ctx.now());

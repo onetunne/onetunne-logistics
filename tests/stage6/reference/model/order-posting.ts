@@ -462,8 +462,11 @@ export function postOrder(o: RefOrderFacts, asOf: string, s: RefPostingSettings 
     if (!isR2Charge(l) && first !== undefined && instantMs(l.importedAt) === first) {
       target = instantMs(l.importedAt) <= recT ? { recognizedOn, fxOn: l.serviceDate } : { recognizedOn, fxOn: l.serviceDate, isLateCompletion: true };
     } else target = { recognizedOn: maxDate(l.serviceDate, recognizedOn), fxOn: l.serviceDate };
-    // Фактична ДОСТАВКА накладної — рядок вартості, не мито (мито — складник duties_paid).
-    if (!isR2Charge(l) && !reversed && l.waybillId && category !== "duties_paid") actualWaybills.add(l.waybillId);
+    // Фактична ДОСТАВКА накладної — рядок вартості, не мито (мито — складник duties_paid), сума > 0 (§10.3 «Факт
+    // джерела — спільний предикат WP4 і WP6», виправлення після раунду 3: рядок 0,00 вартість накладної не робить
+    // відомою). Вручну: накладна W з єдиним рядком «Доставка 0,00» і замороженим прогнозом 310,00 → W не фактична →
+    // складник `forecast` з прогнозом −310,00 (а не `actual` з нулем); рядок 305,00 → `actual` (invoice).
+    if (!isR2Charge(l) && !reversed && l.waybillId && category !== "duties_paid" && cents(l.amount) > 0n) actualWaybills.add(l.waybillId);
     const e = entry({ key: invKey(l), orderId: o.id, category, amount: str(-cents(l.amount)), currency: l.currency, ...target, details: { chargeType: l.chargeType, waybillId: l.waybillId } }, postAt(l.importedAt), closures);
     entries.push(e);
     if (reversed) entries.push(reverseEntry(e, postAt(laterOf(l.reversedAt!, l.importedAt)), closures));

@@ -42,6 +42,7 @@ import { parseSnapshot, type OrderShopifySnapshot } from "~/modules/finance-sync
 import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
 import { normalizeAgreementKind, type DisputeFact, type FeeFact, type InvoiceLineFact, type SaleFact, type TransactionFact } from "./plan";
 import type { ActiveEntry } from "./diff";
+import { snapshotText } from "./waybill-coverage";
 
 export interface OrderRowFacts {
   id: string;
@@ -150,15 +151,6 @@ function manualAmountsOf(rows: ReadonlyArray<{ category: string; amount: string;
     );
   }
   return out;
-}
-
-function snapshotField(snapshot: unknown, path: readonly string[]): string | null {
-  let v: unknown = snapshot;
-  for (const p of path) {
-    if (!v || typeof v !== "object") return null;
-    v = (v as Record<string, unknown>)[p];
-  }
-  return typeof v === "string" && v.length > 0 ? v : null;
 }
 
 /** Завантажує факти замовлення (null — замовлення не існує). */
@@ -310,8 +302,8 @@ export async function loadOrderFinanceFacts(db: DbOrTx, orderId: string): Promis
       waybillNumber: s.waybillNumber,
       handedOverAt: s.handedOverAt,
       createdAt: s.createdAt,
-      destinationCountry: snapshotField(s.requestSnapshot, ["destinationCountry"])?.toUpperCase() ?? null,
-      incoterm: snapshotField(s.requestSnapshot, ["customs", "incoterm"]),
+      destinationCountry: snapshotText(s.requestSnapshot, ["destinationCountry"])?.toUpperCase() ?? null,
+      incoterm: snapshotText(s.requestSnapshot, ["customs", "incoterm"]),
       estimate: e ? { amount: e.amount, currency: e.currency.trim(), payer: e.payer, source: e.source, currencyAssumed: e.currencyAssumed } : null,
     })),
     externalWaybills: external,

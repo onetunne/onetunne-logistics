@@ -5,15 +5,26 @@
  * партнера, визнані в періоді. Кожен запис конвертується окремо за курсом свого fx_on (одне округлення на запис, потім
  * сума — sumConverted); записи без курсу не входять у суми й показуються окремо («Без курсу»), замовлення з такими
  * записами не входить у прибуток (повнота); фіксована оплата без курсу робить окупність невідомою (не 0 у знаменнику).
+ *
+ * «≈ Прогноз» замовлення — РІВНО те, що рахує картка замовлення WP4 (card.server.ts): лише рядки прогнозу, що
+ * рахуються (order-finance/components.ts isForecastCounted — складник не фактичний і має `hasForecast`), за тією самою
+ * датою курсу (комісії — дата курсу виручки за політикою fx.rateDatePolicy, інше — дата визнання). Рядки-ваги розподілу
+ * (складник покрито сумою періоду — `allocated`; частка, що застаріла, — `awaiting_reallocation`), довідкові рядки
+ * покритих частин комісій і «Оцінка» виручки в прогноз НЕ входять — інакше витрата, вже проведена часткою суми періоду,
+ * рахувалася б удруге (CI2-fix2 §B п. 8).
  */
 import { and, eq, gte, inArray, lte } from "drizzle-orm";
-import { financeEntries, orderFinance, orderFinanceForecasts, partnerAttributions, partners } from "~/db/schema";
+import { financeEntries, orderFinance, orderFinanceForecasts, orders, orderTransactions, partnerAttributions, partners } from "~/db/schema";
 import { isFinanceCategory, type FinanceCategory, type ProfitState } from "~/domain/finance";
 import { fromMinor, toMinorForCurrency } from "~/lib/decimal";
 import { monthStart, type DateRange } from "~/lib/periods";
 import { requireFinance } from "~/modules/finance/core/access.server";
+import { loadFinanceSettings } from "~/modules/finance/core/settings.server";
+import { parseOrderComponents } from "~/modules/finance/core/states";
 import { sumConverted, type ConvertibleEntry, type UnconvertedTotal } from "~/modules/fx/convert";
 import { createRateResolver, rateWindowOf } from "~/modules/fx/rate-for.server";
+import { isForecastCounted } from "~/modules/order-finance/components";
+import { paymentDateOf, revenueFxDateOf } from "~/modules/order-finance/recognition";
 import type { ServiceContext } from "~/server/types";
 import { summarizePerformance, type PerformanceOrder, type PerformanceSummary } from "./performance";
 
@@ -47,9 +58,10 @@ export async function getPartnerPerformance(ctx: Ctx, input: { partnerId: string
   if (!p) return null;
   const target = input.currency;
   const orderRows = await ctx.db
-    .select({ orderId: orderFinance.orderId, profitState: orderFinance.profitState, recognizedOn: orderFinance.recognizedOn })
+    .select({ orderId: orderFinance.orderId, profitState: orderFinance.profitState, recognizedOn: orderFinance.recognizedOn, components: orderFinance.components, placedAt: orders.placedAt })
     .from(partnerAttributions)
     .innerJoin(orderFinance, eq(orderFinance.orderId, partnerAttributions.orderId))
+    .innerJoin(orders, eq(orders.id, partnerAttributions.orderId))
     .where(
       and(
         eq(partnerAttributions.partnerId, p.id),
@@ -76,14 +88,28 @@ export async function getPartnerPerformance(ctx: Ctx, input: { partnerId: string
     .select({ amount: financeEntries.amount, currency: financeEntries.currency, fxOn: financeEntries.fxOn })
     .from(financeEntries)
     .where(and(eq(financeEntries.partnerId, p.id), eq(financeEntries.category, "partner_fixed_fee"), gte(financeEntries.recognizedOn, input.range.from), lte(financeEntries.recognizedOn, input.range.to)));
-  const recognizedOf = new Map(orderRows.map((o) => [o.orderId, o.recognizedOn ?? input.range.to]));
-  const forecastEntries: Array<ConvertibleEntry & { orderId: string; component: string }> = forecasts.map((f) => ({
-    orderId: f.orderId,
-    component: f.component,
-    amount: f.amount,
-    currency: f.currency,
-    fxOn: recognizedOf.get(f.orderId) ?? input.range.to,
-  }));
+  // «≈ Прогноз» — як у картці WP4: лише прогнози, що рахуються, за датою курсу картки (див. шапку).
+  const transactions = ids.length
+    ? await ctx.db
+        .select({ orderId: orderTransactions.orderId, kind: orderTransactions.kind, status: orderTransactions.status, test: orderTransactions.test, processedAt: orderTransactions.processedAt })
+        .from(orderTransactions)
+        .where(inArray(orderTransactions.orderId, ids))
+    : [];
+  const policy = (await loadFinanceSettings(ctx.db)).fx.rateDatePolicy;
+  const txByOrder = new Map<string, typeof transactions>();
+  for (const t of transactions) txByOrder.set(t.orderId, [...(txByOrder.get(t.orderId) ?? []), t]);
+  const meta = new Map(
+    orderRows.map((o) => {
+      const recognizedOn = o.recognizedOn ?? input.range.to;
+      const paymentDate = paymentDateOf(txByOrder.get(o.orderId) ?? [], o.placedAt);
+      return [o.orderId, { recognizedOn, revenueFx: revenueFxDateOf(policy, paymentDate, recognizedOn), components: parseOrderComponents(o.components) ?? {} }] as const;
+    }),
+  );
+  const forecastEntries: Array<ConvertibleEntry & { orderId: string; component: string }> = forecasts.flatMap((f) => {
+    const m = meta.get(f.orderId);
+    if (!m || !isForecastCounted(f.component, m.components[f.component as keyof typeof m.components])) return [];
+    return [{ orderId: f.orderId, component: f.component, amount: f.amount, currency: f.currency.trim(), fxOn: f.component === "fees" || f.component === "revenue" ? m.revenueFx : m.recognizedOn }];
+  });
   const window = rateWindowOf([...entries, ...forecastEntries, ...fees], [target]);
   const resolver = window ? await createRateResolver(ctx.db, window, { mode: ctx.mode }) : null;
   const rateOf = (currency: string, fxOn: string) => (resolver ? resolver.scaled(currency, fxOn) : null);

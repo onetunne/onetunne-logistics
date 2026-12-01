@@ -277,10 +277,23 @@ describe("stage-6 routes: every stub enforces its permission (§14.2)", () => {
         expect(await mod.action!(pageArgs(name, "POST", new FormData()))).toEqual({ ok: false, error: "error.generic" });
       }
     }
-    // Заглушки — лише сторінки, ще не реалізовані пакетами (WP5, WP8, WP10); реалізовані сторінки не стають заглушками.
-    const ROUND0_STUBS = ["finance", "finance-pnl", "finance-shipping", "finance-shipping-import", "finance-shipping-invoice", "finance-reports", "finance-settings"];
+    // Заглушки — лише сторінки, ще не реалізовані пакетами (WP8, WP10); реалізовані сторінки не стають заглушками.
+    // WP5 (раунд 3, запит ядра 5): «Доставка», майстер імпорту й документ перевізника — реалізовані.
+    const ROUND0_STUBS = ["finance", "finance-pnl", "finance-reports", "finance-settings"];
     for (const s of stubs) expect(ROUND0_STUBS, s).toContain(s);
-    for (const done of ["finance-expenses", "finance-periods", "finance-partners", "finance-partner", "finance-costs", "finance-rates", "finance-orders"]) expect(stubs, done).not.toContain(done);
+    for (const done of [
+      "finance-expenses",
+      "finance-periods",
+      "finance-partners",
+      "finance-partner",
+      "finance-costs",
+      "finance-rates",
+      "finance-orders",
+      "finance-shipping",
+      "finance-shipping-import",
+      "finance-shipping-invoice",
+    ])
+      expect(stubs, done).not.toContain(done);
   });
 
   it("resource routes: export → 403 for staff, 501 for the owner (no-store); sample → demo only", async () => {

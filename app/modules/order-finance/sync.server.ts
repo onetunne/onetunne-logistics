@@ -82,7 +82,6 @@ import {
   feeEntries,
   fxAdjustmentEntries,
   invoiceLineEntries,
-  isLaterChargeType,
   normalizeLineType,
   saleEntries,
   standardCogsEntries,
@@ -91,6 +90,7 @@ import {
   type StandardCogsLine,
 } from "./plan";
 import { paymentDateOf, recognizeOrder, revenueFxDateOf } from "./recognition";
+import { invoicedWaybillKeys, isRecipientPayer, needsShipping, orderDestinationCountry } from "./waybill-coverage";
 
 /** Момент синхронізації (дата проведення пізніх записів, сьогоднішня дата прогнозів) — тип контракту ядра. */
 export type SyncOrderFinanceOptions = CoreSyncOrderFinanceOptions;
@@ -129,10 +129,9 @@ export const COMPONENT_CATEGORIES: Readonly<Record<OrderComponent, readonly Fina
 
 const REVIEW_SET = new Set<string>(REVIEW_REASONS);
 
-/** Дата країни призначення: знімок відправлення → адреса замовлення. */
+/** Країна призначення: знімок відправлення → адреса замовлення (спільно з WP6 — waybill-coverage.ts). */
 function destinationOf(facts: OrderFinanceFacts): string | null {
-  for (const s of facts.shipments) if (s.destinationCountry && /^[A-Z]{2}$/.test(s.destinationCountry)) return s.destinationCountry;
-  return facts.order.shipCountryCode && /^[A-Z]{2}$/.test(facts.order.shipCountryCode) ? facts.order.shipCountryCode : null;
+  return orderDestinationCountry(facts.shipments, facts.order.shipCountryCode);
 }
 
 /** Ефективна кількість позиції (current_quantity ?? quantity). */
@@ -506,8 +505,13 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
   };
   put("packaging", packagingComponent({ ...packagingInput, covering: coveringOf("packaging"), staleShare: staleOf("packaging") }));
 
-  // Доставка.
+  // Доставка — по накладній (правило 3, §10.3): «вартість накладної відома» — спільний предикат із кандидатами суми
+  // періоду перевізника WP6 (waybill-coverage.ts isWaybillCostFact: зіставлений рядок нарахування доставки діючого
+  // документа, що проводить, сума > 0).
   const activeLines = facts.invoiceLines.filter((l) => l.active);
+  const invoicedKeys = invoicedWaybillKeys(
+    facts.invoiceLines.map((l) => ({ waybillKey: waybillKeyOf(l), active: l.active, chargeType: l.chargeType, amount: l.amount, currency: l.currency })),
+  );
   const snapshotOf = (key: string) => snapshots.find((s) => s.waybillKey === key) ?? null;
   const waybillInputs: WaybillForecastInput[] = [];
   for (const w of waybillRefs) {
@@ -523,8 +527,9 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
     const own = activeLines.filter((l) => waybillKeyOf(l) === w.waybillKey && l.chargeType !== "customs_duty" && isSupportedCurrency(l.currency));
     waybillInputs.push({
       key: w.waybillKey,
-      hasActual: own.some((l) => !isLaterChargeType(l.chargeType, l.amount, l.currency)),
-      payerRecipient: Boolean(ship?.estimate?.payer && /^recipient$/i.test(ship.estimate.payer)),
+      carrierCode: w.carrierCode,
+      hasActual: invoicedKeys.has(w.waybillKey),
+      payerRecipient: isRecipientPayer(ship?.estimate?.payer),
       forecast,
       invoiced: rec.state === "open" ? sumByCurrency(own.map((l) => ({ amount: settings.vatPayer && l.amountExclVat !== null ? l.amountExclVat : l.amount, currency: l.currency }))) : undefined,
     });
@@ -539,16 +544,28 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
       orderForecast = { basis: live.basis, amount: live.amount, currency: live.currency };
     }
   }
-  const shippingInput: Omit<ShippingInput, "covering" | "staleShare"> = {
+  const shippingInput: Omit<ShippingInput, "covering" | "staleShare" | "waybills"> = {
     state: rec.state,
-    needsShipping: facts.lines.length === 0 || facts.lines.some((l) => l.requiresShipping !== false),
+    needsShipping: needsShipping(facts.lines),
     override: shippingOverrideOf(overrides),
     manual: facts.manualExpenseCategories.has("shipping_cost"),
-    waybills: waybillInputs,
     orderForecast,
     pendingManual: pendingManualOf("shipping_cost"),
   };
-  put("shipping_cost", shippingComponent({ ...shippingInput, covering: coveringOf("shipping_cost"), staleShare: staleOf("shipping_cost") }));
+  // Покриття ПО НАКЛАДНІЙ: сума періоду перевізника X покриває лише неоплачені накладні X (частка — WP6 за тим самим
+  // предикатом); накладна іншого перевізника — свій прогноз або своя сума (правило 3). Частка, що застаріла, — для
+  // всього складника (staleShare: частка ще проведена поряд із фактом).
+  const shippingWith = (statuses: readonly OrderCoveringStatus[]) =>
+    shippingComponent({
+      ...shippingInput,
+      covering: null,
+      staleShare: statuses.some((c) => c.component === "shipping_cost" && c.state === "stale_share"),
+      waybills: waybillInputs.map((w) => {
+        const own = statuses.filter((c) => c.component === "shipping_cost" && w.carrierCode && c.carrierCode === w.carrierCode);
+        return { ...w, covering: own.some((c) => c.state === "allocated") ? "allocated" : own.some((c) => c.state === "awaiting_reallocation") ? "awaiting_reallocation" : null };
+      }),
+    });
+  put("shipping_cost", shippingWith(covering));
 
   // Комісії. §8.1 «Порожній fees = немає даних» — по оплаті: SUCCESS-оплата SALE/CAPTURE без жодного рядка комісії
   // (у валюті, що проводиться; ні власного, ні батьківської AUTHORIZATION) має невідому комісію навіть поряд з оплатою,
@@ -606,10 +623,10 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
   await writeForecastRows(tx, orderId, forecastRows, now);
   // Покриття сумами періоду. Замовлення поза розрахунком (скасоване до відвантаження, виключене) кандидатом уже не є:
   // його частка поточної версії — `stale_share` (перерахунок ставиться нижче), складники не змінюються.
-  covering = await coveringStatusForOrder(tx, orderId, { mode, includeTestOrders: settings.includeTestOrders, state: rec.state });
+  covering = await coveringStatusForOrder(tx, orderId, { mode, includeTestOrders: settings.includeTestOrders, state: rec.state, now });
   if (covering.length > 0 && (rec.state === "open" || rec.state === "recognized")) {
     put("packaging", packagingComponent({ ...packagingInput, covering: coveringOf("packaging"), staleShare: staleOf("packaging") }));
-    put("shipping_cost", shippingComponent({ ...shippingInput, covering: coveringOf("shipping_cost"), staleShare: staleOf("shipping_cost") }));
+    put("shipping_cost", shippingWith(covering));
     put("fees", feesWith(covering));
     await writeForecastRows(tx, orderId, forecastRows, now);
   }
