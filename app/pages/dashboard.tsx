@@ -34,6 +34,11 @@ import { loadRecommendationSummary } from "~/modules/warehouse-analytics/queries
 import { displayVariantTitle } from "~/modules/warehouse/constants";
 import { getSetting, loadSettings, updateSetting } from "~/modules/settings/settings.server";
 import { processPaidOrder } from "~/modules/shipments/waybill.server";
+import { KpiTile } from "~/components/finance/kpi-tile";
+import { loadHomeFinanceWidget, type HomeFinanceWidget } from "~/modules/finance-analytics/dashboard.server";
+import { financeFieldOrNull } from "~/modules/finance/core/access.server";
+import { financeLabelKeys } from "~/modules/finance/core/labels";
+import { formatDateRange } from "~/components/finance/format-ui";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
 import type { RequestContext } from "~/server/types";
@@ -78,7 +83,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const canPlanBatches = canViewWarehouse && can(ctx.actor, "production.manage");
   const today = businessDate(ctx.now());
 
-  const [counts, problemCounts, issueRows, shipmentRows, automation, stockAlerts, production, packingQueue, recommendations] = await Promise.all([
+  // Етап 6, WP8 (§18.3): віджет фінансів — лише власник (finance.view + роль owner); працівнику `finance: null` і жодної
+  // фінансової розмітки (сервіс віджета навіть не викликається).
+  const [counts, problemCounts, issueRows, shipmentRows, automation, stockAlerts, production, packingQueue, recommendations, finance] = await Promise.all([
     canViewOrders || canBulk ? countOrdersByStatus(ctx.db) : null,
     canViewProblems ? countOpenIssues(ctx.db) : null,
     canViewProblems ? listIssues(ctx.db, { status: "open", limit: 5 }) : null,
@@ -88,11 +95,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
     canViewWarehouse ? countProductionDue(ctx.db, today, PRODUCTION_DUE_SOON_DAYS) : null,
     canPack ? countPackingQueue(ctx.db) : null,
     canPlanBatches ? loadRecommendationSummary(ctx.db, today) : null,
+    financeFieldOrNull(ctx, () => loadHomeFinanceWidget(ctx)),
   ]);
   const carrier = ctx.carriers.getDefault();
 
   return {
     mode: ctx.mode,
+    finance,
     kpi:
       counts && canViewOrders
         ? (Object.fromEntries(KPI_STATUSES.map((s) => [s, counts[s]])) as Record<KpiStatus, number>)
@@ -444,6 +453,55 @@ function RecommendationsCard({ data }: { data: NonNullable<WarehouseData["recomm
   );
 }
 
+/**
+ * Віджет «Фінанси за цей місяць» (§18.3; лише власник): «Оборот» і «Прибуток після врахованих витрат» (Факт / ≈ Прогноз)
+ * у валюті звітності, рядок покриття, лічильник «Потребує уваги», посилання на панель фінансів. Назва прибутку — §2.7.
+ */
+function FinanceWidget({ finance }: { finance: HomeFinanceWidget }) {
+  const t = useT();
+  const locale = useLocale();
+  const href = useHref();
+  const money = (amount: string | null) => (amount === null ? null : { amount, currency: finance.currency });
+  return (
+    <section data-testid="home-finance">
+      <Stack gap={3}>
+        <Stack direction="horizontal" gap={2} align="center" wrap>
+          <Text as="h2" variant="heading-md">
+            {t("financeDashboard.widget.title")}
+          </Text>
+          <Text variant="body-sm" tone="subdued">
+            {formatDateRange(finance.month, locale)}
+          </Text>
+        </Stack>
+        <Grid columns={{ xs: 1, md: 2 }} gap={3}>
+          <KpiTile
+            id="home-turnover"
+            title={t(financeLabelKeys.term("turnover"))}
+            value={money(finance.turnover)}
+            marker={finance.marker}
+            note={t("financeDashboard.widget.turnoverNote", { n: finance.coverage.orders })}
+          />
+          <KpiTile
+            id="home-profit"
+            title={t(financeLabelKeys.profitLabel(finance.profitLabel))}
+            value={money(finance.profitFact)}
+            forecast={money(finance.profitForecast)}
+            marker={finance.marker}
+            coverage={finance.coverage.orders > 0 ? { n: finance.coverage.final, m: finance.coverage.orders } : null}
+            note={finance.unconverted > 0 ? t("financeDashboard.widget.unconverted", { n: finance.unconverted }) : null}
+          />
+        </Grid>
+        <Stack direction="horizontal" gap={3} align="center" wrap>
+          {finance.attention > 0 ? <Badge tone="warning">{t("financeDashboard.widget.attention", { n: finance.attention })}</Badge> : null}
+          <Button to={href("finance")} variant="secondary" size="sm">
+            {t("financeDashboard.widget.open")}
+          </Button>
+        </Stack>
+      </Stack>
+    </section>
+  );
+}
+
 type IssueItem = NonNullable<LoaderData["issues"]>[number];
 type ShipmentItem = NonNullable<LoaderData["shipments"]>[number];
 
@@ -468,6 +526,8 @@ export default function DashboardPage() {
     <Page title={t("nav.dashboard")} subtitle={t("dashboard.subtitle")}>
       <Stack gap={5}>
         <ActionBanner data={actionData} />
+
+        {data.finance ? <FinanceWidget finance={data.finance} /> : null}
 
         {data.kpi ? (
           <Stack gap={3} as="section">

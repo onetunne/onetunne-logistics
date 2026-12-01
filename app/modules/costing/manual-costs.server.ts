@@ -69,7 +69,8 @@ export interface SaveManualCostInput {
   recomputeStandard?: boolean;
   note?: string | null;
   /** Джерело рядка (типово manual / bulk_model_color; підтвердження підказки Shopify — shopify_unit_cost). */
-  source?: "manual" | "bulk_model_color" | "shopify_unit_cost";
+  /** "demo" — лише демо-дані (§19 п. 4; seedDemoFinance). */
+  source?: "manual" | "bulk_model_color" | "shopify_unit_cost" | "demo";
 }
 
 export interface SaveManualCostResult {

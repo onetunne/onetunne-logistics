@@ -126,6 +126,9 @@ export async function loadShippingStatistics(ctx: Pick<ServiceContext, "db" | "a
     const o = byOrder.get(s.orderId);
     if (s.amount !== null && s.currency && o?.recognizedOn) all.push({ currency: s.currency.trim(), fxOn: o.recognizedOn });
   }
+  // Поріг розбіжності (shippingVariance) конвертується на кінець періоду (нижче `conv(…, input.to)`): дата має бути у
+  // вікні курсів, інакше resolver відмовляє (RangeError) для статистики у валюті, відмінній від валюти порогу (WP8, S2).
+  all.push({ currency: settings.shippingVariance.currency, fxOn: input.to });
   const window = rateWindowOf(all, [currency]);
   const resolver = window ? await createRateResolver(db, window, { mode: ctx.mode }) : null;
   const rate = (c: string, d: string) => (c === "UAH" ? 10_000_000_000n : resolver ? resolver.scaled(c, d) : null);

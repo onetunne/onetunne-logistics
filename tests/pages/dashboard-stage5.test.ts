@@ -133,9 +133,35 @@ describe("dashboard: stage-5 signals", () => {
   });
 });
 
-/** SSR головної для власника (демо-оболонка) у вибраній мові. */
-async function renderDashboard(locale: "uk" | "en" = "uk"): Promise<string> {
-  const actor = OWNER;
+describe("dashboard: finance widget (stage 6, WP8, §18.3)", () => {
+  it("the owner gets the month's turnover and profit (Actual / ≈ Forecast) with its state; staff get finance: null", async () => {
+    setContext(OWNER);
+    const data = await load();
+    expect(data.finance).not.toBeNull();
+    expect(data.finance).toMatchObject({ currency: expect.any(String), turnover: expect.stringMatching(/^-?\d+\.\d{2}$/), marker: expect.any(String), coverage: expect.any(Object) });
+    expect(["net_profit", "profit_after_recorded_costs"]).toContain(data.finance!.profitLabel);
+    for (const actor of [STAFF, NO_WAREHOUSE, NEITHER]) {
+      setContext(actor);
+      expect((await load()).finance, actor.id).toBeNull();
+    }
+  });
+
+  it("the widget is rendered for the owner (with a link to Finance) and never for staff", async () => {
+    for (const locale of ["uk", "en"] as const) {
+      const html = await renderDashboard(locale);
+      expect(html, locale).toContain('data-testid="home-finance"');
+      expect(html, locale).toContain(DICTIONARIES[locale]["financeDashboard.widget.title"]!);
+      expect(html, locale).toContain('href="/demo/finance"');
+      const staff = await renderDashboard(locale, STAFF);
+      expect(staff, locale).not.toContain('data-testid="home-finance"');
+      expect(staff, locale).not.toContain(DICTIONARIES[locale]["financeDashboard.widget.title"]!);
+      expect(staff, locale).not.toMatch(/"finance":\{/);
+    }
+  });
+});
+
+/** SSR головної (демо-оболонка) у вибраній мові; типово — власник. */
+async function renderDashboard(locale: "uk" | "en" = "uk", actor: Actor = OWNER): Promise<string> {
   m.ctx = { ...env.ctx(actor), basePath: "/demo", locale };
   {
     const shell: ShellData = {

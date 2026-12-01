@@ -182,16 +182,17 @@ describe("finance job registry", () => {
 });
 
 describe("stubs are no-ops; implemented hooks run in a real transaction", () => {
-  it("still-stub modules (finance-reports jobs, demo finance, report data) do nothing and return no money", async () => {
+  it("still-stub finance-reports jobs and the Vitest-gated demo finance seed do nothing and return no money", async () => {
     const reportsJobs = await import("~/modules/finance-reports/jobs.server");
     const demo = await import("~/db/seed/demo-finance.server");
     expect(reportsJobs.handlers({ db: env.handle.db, serviceContext: () => env.ctx(SYSTEM_ACTOR), admin: async () => (async () => ({})) as never })).toEqual({});
     await expect(reportsJobs.ensureSchedules(env.handle.db)).resolves.toBeUndefined();
+    // WP11a: під Vitest фінансовий демо-посів вимкнено без OT_DEMO_FINANCE_SEED=1 — нічого не пише й не повертає.
+    expect(demo.demoFinanceSeedEnabled()).toBe(process.env[demo.DEMO_FINANCE_SEED_ENV] === "1");
     expect(await demo.seedDemoFinance(env.ctx(SYSTEM_ACTOR))).toBeUndefined();
+    // buildReportData більше не заглушка (крок S2, WP8): справжню поведінку перевіряють tests/stage6/analytics.
     const report = await import("~/modules/finance-analytics/report-data.server");
-    await expect(report.buildReportData(env.ctx(SYSTEM_ACTOR), { kind: "month", period: { from: "2026-10-01", to: "2026-10-31" }, reportingCurrency: "UAH" })).rejects.toMatchObject({
-      code: "finance.error.notImplemented",
-    });
+    expect(typeof report.buildReportData).toBe("function");
   });
 
   it("implemented hooks (WP2 costing, WP9 returns, WP4 order finance) on an EMPTY database: real transaction, nothing written, no money returned", async () => {

@@ -112,13 +112,15 @@ describe("owner actions", () => {
     expect(data.overview.version).toBe(1);
   });
 
-  it("the current month cannot be closed; with the WP8 stub the close is refused as «in development» and nothing changes", async () => {
+  it("the current month cannot be closed; a past month closes with the real report data (WP8) into a final snapshot", async () => {
     setContext();
     // Місяць помилки сервісу — календарний; назву місяця дає централізовано localizeParams (ActionBanner).
     expect(await act({ intent: "close", month: "2026-11-01" })).toMatchObject({ ok: false, error: "financeExpenses.error.monthNotPast", params: { month: "2026-11-01" } });
-    expect(await act({ intent: "close", month: "2026-10-01", expectedVersion: "1" })).toMatchObject({ ok: false, error: "finance.error.notImplemented" });
+    // Крок S2: buildReportData — справжній (WP8), не заглушка 501. Не всі ☐ підтверджено → закрито без «Чистого прибутку».
+    expect(await act({ intent: "close", month: "2026-10-01", expectedVersion: "1" })).toMatchObject({ ok: true, message: "financeExpenses.result.closed" });
     const data = await load("?month=2026-10-01");
-    expect(data.overview).toMatchObject({ status: "open", version: 1, snapshots: [] });
+    expect(data.overview).toMatchObject({ status: "closed", version: 2 });
+    expect(data.overview.snapshots.length).toBeGreaterThan(0);
   });
 
   it("a confirmation that no longer matches the month's records is shown as «out of date» (uk / en) with a warning before closing", async () => {

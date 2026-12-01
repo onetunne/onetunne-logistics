@@ -9,7 +9,8 @@
  *   recognized_on = дата проведення, «Пізній запис», fx_on = справжня дата (I12).
  * - Валюта, додана до показу після закриття, — «Живий перерахунок, не знімок».
  * - Повторне відкриття — лише з причиною; повторне закриття — нова версія знімка.
- * - Підтвердження ☐ узгоджуються з записами; закритий місяць не змінюється; заглушка buildReportData (WP8) → 501.
+ * - Підтвердження ☐ узгоджуються з записами; закритий місяць не змінюється. Закриття зі справжнім buildReportData (WP8) —
+ *   tests/stage6/analytics/month-close-flow.test.ts.
  * - Працівник (і підроблений актор) — 403.
  */
 import { and, eq } from "drizzle-orm";
@@ -212,13 +213,6 @@ describe("checklist and close (G11)", () => {
     const months = await listFinanceMonths(ctx);
     expect(months.find((m) => m.month === OCT)).toMatchObject({ status: "closed", netProfitEligible: true, finalSnapshots: 5 });
     expect(months[0]!.month).toBe("2026-11-01");
-  });
-
-  it("closing with the WP8 stub buildReportData is refused (501) and changes nothing", async () => {
-    const before = await env.handle.db.select().from(financePeriods).where(eq(financePeriods.month, "2026-09-01"));
-    expect(await code(closeMonth(ctxAt(env, NOW), { month: "2026-09-01" }))).toBe("finance.error.notImplemented");
-    expect(await env.handle.db.select().from(financePeriods).where(eq(financePeriods.month, "2026-09-01"))).toEqual(before);
-    expect(await env.handle.db.select().from(financeReportSnapshots).where(eq(financeReportSnapshots.periodFrom, "2026-09-01"))).toHaveLength(0);
   });
 
   it("packaging total confirmation is offered only with a packaging total; resyncs the month's orders", async () => {
