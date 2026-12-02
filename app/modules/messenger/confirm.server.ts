@@ -17,8 +17,10 @@
  *   відповіді). Дію з confirm: false не запустити через cf:y, а дію з підтвердженням — через startDeferredAction. Поки
  *   така сама дія (прив'язка, назва, SHA-256 payload) ще виконується — другий рядок і друге завдання не створюються
  *   (A4: «Дія вже виконується»; перевірка й вставка — під рекомендаційним блокуванням).
- * Завершений стан (done, failed, cancelled, expired) — у тій самій інструкції payload → {}, payload_sha256 → sha256("{}")
- *   (B7: введені значення не зберігаються й не відновлюються перебором хешу).
+ * Завершений стан (done, failed, cancelled, expired) дії з персональними даними в payload (PERSONAL_DATA_PAYLOAD_ACTIONS —
+ *   нове значення поля доставки) — у тій самій інструкції payload → {}, payload_sha256 → sha256("{}") (B7: введене
+ *   значення не зберігається й не відновлюється перебором хешу). Payload інших дій (id, коди, кількості) лишається до
+ *   24-годинного очищення (journal.server.ts): повтор того самого підтвердження читає його (S8-2B, «already_created»).
  * Виконання з завдання (executeConfirmation, ядро — runConfirmedAction): прив'язка активна → актор ЗНОВУ з поточними
  *   правами → політика → дозволи дії → parse → execute → CAS executing → done / failed → редагування повідомлення
  *   підтвердження (або хід) результатом + додаткові дії (документи) після нього.
@@ -46,7 +48,7 @@ import {
 } from "./constants";
 import { describeError, RESULT_CODE_RE } from "./errors.server";
 import { actionJobDedupeKey, MESSENGER_JOB } from "./jobs";
-import { clearedPayloadColumns } from "./journal.server";
+import { finishedPayloadColumns } from "./journal.server";
 import { getLinkById, toLinkView } from "./links.server";
 import { loadBotPolicy, policyAllowsActor } from "./policy.server";
 import { actionNeedsConfirmation, getAction } from "./registry";
@@ -126,8 +128,8 @@ async function transition(
     .set({
       status: to,
       version: sql`${messengerConfirmations.version} + 1`,
-      // Завершений стан: payload і його хеш очищуються в тій самій інструкції (B7).
-      ...(isTerminal(to) ? { finishedAt: now, ...clearedPayloadColumns() } : {}),
+      // Завершений стан: payload з персональними даними і його хеш очищуються в тій самій інструкції (B7).
+      ...(isTerminal(to) ? { finishedAt: now, ...finishedPayloadColumns() } : {}),
       ...(opts.resultCode !== undefined ? { resultCode: safeResultCode(opts.resultCode, to) } : {}),
     })
     .where(
@@ -366,7 +368,7 @@ export interface CancelledConfirmation {
 
 /**
  * /cancel (E20): усі ЧИННІ (pending, строк не минув) підтвердження цього чату й цього актора → cancelled (CAS у одній
- * інструкції — той самий перехід, що «✖️ Скасувати»; payload очищується). Повідомлення з кнопками (до CANCEL_EDIT_LIMIT
+ * інструкції — той самий перехід, що «✖️ Скасувати»; payload з персональними даними очищується). Повідомлення з кнопками (до CANCEL_EDIT_LIMIT
  * найновіших) — «Скасовано — нічого не змінено.» без кнопок. Повертає скасовані рядки й дії для чату.
  */
 export async function cancelPendingConfirmations(req: BotRequest): Promise<{ cancelled: CancelledConfirmation[]; actions: OutAction[] }> {
@@ -377,7 +379,7 @@ export async function cancelPendingConfirmations(req: BotRequest): Promise<{ can
       status: "cancelled",
       resultCode: "cancelled",
       finishedAt: now,
-      ...clearedPayloadColumns(),
+      ...finishedPayloadColumns(),
       version: sql`${messengerConfirmations.version} + 1`,
     })
     .where(

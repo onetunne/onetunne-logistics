@@ -8,22 +8,25 @@
  * чату, ім'я / username, персональні дані, суми, текст помилки.
  *
  * Очищення (purgeMessenger, завдання messenger.purge): журнал — 180 днів; прострочені підтвердження → expired;
- * «завислі» executing (> 24 год) → failed (обидва — з очищеним payload); страховка для старих рядків: payload і його
- * SHA-256 завершених підтверджень → {} / sha256("{}") через 24 год; черга (sent / skipped / failed) — 30 днів; коди
- * прив'язки (використані / відкликані / прострочені) — 7 днів; відв'язані прив'язки — 180 днів після відв'язування
- * (разом із їхніми підтвердженнями й чергою; журнал лишається без link_id); завершені завдання бота messenger.*
- * (succeeded / failed / dead) у таблиці jobs — 7 днів (queued і running — ніколи).
+ * «завислі» executing (> 24 год) → failed; payload і його SHA-256 завершених підтверджень → {} / sha256("{}") через
+ * 24 год; черга (sent / skipped / failed) — 30 днів; коди прив'язки (використані / відкликані / прострочені) — 7 днів;
+ * відв'язані прив'язки — 180 днів після відв'язування (разом із їхніми підтвердженнями й чергою; журнал лишається без
+ * link_id); завершені завдання бота messenger.* (succeeded / failed / dead) у таблиці jobs — 7 днів (queued і running —
+ * ніколи).
  *
- * Payload підтвердження (B7 фінального огляду) очищується в ТІЙ САМІЙ інструкції, що перехід у завершений стан (done,
- * failed, cancelled, expired): payload → {}, payload_sha256 → sha256("{}") — короткі введені значення (індекс,
- * телефон) не відновити перебором хешу.
+ * Payload з персональними даними покупця (B7 фінального огляду; PERSONAL_DATA_PAYLOAD_ACTIONS — нове значення поля
+ * доставки) очищується в ТІЙ САМІЙ інструкції, що перехід у завершений стан (done, failed, cancelled, expired): payload →
+ * {}, payload_sha256 → sha256("{}") — введений індекс / телефон не відновити й перебором хешу. Payload інших дій (id,
+ * коди, кількості) лишається до 24-годинного очищення: повторне виконання того самого підтвердження (повтор завдання)
+ * читає його, і ідемпотентний сервіс відповідає «already_created» / «replay» (S8-2B).
  */
-import { and, eq, gte, inArray, like, lt, ne, or, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, like, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
 import { jobs, messengerConfirmations, messengerJournal, messengerLinkCodes, messengerLinks, messengerOutbox } from "~/db/schema";
 import type { Actor } from "~/domain/permissions";
 import { logger } from "~/lib/logger.server";
 import { canonicalJson, sha256Hex } from "~/modules/commands/journal.server";
+import { ORDER_ACTION } from "./orders/names";
 import {
   ACTION_NAME_RE,
   JOURNAL_KINDS,
@@ -52,9 +55,28 @@ const FINISHED_JOB_STATUSES = ["succeeded", "failed", "dead"] as const;
 /** SHA-256 порожнього payload «{}» — payload_sha256 очищеного підтвердження (B7). */
 export const CLEARED_PAYLOAD_SHA256 = sha256Hex(canonicalJson({}));
 
-/** Стовпці очищеного payload підтвердження — у тій самій інструкції, що перехід у завершений стан (B7). */
+/**
+ * Дії, payload яких містить персональні дані покупця (B7): order.update_field — нове значення поля доставки (адреса,
+ * індекс, телефон). Решта дій бота несуть лише id, коди, переліки й кількості. Нова дія з персональними даними в payload
+ * → рядок тут (тест tests/stage8/core/payload-retention.test.ts перевіряє, що payload решти дій персональних даних не має).
+ */
+export const PERSONAL_DATA_PAYLOAD_ACTIONS: readonly string[] = [ORDER_ACTION.updateField];
+
+/** Стовпці очищеного payload підтвердження (24-годинне очищення завершених — будь-яких дій). */
 export function clearedPayloadColumns(): { payload: Record<string, unknown>; payloadSha256: string } {
   return { payload: {}, payloadSha256: CLEARED_PAYLOAD_SHA256 };
+}
+
+/**
+ * Стовпці payload для ПЕРЕХОДУ в завершений стан (у тій самій інструкції UPDATE): дія з персональними даними в payload →
+ * {} і sha256("{}"); інші дії — без змін (повтор того самого підтвердження, S8-2B).
+ */
+export function finishedPayloadColumns(): { payload: SQL; payloadSha256: SQL } {
+  const personal = inArray(messengerConfirmations.action, [...PERSONAL_DATA_PAYLOAD_ACTIONS]);
+  return {
+    payload: sql`case when ${personal} then '{}'::jsonb else ${messengerConfirmations.payload} end`,
+    payloadSha256: sql`case when ${personal} then ${CLEARED_PAYLOAD_SHA256} else ${messengerConfirmations.payloadSha256} end`,
+  };
 }
 
 /** Види рядків вхідних оновлень (без фонових дій і сповіщень) — для обмеження частоти з чату. */
@@ -235,18 +257,18 @@ export async function purgeMessenger(db: DbOrTx, now: Date): Promise<MessengerPu
   const journal = await db.delete(messengerJournal).where(lt(messengerJournal.at, journalCutoff)).returning({ id: messengerJournal.id });
 
   // Непідтверджені після строку → expired; «завислі» виконання (процес упав посеред дії; завдання вже мертве або демо
-  // без обробника) → failed. Обидва переходи очищають payload у тій самій інструкції (B7).
+  // без обробника) → failed. Обидва переходи очищають payload з персональними даними в тій самій інструкції (B7).
   const expired = await db
     .update(messengerConfirmations)
-    .set({ status: "expired", resultCode: "expired", finishedAt: now, ...clearedPayloadColumns(), version: sql`${messengerConfirmations.version} + 1` })
+    .set({ status: "expired", resultCode: "expired", finishedAt: now, ...finishedPayloadColumns(), version: sql`${messengerConfirmations.version} + 1` })
     .where(and(eq(messengerConfirmations.status, "pending"), lt(messengerConfirmations.expiresAt, now)))
     .returning({ id: messengerConfirmations.id });
   const stale = await db
     .update(messengerConfirmations)
-    .set({ status: "failed", resultCode: "stale", finishedAt: now, ...clearedPayloadColumns(), version: sql`${messengerConfirmations.version} + 1` })
+    .set({ status: "failed", resultCode: "stale", finishedAt: now, ...finishedPayloadColumns(), version: sql`${messengerConfirmations.version} + 1` })
     .where(and(eq(messengerConfirmations.status, "executing"), lt(messengerConfirmations.createdAt, new Date(now.getTime() - STALE_EXECUTING_MS))))
     .returning({ id: messengerConfirmations.id });
-  // Страховка для рядків, завершених до B7 (payload або його хеш ще не очищено).
+  // Завершені понад 24 год тому (будь-які дії; також рядки, завершені до B7): payload і хеш (B7) → {} / sha256("{}").
   const payloadCutoff = new Date(now.getTime() - MESSENGER_LIMITS.confirmationPayloadRetentionHours * HOUR_MS);
   const cleared = await db
     .update(messengerConfirmations)

@@ -1,9 +1,10 @@
 /**
  * Етап 8 (S8-1A): щоденне очищення таблиць бота (docs/stage8-design.md §5.5) і ланцюжок завдання messenger.purge —
  * PGlite (і PostgreSQL з TEST_DATABASE_URL): журнал 180 днів; прострочені pending → expired; «завислі» executing (> 24 год)
- * → failed (обидва — з очищеним payload і SHA-256 «{}», B7); страховка: payload завершених → {} через 24 год; черга sent /
- * skipped / failed — 30 днів; коди прив'язки (використані / відкликані / прострочені) — 7 днів; відв'язані прив'язки —
- * 180 днів (B6); завершені завдання messenger.* — 7 днів (D8). Дані вигадані.
+ * → failed (payload з персональними даними — order.update_field — очищується в тій самій інструкції, B7); payload і
+ * SHA-256 завершених → {} / sha256("{}") через 24 год; черга sent / skipped / failed — 30 днів; коди прив'язки
+ * (використані / відкликані / прострочені) — 7 днів; відв'язані прив'язки — 180 днів (B6); завершені завдання
+ * messenger.* — 7 днів (D8). Дані вигадані.
  */
 import { createHash } from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
@@ -43,10 +44,16 @@ describe("messenger purge", () => {
       { at: ago(181 * DAY), channel: "telegram", kind: "text", outcome: "ok", action: "old.row" },
       { at: ago(179 * DAY), channel: "telegram", kind: "text", outcome: "ok", action: "kept.row" },
     ]);
-    const conf = (status: "pending" | "executing" | "done", createdAgo: number, finishedAgo: number | null, payload: Record<string, unknown>) => ({
+    const conf = (
+      status: "pending" | "executing" | "done",
+      createdAgo: number,
+      finishedAgo: number | null,
+      payload: Record<string, unknown>,
+      action = "test.write",
+    ) => ({
       linkId,
       actorId: "demo-owner",
-      action: "test.write",
+      action,
       payload,
       payloadSha256: sha(JSON.stringify(payload)),
       status,
@@ -58,7 +65,8 @@ describe("messenger purge", () => {
     const confs = await db
       .insert(messengerConfirmations)
       .values([
-        conf("pending", 2 * HOUR, null, { n: 1 }), // прострочене → expired
+        // Прострочене → expired; нове значення поля доставки (персональні дані) → payload очищено в тій самій інструкції.
+        conf("pending", 2 * HOUR, null, { n: 1, value: "10115" }, "order.update_field"),
         conf("pending", 60 * 1000, null, { n: 2 }), // ще чинне
         conf("executing", 25 * HOUR, null, { n: 3 }), // завислe → failed stale
         conf("executing", HOUR, null, { n: 4 }), // ще виконується
@@ -96,12 +104,13 @@ describe("messenger purge", () => {
     expect((await db.select({ a: messengerJournal.action }).from(messengerJournal)).map((x) => x.a)).toEqual(["kept.row"]);
     const rows = await db.select().from(messengerConfirmations).where(inArray(messengerConfirmations.id, confs.map((c) => c.id)));
     const byN = new Map(rows.map((c) => [(c.payload as { n?: number }).n ?? -1, c]));
-    // B7: перехід у завершений стан очищує payload і його SHA-256 у тій самій інструкції.
+    // B7: перехід у завершений стан очищує payload з персональними даними і його SHA-256 у тій самій інструкції;
+    // payload інших дій (лише числа / id) лишається до 24-годинного очищення (повтор того самого підтвердження).
     const cleared = { payload: {}, payloadSha256: sha("{}") };
     expect(CLEARED_PAYLOAD_SHA256).toBe(sha("{}"));
-    expect(rows.find((c) => c.id === confs[0]!.id)).toMatchObject({ status: "expired", resultCode: "expired", ...cleared });
+    expect(rows.find((c) => c.id === confs[0]!.id)).toMatchObject({ status: "expired", resultCode: "expired", action: "order.update_field", ...cleared });
     expect(byN.get(2)).toMatchObject({ status: "pending", payloadSha256: sha(JSON.stringify({ n: 2 })) });
-    expect(rows.find((c) => c.id === confs[2]!.id)).toMatchObject({ status: "failed", resultCode: "stale", ...cleared });
+    expect(rows.find((c) => c.id === confs[2]!.id)).toMatchObject({ status: "failed", resultCode: "stale", payload: { n: 3 }, payloadSha256: sha(JSON.stringify({ n: 3 })) });
     expect(byN.get(4)).toMatchObject({ status: "executing" });
     // Страховка для рядків, завершених раніше: і payload, і хеш.
     expect(rows.find((c) => c.id === confs[4]!.id)).toMatchObject(cleared);
