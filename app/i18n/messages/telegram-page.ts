@@ -162,7 +162,7 @@ const messages: MessageModule = {
     "telegramPage.policy.pdHelp.on_request":
       "«Лише на явний запит»: ім'я, адресу, телефон і документи з ними (етикетки, інвойси, митні) бот показує тільки після натискання кнопки в особистому чаті — із забороною пересилання й збереження та з кнопкою «Приховати».",
     "telegramPage.policy.pdHelp.off":
-      "«Вимкнено»: дані доставки замасковано (наприклад, «Індекс: 10•••»), документів із персональними даними бот не надсилає — лише посилання на сторінку застосунку.",
+      "«Вимкнено»: дані доставки замасковано (наприклад, «Поштовий індекс: 10•••»), документів із персональними даними бот не надсилає — лише підказку, де відкрити їх у застосунку.",
     "telegramPage.policy.pdNotifications": "У сповіщеннях персональних даних немає ніколи — за будь-якого вибору.",
     "telegramPage.policy.allowStaff": "Працівники можуть користуватися ботом",
     "telegramPage.policy.allowStaffHelp":
@@ -421,7 +421,7 @@ const messages: MessageModule = {
     "telegramPage.policy.pdHelp.on_request":
       "“Only on explicit request”: the name, address, phone and documents containing them (labels, invoices, customs) are shown only after pressing a button in a private chat — with forwarding and saving disabled, and a “Hide” button.",
     "telegramPage.policy.pdHelp.off":
-      "“Off”: delivery data is masked (for example, “Postcode: 10•••”); the bot sends no documents containing personal data — only a link to the app page.",
+      "“Off”: delivery data is masked (for example, “Postcode: 10•••”); the bot sends no documents containing personal data — only a hint where to open them in the app.",
     "telegramPage.policy.pdNotifications": "Notifications never contain personal data — whichever option you choose.",
     "telegramPage.policy.allowStaff": "Staff can use the bot",
     "telegramPage.policy.allowStaffHelp":

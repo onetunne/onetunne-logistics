@@ -114,7 +114,7 @@ const messages: MessageModule = {
     "bot.settings.pd.on_request":
       "Дані доставки (ім'я, адреса, телефон) і документи з ними бот показує лише на ваш явний запит кнопкою, із забороною пересилання; таке повідомлення можна приховати. У сповіщеннях і списках персональних даних немає.",
     "bot.settings.pd.off":
-      "Дані доставки в боті приховано (наприклад, «Індекс: 10•••»), документи з персональними даними не надсилаються — лише посилання на сторінку застосунку. У сповіщеннях і списках персональних даних немає.",
+      "Дані доставки в боті приховано (наприклад, «Поштовий індекс: 10•••»), документи з персональними даними не надсилаються — лише підказка, де відкрити їх у застосунку. У сповіщеннях і списках персональних даних немає.",
     "bot.settings.pdOwnerHint": "Режим змінюється в застосунку: сторінка «Telegram» → «Правила бота».",
     "bot.settings.logoutButton": "🚪 Відв'язати цей чат",
     "bot.settings.logoutTitle": "Відв'язати цей чат?",
@@ -234,7 +234,7 @@ const messages: MessageModule = {
     "bot.settings.pd.on_request":
       "The bot shows delivery data (name, address, phone) and documents containing it only when you explicitly ask with a button, with forwarding disabled; such a message can be hidden. Notifications and lists contain no personal data.",
     "bot.settings.pd.off":
-      "Delivery data is hidden in the bot (for example, “Postcode: 10•••”), documents with personal data are not sent — only a link to the app page. Notifications and lists contain no personal data.",
+      "Delivery data is hidden in the bot (for example, “Postcode: 10•••”), documents with personal data are not sent — only a hint where to open them in the app. Notifications and lists contain no personal data.",
     "bot.settings.pdOwnerHint": "The mode is changed in the app: “Telegram” page → “Bot rules”.",
     "bot.settings.logoutButton": "🚪 Unlink this chat",
     "bot.settings.logoutTitle": "Unlink this chat?",
