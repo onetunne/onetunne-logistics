@@ -92,7 +92,7 @@ app/modules/messenger/simulator/ демо-симулятор чату (тран�
 app/routes/telegram-webhook.tsx  POST /telegram/webhook
 app/pages/telegram.tsx           /app|/demo /telegram — підключення бота (власник), прив'язка, облікові записи, сповіщення
 app/pages/telegram-simulator.tsx /demo/telegram/simulator — симулятор (у /app — 404)
-app/i18n/messages/bot.ts, telegram.ts  тексти бота й сторінок (uk/en)
+app/i18n/messages/bot-{core,telegram,orders,warehouse,notify}.ts, telegram-page.ts  тексти бота й сторінки (uk/en)
 ```
 Ланцюжок вхідного оновлення: маршрут → `secret_token` → розбір (zod) → `telegram/webhook.server.ts` → конверт →
 `messenger/core.server.ts`: дедуплікація `update_id` → лише особистий чат → обмеження частоти → прив'язка → актор
@@ -309,13 +309,22 @@ f8-scan охоплюють `app/modules/messenger/**`, `app/modules/telegram/**`
 | S8-3A сповіщення (готово) | `messenger/notifications/*`, `messenger/screens/notify-registry.server.ts`, завдання `notify` / `outbox` у `messenger/jobs{,.server}.ts`, `i18n/messages/bot-notify.ts`, `tests/stage8/notifications/*`; спільні (§18): `production-runtime.server.ts`, `tests/unit/production-job-worker-retry.test.ts` |
 | S8-3B сторінки й документи (готово) | `pages/telegram.tsx`, `pages/telegram-simulator.tsx` (лише демо), `i18n/messages/telegram-page.ts`, `docs/{telegram-bot-setup,stage8-testing,telegram-readiness}.md`, `scripts/e2e-stage8.mjs`, `tests/stage8/pages/*`; спільні (§18): `app/routes.ts`, `domain/navigation.ts`, `pages/settings.tsx`, `package.json`, три тести кількості розділів, `docs/{telegram-warehouse,finance}-readiness.md` |
 Спільні файли (`app/routes.ts`, `i18n/index.ts`, `shopify-sync/handlers.server.ts`, `production-runtime.server.ts`, тести
-сканерів) — точкові правки з рядком у §18. Тексти бота — `app/i18n/messages/bot.ts` (ключі `bot.<розділ>.*`; кожен
+сканерів) — точкові правки з рядком у §18. Тексти бота — `app/i18n/messages/bot-*.ts` (по модулю на пакет; ключі `bot.<розділ>.*`; кожен
 пакет додає лише свої розділи).
 
 ## 17. НЕВІДОМО до справжнього бота
 - Поведінка вебхука на Render Free під час «засинання» (затримка першої відповіді, повтори Telegram).
 - Відображення HTML і кнопок у різних клієнтах Telegram (iOS / Android / Desktop).
 - Реальні PDF Nova Post (етикетка / інвойс / митна) — не перевірені на справжньому API (етап 3).
+- Пам'ять на Render (виміряно лише локально; робочий режим із PostgreSQL не вимірювався); навантаження CPU на 0,1 CPU
+  Render Free під час створення PDF (оцінка — секунди на частину).
+- Чи справді `protect_content` забороняє пересилання й збереження в кожному застосунку Telegram (iOS / Android / Desktop / Web).
+- Чи відкривається посилання t.me з вбудованої адмінки Shopify і з мобільного застосунку Shopify.
+- Що саме робить команда BotFather `/token` (новий токен і анулювання старого — перевірити, що токен справді змінився).
+- Стан демо-сервісу зі справжнім ботом: база демо (PGlite у файлах на диску Render) скидається після «сну», перезапуску й
+  розгортання — прив'язки й підключення зникають.
+- Реальна поведінка обмежень частоти Telegram (429) під навантаженням.
+- `force_reply` у `InlineKeyboardMarkup` (Bot API 10.3, цитата з api.txt виконавця) — перевірити на тестовому боті.
 
 ## 18. Відхилення й рішення під час розробки
 - 02.12.2026 (ведучий): правило `.gitignore` «build/» приховувало звіти виконавців етапу 7 (`docs/stage7-handoffs/build/`)
