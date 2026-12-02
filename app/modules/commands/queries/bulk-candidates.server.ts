@@ -10,9 +10,11 @@
  * (BULK_KIND_PERMISSIONS), частини друку (DOCUMENT_PART_SIZE), ознака scanTruncated (фільтр охопив більше за
  * BULK_SCAN_LIMIT замовлень — Sidekick просить звузити фільтр), посилання `app://` на сторінку з тим самим фільтром
  * (наміри створення — за інструкцією розширення, без gid: у них немає `value`); для накладних із заблокованими за
- * статусом («оплачені», ще не перевірені) — посилання на масову перевірку даних (orders.revalidate), §5.1.
+ * статусом («оплачені», ще не перевірені) — посилання на масову перевірку даних (orders.revalidate), §5.1. Посилання
+ * на створення накладних не несе статусів типового набору виду (waybillScopeFilter; §18, фінальний огляд) — тоді числа
+ * сторінки (без статусу) ширші за числа відповіді (за явним фільтром).
  */
-import { computeBulkCandidates, groupBlocked } from "~/modules/bulk-operations/candidates.server";
+import { computeBulkCandidates, groupBlocked, waybillScopeFilter } from "~/modules/bulk-operations/candidates.server";
 import { can, type Permission } from "~/domain/permissions";
 import type { ServiceContext } from "~/server/types";
 import { bulkFilterToQuery, type BulkFilter, type ToolOutput, type ToolParsedInput } from "../catalog";
@@ -54,7 +56,11 @@ export async function loadBulkCandidates(ctx: ServiceContext, input: ToolParsedI
   const docs = input.kind === "documents.print" ? BULK_DOCUMENTS.filter((d) => (input.docs?.length ? input.docs : DEFAULT_PRINT_DOCS).includes(d)) : null;
   const missing = missingKindPermissions(ctx.actor, input.kind);
   const groups = groupBlocked(set.blocked, L.groupSamples);
-  const results: Output["results"] = [appLink(bulkPagePath(input.kind, filter, docs))];
+  // Посилання на створення накладних — без статусів, які вже охоплює типовий набір виду (waybillScopeFilter, фінальний
+  // огляд): «для оплачених» (status=paid) інакше не мало б готових ні до, ні після масової перевірки (вона переводить
+  // «Оплачено» в «Очікує перевірки», і замовлення випадали б із фільтра). Числа відповіді — за явним фільтром.
+  const linkFilter = input.kind === "waybills.create" ? waybillScopeFilter(filter) : filter;
+  const results: Output["results"] = [appLink(bulkPagePath(input.kind, linkFilter, docs))];
   // «Оплачені» (paid) ще не перевірені: накладну створює лише awaiting_review — спершу масова перевірка даних (§5.1).
   if (input.kind === "waybills.create" && set.blocked.some((b) => b.code === "blocked.status" && b.status === "paid")) {
     results.push(appLink(bulkPagePath("orders.revalidate", filter, null)));

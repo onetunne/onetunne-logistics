@@ -7,7 +7,7 @@
  * збережені: скасування або відмова прав закриває елементи без участі обробника. Перегляд, строк якого минув, а
  * щоденне очищення ще не позначило, показується як expired (підтвердити його однаково не можна).
  */
-import { and, asc, desc, eq, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
 import { bulkOperationItems, bulkOperations, orders } from "~/db/schema";
 import { can, requirePermission, type Actor } from "~/domain/permissions";
@@ -28,13 +28,23 @@ export function effectiveStatus(op: Pick<BulkOperationRow, "status" | "expiresAt
   return op.status === "previewed" && op.expiresAt.getTime() <= now.getTime() ? "expired" : op.status;
 }
 
+/**
+ * Операція за id (будь-якого стану, у межах видимості) або «остання» (без id; за видом або взагалі). «Остання» — лише
+ * ПІДТВЕРДЖЕНА людиною (confirmed_at не null: queued / running / кінцеві після підтвердження), найновіша за часом
+ * підтвердження. Перевірки «previewed» / «expired» і скасовані до підтвердження не є операціями, які хтось запускав:
+ * сторінка /bulk/:kind створює їх автоматично під час кожного відкриття (ConfirmPanel), тож без цього правила «остання»
+ * майже завжди була б щойно створена перевірка, а не те, що людина справді запустила.
+ */
 async function findOperation(ctx: ServiceContext, query: { operationId?: string; kind?: BulkKind }): Promise<BulkOperationRow | null> {
   const conditions: SQL[] = [];
   const visibility = visibleTo(ctx.actor);
   if (visibility) conditions.push(visibility);
+  const byId = query.operationId !== undefined;
   if (query.operationId !== undefined) {
     if (!isOperationId(query.operationId)) return null;
     conditions.push(eq(bulkOperations.id, query.operationId.toLowerCase()));
+  } else {
+    conditions.push(isNotNull(bulkOperations.confirmedAt));
   }
   if (query.kind !== undefined) {
     if (!(BULK_KINDS as readonly string[]).includes(query.kind)) return null;
@@ -43,8 +53,8 @@ async function findOperation(ctx: ServiceContext, query: { operationId?: string;
   const [row] = await ctx.db
     .select()
     .from(bulkOperations)
-    .where(conditions.length ? and(...conditions) : undefined)
-    .orderBy(desc(bulkOperations.createdAt), desc(bulkOperations.id))
+    .where(and(...conditions))
+    .orderBy(...(byId ? [desc(bulkOperations.createdAt)] : [desc(bulkOperations.confirmedAt)]), desc(bulkOperations.id))
     .limit(1);
   return row ?? null;
 }
@@ -84,8 +94,9 @@ async function toView(db: DbOrTx, op: BulkOperationRow, now: Date): Promise<Bulk
 }
 
 /**
- * Стан операції за id, за видом (остання цього виду) або остання взагалі — у межах видимості актора. Потрібен
- * orders.view (ForbiddenError). null — немає або чужа (працівник).
+ * Стан операції за id (будь-якого стану, і неперевірену перевірку теж), за видом (остання ПІДТВЕРДЖЕНА цього виду) або
+ * остання підтверджена взагалі — у межах видимості актора (findOperation). Потрібен orders.view (ForbiddenError). null —
+ * немає, чужа (працівник) або (без id) жодної підтвердженої.
  */
 export async function getBulkOperationStatus(
   ctx: ServiceContext,
@@ -152,6 +163,17 @@ export async function getBulkOperationDetail(ctx: ServiceContext, operationId: s
       can(ctx.actor, "orders.view"),
     live: operation.status === "queued" || operation.status === "running",
   };
+}
+
+/**
+ * `?operation=<id>` сторінки /bulk/:kind: id лише видимої актору ПІДТВЕРДЖЕНОЇ операції цього виду, інакше null. Перевірка,
+ * яку не підтверджено (previewed / expired / скасована до підтвердження), не показується як «прогрес» — сторінка лишає
+ * звичайну перевірку з підтвердженням і «Перевірити ще раз». Потрібен orders.view (ForbiddenError). Один запит.
+ */
+export async function confirmedOperationIdOfKind(ctx: ServiceContext, operationId: string, kind: BulkKind): Promise<string | null> {
+  requirePermission(ctx.actor, "orders.view");
+  const op = await findOperation(ctx, { operationId, kind });
+  return op && op.confirmedAt !== null ? op.id : null;
 }
 
 /** Операція виду, яка зараз у черзі або виконується (для сторінки /bulk/:kind; чужу працівник бачить лише як «зайнято»). */

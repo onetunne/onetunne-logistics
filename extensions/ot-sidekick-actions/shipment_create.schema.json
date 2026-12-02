@@ -6,7 +6,7 @@
     "description": "Create waybills for orders that match a filter (status, country, order numbers, dates). Opens the bulk page: preview, then one confirmation.",
     "properties": {
       "status": {
-        "description": "Order status codes (any of).",
+        "description": "Order status codes (any of). For waybills for paid orders or orders waiting for a waybill, omit status: the default scope (paid, awaiting_review, needs_correction) keeps re-checked orders.",
         "minItems": 1,
         "maxItems": 5,
         "type": "array",

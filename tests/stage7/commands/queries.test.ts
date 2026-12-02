@@ -1,7 +1,8 @@
 /**
  * Етап 7 (S7-1): запити читання командного шару дають ТІ САМІ числа, що й наявні сервіси (без дублювання правил):
- * - ot_orders_find ↔ find_orders асистента (та сама семантика noWaybill / hasProblems / статус / країна);
- *   затримка ↔ delayCondition масових операцій (S7-3);
+ * - ot_orders_find ↔ find_orders асистента (та сама семантика noWaybill=false / hasProblems / статус / країна);
+ *   noWaybill=true — лише замовлення, яким ще потрібна накладна (до передачі перевізнику; фінальний огляд №1):
+ *   ↔ кількість сторінки /bulk/waybills.create; затримка ↔ delayCondition масових операцій (S7-3);
  * - ot_problems_summary ↔ queryProblems (розділ «Проблеми»): загальна кількість, замовлення, фасети категорій;
  * - ot_bulk_candidates ↔ computeBulkCandidates (перегляд сторінки /bulk/:kind) + бракуючі дозволи виду;
  * - ot_shipments_overview: група carrier_deleted ↔ isDeletedAtCarrier; групи не перетинаються;
@@ -51,7 +52,8 @@ async function run<T = Record<string, unknown>>(name: string, input: unknown, ac
 
 describe("ot_orders_find", () => {
   it("matches the assistant's find_orders for the shared filters", async () => {
-    for (const input of [{}, { noWaybill: true }, { noWaybill: false }, { hasProblems: true }, { hasProblems: false }, { country: "DE" }, { status: "paid" }]) {
+    // noWaybill=true звужено (лише до передачі перевізнику) — окремий блок нижче; find_orders етапу 4 не змінено.
+    for (const input of [{}, { noWaybill: false }, { hasProblems: true }, { hasProblems: false }, { country: "DE" }, { status: "paid" }]) {
       const mine = await run<{ total: number; orders: Array<{ orderNumber: string }> }>("ot_orders_find", "status" in input ? { status: [input.status] } : input);
       const theirs = await runAssistantTool(env.ctx(OWNER), "find_orders", { ...input, limit: 50 });
       expect(theirs.status).toBe("ok");
@@ -331,5 +333,51 @@ describe("ot_operation_status (own / foreign / owner)", () => {
     expect(owner.operation?.operationId).toBe(op!.id);
     const [row] = await env.handle.db.select().from(commandJournal).where(eq(commandJournal.tool, "ot_operation_status")).orderBy(desc(commandJournal.id)).limit(1);
     expect(row!.operationId).toBe(op!.id);
+  });
+});
+
+describe("ot_orders_find noWaybill=true — orders that still need a waybill (final review №1)", () => {
+  /** Статуси після передачі перевізнику і скасовані: накладна вже не потрібна. */
+  const DONE = ["handed_to_carrier", "in_transit", "customs", "delivered", "delivery_problem", "returned", "cancelled"] as const;
+  type Found = { total: number; orders: Array<{ orderNumber: string; status: string; waybill: string }>; results: Link[] };
+  const withoutActiveWaybill = async (status: string): Promise<number> => {
+    const r = (await env.handle.db.execute(sql`select count(*)::int as c from "orders" o where o."status" = ${status}
+      and not exists (select 1 from "shipments" s where s."order_id" = o."id" and s."status" in ('creating', 'created', 'unknown'))`)) as unknown as { rows: Array<{ c: number }> };
+    return Number(r.rows[0]!.c);
+  };
+
+  it("shipped, delivered and imported-as-fulfilled orders without an app waybill are not listed; total = /bulk/waybills.create matched (also by country)", async () => {
+    // Імпорт історії Shopify: виконане в Shopify замовлення → handed_to_carrier без накладної (initialStatus(…, "import")).
+    await env.handle.db.execute(sql`insert into "orders" ("source", "order_number", "status", "currency", "subtotal", "total", "ship_country_code", "placed_at")
+      values ('shopify', '#7701', 'handed_to_carrier', 'EUR', '10.00', '12.00', 'DE', now() - interval '5 minutes')`);
+    // Не порожня перевірка: у базі є доставлені (демо-історія продажів) і передані замовлення без накладної застосунку.
+    expect(await withoutActiveWaybill("delivered")).toBeGreaterThan(0);
+    expect(await withoutActiveWaybill("handed_to_carrier")).toBeGreaterThan(0);
+    for (const status of DONE) {
+      const found = await run<Found>("ot_orders_find", { noWaybill: true, status: [status] });
+      expect(found.total, status).toBe(0);
+    }
+    for (const filter of [{}, { country: "DE" }] as const) {
+      const found = await run<Found>("ot_orders_find", { noWaybill: true, ...filter });
+      expect(found.orders.filter((o) => (DONE as readonly string[]).includes(o.status)), JSON.stringify(filter)).toEqual([]);
+      expect(found.orders.every((o) => o.waybill === "none"), JSON.stringify(filter)).toBe(true);
+      // Посилання відповіді — сторінка масового створення з тим самим фільтром; її кількість — та сама.
+      const bulk = await computeBulkCandidates(env.ctx(OWNER), "waybills.create", filter);
+      expect(found.total, JSON.stringify(filter)).toBe(bulk.matched);
+      expect(found.results).toContainEqual({ url: "country" in filter ? "app://app/bulk/waybills.create?country=DE" : "app://app/bulk/waybills.create" });
+    }
+  });
+
+  it("a packed order whose waybill was cancelled still needs one (listed); with an active waybill — only noWaybill=false", async () => {
+    const res = (await env.handle.db.execute(sql`insert into "orders" ("source", "order_number", "status", "currency", "subtotal", "total", "ship_country_code", "placed_at")
+      values ('demo', '#7702', 'packed', 'EUR', '10.00', '12.00', 'PL', now() - interval '5 minutes') returning "id"`)) as unknown as { rows: Array<{ id: string }> };
+    await env.handle.db.execute(sql`insert into "shipments" ("order_id", "carrier_code", "mode", "status", "carrier_reference", "created_by")
+      values (${res.rows[0]!.id}, 'test', 'test', 'cancelled', 'OT-REVIEW-7702', 'test')`);
+    const found = await run<Found>("ot_orders_find", { noWaybill: true, status: ["packed"] });
+    expect(found.orders.map((o) => o.orderNumber)).toContain("#7702");
+    expect(found.orders.find((o) => o.orderNumber === "#7702")).toMatchObject({ status: "packed", waybill: "none" });
+    const active = await run<Found>("ot_orders_find", { noWaybill: false, status: ["packed"] });
+    expect(active.total).toBeGreaterThan(0);
+    expect(active.orders.map((o) => o.orderNumber)).not.toContain("#7702");
   });
 });

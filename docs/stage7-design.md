@@ -272,12 +272,12 @@ Shopify Admin (веб)
 
 | # | Назва | Вид | Канали | Дозвіл | Ризик | Вхід (головне) | Вихід (головне) | Бюджет | Джерело |
 |---|---|---|---|---|---|---|---|---|---|
-| 1 | `ot_orders_find` | Д | S, T | `orders.view` | read | status[], country, problemCategory, problemCode, hasProblems, noWaybill, delay, placedFrom/To, priority, limit ≤ 20 | total, truncated, orders[{orderNumber, status, countryCode, placedOn, priority, waybill, openProblems, problemCodes ≤ 3, delay}], results | 4 (2) | `runAssistantTool` (`find_orders` — та сама семантика фільтрів), `queryProblems`; новий `commands/queries/orders.server.ts` |
+| 1 | `ot_orders_find` | Д | S, T | `orders.view` | read | status[], country, problemCategory, problemCode, hasProblems, noWaybill, delay, placedFrom/To, priority, limit ≤ 20 | total, truncated, orders[{orderNumber, status, countryCode, placedOn, priority, waybill, openProblems, problemCodes ≤ 3, delay}], results | 4 (2) | `runAssistantTool` (`find_orders` — та сама семантика фільтрів), `queryProblems`; новий `commands/queries/orders.server.ts`; `noWaybill: true` звужено до `PRE_HANDOVER_STATUSES` (§18, фінальний огляд) |
 | 2 | `ot_order_status` | Д | S, T | `orders.view` | read | orderNumber | статус, країна, позиції (SKU, назва, к-сть), проблеми (код, поле, категорія, джерело, чи є пропозиція), накладна (id, стан, перевізник, статус відстеження, передано/доставлено), пакування, доступні дії, results (картка `{url}`; накладна — `resource_link` `gid://onetunne/Shipment/<uuid>` з mimeType `application/shipment`) | 10 (6) | `loadOrderAggregate`, `findActiveShipment`, `isReissuable`, `problemCategory`; новий `queries/order-status.server.ts` |
 | 3 | `ot_problems_summary` | Д | S, T | `problems.view` | read | category, source, severity, country, limit ≤ 20 | totalOpen, orders, byCategory, groups[{code, category, source, severity, count, orders, withSuggestion, sampleOrderNumbers ≤ 3}], results | 4 (2) | `queryProblems`; новий `queries/problems.server.ts` |
-| 4 | `ot_bulk_candidates` | Д | S, T | `orders.view` (+ інформативно дозволи виду) | read | kind (5 видів), filter, docs | matched, ready, blocked, overLimit, sampleReady, blockedByReason[{code, count, samples}], allowed, missingPermissions, parts, scanTruncated, results (сторінка `/bulk/<вид>` з фільтром, `{url}` без mimeType) | 12 (6 — I-A; ≤ 14 при 5 000 замовлень) | `computeBulkCandidates` (`bulk-operations/candidates.server.ts` — той самий перегляд, що сторінка; передумови `createWaybill` / `validateOrderById` / `requestShopifyResync` / `refreshShipmentTracking` / друку); проєкція `queries/bulk-candidates.server.ts` |
+| 4 | `ot_bulk_candidates` | Д | S, T | `orders.view` (+ інформативно дозволи виду) | read | kind (5 видів), filter, docs | matched, ready, blocked, overLimit, sampleReady, blockedByReason[{code, count, samples}], allowed, missingPermissions, parts, scanTruncated, results (сторінка `/bulk/<вид>` з фільтром, `{url}` без mimeType; для `waybills.create` — без статусів типового набору, `waybillScopeFilter`, §18) | 14 (6 — I-A; ≤ 14 при 5 000 замовлень) | `computeBulkCandidates` (`bulk-operations/candidates.server.ts` — той самий перегляд, що сторінка; передумови `createWaybill` / `validateOrderById` / `requestShopifyResync` / `refreshShipmentTracking` / друку); проєкція `queries/bulk-candidates.server.ts` |
 | 5 | `ot_shipments_overview` | Д | S, T | `orders.view` | read | country, carrierCode | groups[{group, count, samples ≤ 10}], trackingEnabled, lastTrackingCheckAt, results | 6 (3) | дані `pollTracking`/`shipments`; новий `queries/shipments.server.ts` |
-| 6 | `ot_operation_status` | Д | S, T | `orders.view` (свої; власник — усі) | read | operationId або kind (або остання) | operation{id, kind, status, startedBy (роль), itemCount, counts, часи, errorCode, skippedByReason, failedSamples} \| null, results (`/bulk/<вид>?operation=<id>`) | 4 (1) | `bulk-operations/status.server.ts` (S7-3) |
+| 6 | `ot_operation_status` | Д | S, T | `orders.view` (свої; власник — усі) | read | operationId (будь-який стан) або kind / без входу — остання ПІДТВЕРДЖЕНА (неперевірена перевірка — лише за id; §18, фінальний огляд) | operation{id, kind, status, startedBy (роль), itemCount, counts, часи, errorCode, skippedByReason, failedSamples} \| null, results (`/bulk/<вид>?operation=<id>`) | 4 (1) | `bulk-operations/status.server.ts` (S7-3) |
 | 7 | `ot_packing_queue` | Д | S, T | `packing.perform` | read | country | tabs[{tab, count}], urgent, high, oldestWaitingHours, results | 10 (10) | `listPackingQueue` (лише лічильники; вкладки — як на сторінці) |
 | 8 | `ot_stock` | Д | S, T | `warehouse.view` | read | mode summary/item/low/materials, sku/barcode, limit | summary (кошики й рівні), item (збіги з резервами й планом), low (≤ 20), materials (≤ 20) — без собівартості | 8 (5) | `runWarehouseCommand` (`stock_summary`, `item_stock`, `low_stock`), `listMaterials` |
 | 9 | `ot_production_status` | Д | S, T | `warehouse.view` | read | batchNumber або status / overdueOnly | одна партія (без собівартості й виробника) або список ≤ 20 | 6 (5) | `runWarehouseCommand` (`production_status`), `listBatches` |
@@ -298,8 +298,11 @@ Shopify Admin (веб)
 Особливі правила:
 - **`ot_bulk_candidates` (waybills.create):** `createWaybill` створює накладну лише для статусу `awaiting_review`
   (замовлення пройшло перевірку). «Оплачені» (статус `paid`) — заблоковані з кодом `blocked.status` і підказкою спершу
-  виконати `orders.revalidate` (посилання). Перевізник без `createShipment` або без перевізника → усі `blocked.carrier_not_configured`
-  / `blocked.no_carrier` (у робочому режимі без `NOVA_POST_SHIPMENTS_ENABLED=true` так і буде — D7). Заповненість даних
+  виконати `orders.revalidate` (посилання). Посилання на `/bulk/waybills.create` — без статусів, які вже охоплює
+  типовий набір виду (paid / awaiting_review / needs_correction; `waybillScopeFilter`, фінальний огляд): «для оплачених»
+  після масової перевірки веде на сторінку з готовими; числа відповіді — за явним фільтром. Перевізник без
+  `createShipment` або без перевізника → усі `blocked.carrier_not_configured` / `blocked.no_carrier` (у робочому
+  режимі без `NOVA_POST_SHIPMENTS_ENABLED=true` так і буде — D7). Заповненість даних
   відправника — та сама перевірка, що в `createWaybill` (експортований `missingShipperFields`, I-A). Розглядається не
   більше `BULK_SCAN_LIMIT` = 5 000 замовлень; більше → `scanTruncated: true` (Sidekick просить звузити фільтр — опис
   інструмента й `instructions.md`).
@@ -317,10 +320,10 @@ Shopify Admin (веб)
 | Команда власника | Як виконується через Sidekick | Де підтвердження |
 |---|---|---|
 | Створити накладну (одне замовлення) | `ot_order_status` → намір `shipment_create` (фільтр `orders=1850`) | кнопка на `/bulk/waybills.create` |
-| Накладні масово / для країни / для оплачених | `ot_bulk_candidates` (kind `waybills.create`, filter country/status) → намір `shipment_create` | перегляд «готові/проблемні» → одна кнопка → черга |
+| Накладні масово / для країни / для оплачених | `ot_bulk_candidates` (kind `waybills.create`, filter country; для оплачених — без фільтра статусу (типовий набір), спершу `orders.revalidate`) → намір `shipment_create` | перегляд «готові/проблемні» → одна кнопка → черга |
 | Переоформити / скасувати накладну | `ot_order_status` (gid накладної, mimeType `application/shipment`) → намір `shipment_edit` → `ot_shipment_stage_action` | кнопка на `/sidekick/shipment/:id` (наявні `reissueWaybill` / `cancelWaybill`) |
 | Друк накладних (етикеток) та інвойсів | намір `packing_slip_create` / `invoice_create` → `/bulk/documents.print` | частини ≤ 50 (листи, інвойси) / ≤ 25 (етикетки) → наявні сторінки друку |
-| Замовлення без накладних | `ot_orders_find` (`noWaybill: true`) | — (читання) |
+| Замовлення без накладних | `ot_orders_find` (`noWaybill: true` — лише до передачі перевізнику, без активної накладної) | — (читання) |
 | Перевірити статуси всіх відправлень | `ot_shipments_overview` (+ посилання на `/bulk/shipments.refresh_tracking`) | оновлення зараз — кнопка |
 | Пошук замовлень | `ot_orders_find`, `ot_order_status` за номером (пошуку за іменем/адресою немає — D2) | — |
 | Перевірка адрес / індексів / телефонів | `ot_problems_summary` (category address/phone/contact), `ot_order_status` (коди й поля, без значень) | — |
@@ -469,6 +472,14 @@ previewed ──confirm (CAS)──► queued ──worker (CAS)──► runnin
 { kind, itemCount })`. Подвійне підтвердження → одна операція (CAS). Список не перераховується: кожен елемент під час
 обробки сам перевіряє свій стан (сервіси ідемпотентні).
 
+Видимий список (фінальний огляд): панель підтвердження показує ВЕСЬ прив'язаний список — елементи перевірки в порядку
+`seq`, ≤ 500 (`BulkPreview.readyOrders`: id, номер, статус; без персональних даних) — розкривний блок «Замовлення цього
+списку (N)», відкритий при N ≤ 20 (DataTable; на 320 px — картки). Біля кожного — «Не включати»: GET на той самий шлях
+із номером у `?exclude=` (інші параметри зберігаються, `operation` прибирається) → нова перевірка з новим відбитком; при
+50 виключених (`BULK_MAX_EXCLUDED`) посилання зникають із поясненням. «Виключено вручну» в підсумку фільтра — посилання
+«Повернути #N». Список приходить із відповіді дії `intent=preview` (без JS / під час SSR — «Готуємо список для
+підтвердження…»).
+
 ### 7.4. Обробка (завдання `bulk.operation`)
 
 - CAS `queued → running` (`started_at`) або продовження `running` (відновлення після збою); `cancelled` → решта `pending`
@@ -498,8 +509,13 @@ previewed ──confirm (CAS)──► queued ──worker (CAS)──► runnin
 `/operations/:operationId` (сторінка прогресу: лічильники й кожен елемент — номер і код; той самий origin,
 `getRequestContext`) і `ot_operation_status` повертають
 `ToolOutput<"ot_operation_status">["operation"]` (`getBulkOperationStatus`): працівник — лише свої (чужа = «не знайдено»),
-власник — усі. Сторінка `/bulk/:kind` опитує прогрес (без зміни шляху під час наміру); банер «зайнято» не показується для власної
-операції, прогрес якої на сторінці; кінцевий стан прогресу → один `revalidate()` loader; поки прогрес на сторінці, нова
+власник — усі. За id — операція будь-якого стану; «остання» (без id, за видом або взагалі) — найновіша ПІДТВЕРДЖЕНА
+(`confirmed_at` не null; порядок `confirmed_at` ↓, `id` ↓); неперевірені перевірки (`previewed` / `expired`, скасовані до
+підтвердження) — лише за id; нічого не підтверджено → `null` (фінальний огляд). `?operation=<id>` на `/bulk/:kind`
+показує прогрес лише видимої ПІДТВЕРДЖЕНОЇ операції цього виду (`confirmedOperationIdOfKind`); для неперевіреної
+перевірки — звичайна сторінка з підтвердженням. Сторінка `/bulk/:kind` опитує прогрес (без зміни шляху під час
+наміру); банер «зайнято» не показується для власної операції, прогрес якої на сторінці; кінцевий стан прогресу → один
+`revalidate()` loader; поки прогрес на сторінці, нова
 перевірка автоматично не створюється (I-A). Щоденне завдання `commands.purge` (перше планування — `ensureJobWorker` у
 `server/production-runtime.server.ts`): видаляє `command_journal` старші за 180 днів, кінцеві операції (з елементами — каскад) з
 `finished_at` старшим за 180 днів, позначає `expired` прострочені перегляди.
@@ -654,6 +670,7 @@ actor null і порожніми `response_chars` / `input_sha256` (S7-2); ві�
 | I-A | інтеграція масових операцій: `app/pages/bulk-operation.tsx`; `app/modules/bulk-operations/{candidates,actor}.server.ts`, нові `intent-param.ts`, `entry-links.server.ts`; `app/i18n/messages/bulk-operations.ts` (`bulkOp.sidekick.*`, `bulkOp.entry.*`); `scripts/e2e-stage7.mjs`; `tests/stage7/bulk/*` (нові `candidates-batch`, `intent-param`, `entry-links`, `page-sidekick`) |
 | I-B | інтеграція командного шару: `app/modules/commands/{catalog.ts,dispatch.server.ts,projections/*,queries/*}`; новий `app/lib/form-prefill.ts`, `app/hooks/use-form-prefill.ts` (реекспорт); `extensions/ot-sidekick-data/instructions.md` (вручну) і `tools.json` (генератор); `docs/sidekick-readiness.md`; тести `tests/stage7/{catalog-limits,commands/*,knowledge/*,client/form-prefill}` |
 | I-C | документація: цей файл, `CLAUDE.md`, `ROADMAP.md`, `DEVELOPMENT_CHECKPOINT.md`, `docs/stage7-testing.md`, `docs/stage7-minor-findings.md`, `docs/stage7-handoffs/README.md` |
+| Фінальний огляд (виправлення) | endpoint_commands: `app/modules/commands/queries/orders.server.ts`, опис `noWaybill` у `catalog.ts`, `tools.json` (генератор), рядок `ot_orders_find` у `docs/sidekick-readiness.md`, `tests/stage7/commands/queries.test.ts`; bulk: `app/modules/bulk-operations/{status,candidates,operations}.server.ts`, `app/pages/{bulk-operation,operation-status}.tsx`, `app/i18n/messages/bulk-operations.ts`, `scripts/e2e-stage7.mjs`, нові `tests/stage7/bulk/{latest-status,ready-list,waybill-scope}.test.ts`; інтегратор: запити виправників (§15.1), документація етапу 7, новий `tests/stage7/commands/paid-waybills-link.test.ts` |
 
 **Розширення** — власність S7-5 (`extensions/ot-sidekick-{data,actions,shipment,documents}`). Після S7-5 файли
 `extensions/**` змінюють лише генератор (`npm run sidekick:tools`: `tools.json`, `src/tool-names.ts`,
@@ -686,6 +703,10 @@ actor null і порожніми `response_chars` / `input_sha256` (S7-2); ві�
 | `app/modules/finance-reports/commands.server.ts` | I-B (S7-0 №6) | у `RunFinanceCommandOptions`: `via?: "telegram" \| "assistant" \| "command" \| "sidekick"` (+ коментар) |
 | `app/pages/{orders,problems,waybills,picking}.tsx` | ведучий (I-A №2) | блок `<nav aria-label="Масові дії">` → `<BulkEntryLinks links={data.bulkLinks} />` (`app/components/bulk-entry-links.tsx`) |
 | `app/pages/picking.tsx` | ведучий (S7-3 №5) | `LabelsOutcome`, `downloadLabels`, `LabelsBanner` перенесено без змін у `app/components/labels-download.tsx` (імпорт) |
+| `app/modules/commands/catalog.ts` | інтегратор фінального огляду (запити bulk R1, R3) | опис `ot_operation_status` (остання — ПІДТВЕРДЖЕНА, `null` — нічого не підтверджено; 479 символів ASCII); `STATUS_FILTER_FIELD` + опис `status` у `BULK_FILTER_SHAPE` (підказка «накладні для оплачених — без статусу», 188 символів); `printFilterValue` — наміри `packing_slip_create` / `invoice_create` зі старим описом статусу; далі `npm run sidekick:tools` (`tools.json` обох розширень, `shipment_create.schema.json`) |
+| `app/modules/commands/queries/bulk-candidates.server.ts` | інтегратор (запит bulk R2) | посилання `ot_bulk_candidates` на `waybills.create` — `waybillScopeFilter(filter)` (числа — за явним фільтром); посилання `orders.revalidate` без змін |
+| `app/modules/commands/queries/orders.server.ts` | інтегратор (запит endpoint_commands №5 / bulk R2, необов'язковий) | `ordersLinks`: посилання `noWaybill` на `/bulk/waybills.create` — `waybillScopeFilter(bulkFilterOf(input))` (+ імпорт з `bulk-operations/candidates.server`) |
+| `extensions/ot-sidekick-data/instructions.md` | інтегратор (запити endpoint_commands №2, bulk R3) | п. 1: приклад фільтра «(country, order numbers, dates)» + «для оплачених / що чекають накладну — без `status`, спершу посилання `orders.revalidate`»; «Common questions»: `noWaybill: true` — лише до передачі перевізнику (4 941 символ ≤ 5 500) |
 
 ### 15.2. Запити, що лишилися відкритими
 Закрито ведучим після інтеграційного раунду: `ot_bulk_candidates.queryBudget` = 14 (виміряно I-A: ≤ 6 до 1 000 замовлень
@@ -699,6 +720,10 @@ actor null і порожніми `response_chars` / `input_sha256` (S7-2); ві�
 - Обмеження частоти неавтентифікованих рядків журналу (S7-2 №5) — рішення власника.
 - Нестабільний під навантаженням на PostgreSQL `tests/pages/products.test.ts` (редактор митних даних картки; I-A №5).
 - Наявна до етапу 7 помилка гідратації #418 для неіснуючих багатосегментних адрес `/demo/…` (S7-5 №5).
+- Фінальний огляд (endpoint_commands №4, необов'язково): `PRE_HANDOVER_STATUSES` (`commands/queries/orders.server.ts`)
+  збігається з `DEFAULT_SCOPE_STATUSES["orders.resync"]` (`bulk-operations/candidates.server.ts`) — винести спільну
+  константу в `app/domain/`. `find_orders` асистента етапу 4 лишає ширше «без накладної» (не скасовані без активної
+  накладної) — вирівняти лише за рішенням ведучого.
 Деталі й інші незначні зауваження — `docs/stage7-minor-findings.md`.
 
 ---
@@ -775,7 +800,8 @@ actor null і порожніми `response_chars` / `input_sha256` (S7-2); ві�
   6. Відповідь `ot_restock_recommendations` перейменовує `velocity30/velocity` → `salesPerDay30/salesPerDay`
      (ключ із «city» заборонений правилом персональних даних); значення без змін.
   7. Накладні масово — лише для `awaiting_review` (як `createWaybill`); «оплачені, не перевірені» (`paid`) — заблоковані
-     з підказкою `orders.revalidate`.
+     з підказкою `orders.revalidate`. *(Далі: посилання на накладні — без статусів типового набору, сторінка пояснює
+     фільтр `status=paid` — фінальний огляд, п. 4 і 6.)*
 - 02.12.2026, S7-1:
   1. `ot_bulk_candidates` не має власного запиту: він проєктує `computeBulkCandidates` S7-3 (той самий перегляд, що на
      сторінці `/bulk/:kind`), тож числа Sidekick і сторінки збігаються. Коди причин — `BULK_BLOCK_CODES` S7-3
@@ -948,6 +974,7 @@ actor null і порожніми `response_chars` / `input_sha256` (S7-2); ві�
      компонент у app/components — поза пакетом. Фільтр переноситься лише при точному відповіднику кожного активного
      фільтра. Країна в масовій дії порівнюється без регістру й пробілів (`upper(trim)`), у списках сторінок — точним
      збігом коду: для записів із малими літерами набір масової дії ширший (людина бачить список перед підтвердженням).
+     *(Далі: панель підтвердження показує ВЕСЬ прив'язаний список (≤ 500) з «Не включати» — фінальний огляд, п. 5.)*
   7. DocumentsView: `useState` перенесено перед раннім `return` (порушення правил хуків при зміні фільтра на недійсний).
 - 02.12.2026, I-B (інтеграційний раунд, командний шар):
   1. Посилання у відповідях інструментів даних — масив `results` (а не `links`) у формі документації Shopify
@@ -974,3 +1001,60 @@ actor null і порожніми `response_chars` / `input_sha256` (S7-2); ві�
   5. Аудит фінансових команд із командного шару — `via` = канал: "sidekick" (Sidekick), "telegram" (Telegram), інше —
      "command" (`financeVia`); обробники отримують канал (`HandlerCall`).
   6. `ot_packing_queue.queryBudget` = 10 (виміряно S7-1: лічильники вкладок — з `listPackingQueue`).
+- 02.12.2026, фінальний огляд (виправники endpoint_commands і bulk, інтегратор):
+  endpoint_commands, №1:
+  1. `ot_orders_find` з `noWaybill: true` повертає лише замовлення, яким ще потрібна накладна: статус до передачі
+     перевізнику (`PRE_HANDOVER_STATUSES` у `commands/queries/orders.server.ts` = `VALIDATABLE_STATUSES` +
+     `PACKING_QUEUE_STATUSES`: paid, awaiting_review, needs_correction, waybill_created, awaiting_picking, packed) і немає
+     активної накладної. Раніше умова була «не скасовані й без активної накладної», як у `find_orders` етапу 4.
+     - Більше не потрапляють у список: передані, доставлені, скасовані; імпортовані з Shopify як виконані
+       (`handed_to_carrier` без накладної); «Відправлено поза застосунком»; демо-історія продажів.
+     - Кількість тепер та сама, що на сторінці `/bulk/waybills.create` за тим самим фільтром, крім двох рідкісних станів:
+       запаковане замовлення, чию накладну скасували (є у відповіді, як у вкладці «Потрібна накладна», але не на
+       сторінці); перевірене замовлення з накладною creating/unknown (є на сторінці як заблоковане, але не у відповіді).
+     - Явний `status` разом із `noWaybill: true` перетинається з `PRE_HANDOVER_STATUSES` (`{noWaybill: true, status:
+       ["delivered"]}` → 0); такі замовлення — через `status` без `noWaybill`.
+     - `noWaybill: false` і `find_orders` асистента етапу 4 не змінено (паритет `find_orders` для `noWaybill: true` більше
+       не перевіряється).
+     - Перевірено: `tests/stage7/commands/queries.test.ts`, блок «noWaybill=true — orders that still need a waybill»
+       (PGlite і PostgreSQL, мутаційна перевірка).
+  bulk, знахідки 1–4:
+  2. «Остання масова операція» — найновіша ПІДТВЕРДЖЕНА (`confirmed_at` не null; порядок `confirmed_at` ↓, `id` ↓):
+     `getBulkOperationStatus` і `ot_operation_status` без `operationId` (за видом або взагалі). Перевірки `previewed` /
+     `expired` і скасовані до підтвердження — лише за id; підтвердженої немає → `null`, посилання на `/bulk/<вид>`.
+     Причина: сторінка `/bulk/:kind` створює перевірку автоматично під час кожного відкриття, тож «остання» показувала
+     її, а не операцію, яку запустила людина. Перевірено: `tests/stage7/bulk/latest-status.test.ts`.
+  3. `?operation=<id>` на `/bulk/:kind` показує прогрес лише видимої ПІДТВЕРДЖЕНОЇ операції цього виду
+     (`confirmedOperationIdOfKind`, один запит замість чотирьох); для неперевіреної перевірки — звичайна сторінка
+     (автоперевірка, підтвердження, «Перевірити ще раз»). На `/operations/:id` неперевіреної перевірки — «Перевірив (не
+     підтверджено): …» замість «Запустив».
+  4. Посилання на створення накладних будує `waybillScopeFilter` (`bulk-operations/candidates.server.ts`): той самий
+     фільтр без статусів, які вже охоплює типовий набір `waybills.create` (paid / awaiting_review / needs_correction).
+     - Сторінка перевірки пропонує «Створити накладні для перевірених»: «Далі:» у підсумку, у картці прогресу після
+       завершення і на `/operations/:id` завершеної перевірки.
+     - Сторінка накладних із фільтром статусу без «Очікує перевірки» (напр. `status=paid`) пояснює, що готових не буде, і
+       дає посилання без статусу (`waybillStatusFilterNeverReady`).
+     - Посилання — лише за наявності дозволів виду `waybills.create`. Семантика явного фільтра `computeBulkCandidates`
+       не змінилася (перегляд, відбиток і числа Sidekick ті самі); кнопки «Масові дії» переносять статус, як і раніше
+       (§7.7). Перевірено: `tests/stage7/bulk/waybill-scope.test.ts`.
+  5. Панель підтвердження показує ВЕСЬ прив'язаний список (`BulkPreview.readyOrders` — елементи перевірки в порядку
+     `seq`, ≤ 500; без персональних даних: id, номер, статус) — розкривний блок «Замовлення цього списку (N)», відкритий
+     при N ≤ 20; біля кожного «Не включати» (GET на той самий шлях із `?exclude=`, `operation` прибирається, нова
+     перевірка з новим відбитком; при 50 виключених — пояснення замість посилань); «Виключено вручну» — посилання
+     «Повернути #N» (§7.3). Прив'язка D11 і автомат станів не змінилися. Список приходить із відповіді дії
+     `intent=preview` (без JS — «Готуємо список для підтвердження…»). Перевірено: `tests/stage7/bulk/ready-list.test.ts`
+     і E2E (13 із 13; «Не включати» → 12; «Повернути» → 13; 320 px).
+  інтегратор (запити виправників):
+  6. Посилання `ot_bulk_candidates` (kind `waybills.create`) і `ot_orders_find` (`noWaybill: true`) на
+     `/bulk/waybills.create` — `waybillScopeFilter` (п. 4). Числа відповіді лишаються за явним фільтром, тож для
+     `status: ["paid"]` сторінка за посиланням ширша за відповідь (типовий набір: також перевірені й ті, що потребують
+     виправлення) — свідоме відхилення від «посилання з тим самим фільтром» (§5.1): інакше «накладні для оплачених» не мали
+     б готових ні до, ні після масової перевірки. Посилання `orders.revalidate` несе явний фільтр. Перевірено:
+     `tests/stage7/commands/paid-waybills-link.test.ts` (ланцюжок «оплачені → перевірка → накладні», мутаційна перевірка).
+  7. Опис `ot_operation_status` у каталозі — за п. 2 (479 символів). Опис поля `status` фільтра (`BULK_FILTER_SHAPE`:
+     `ot_bulk_candidates`, `ot_bulk_stage_filter`, намір `shipment_create`) підказує Sidekick не передавати статус для
+     «накладних для оплачених» (опис `ot_bulk_candidates` уже 507 / 512 символів); наміри друку (`packing_slip_create`,
+     `invoice_create`) мають той самий фільтр зі старим описом статусу (`printFilterValue`). `instructions.md` розширення
+     даних — п. 1 (без `status` для оплачених, спершу посилання `orders.revalidate`) і «Common questions» (`noWaybill`).
+     Файли розширень — лише генератор (`npm run sidekick:tools`, `-- --check`: up to date).
+  8. Рядок §5.1 №4: бюджет каталогу `ot_bulk_candidates` виправлено на 14 (у каталозі 14 з I-A, §15.2).

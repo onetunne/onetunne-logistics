@@ -59,6 +59,31 @@ export const DEFAULT_SCOPE_STATUSES: Readonly<Record<BulkPageKind, readonly Orde
   "documents.print": PACKING_QUEUE_STATUSES,
 };
 
+/**
+ * Фільтр для ПОСИЛАННЯ на створення накладних (waybills.create): статуси, які вже охоплює типовий набір виду (оплачені /
+ * очікують перевірки / потребують виправлення — замовлення «до накладної»), знімаються; решта полів (країна, дати,
+ * пріоритет, затримка, категорія, номери) лишається. Причина: накладну створюють лише для «Очікує перевірки», тож
+ * посилання «для оплачених» (status=paid) не мало б жодного готового замовлення ні до, ні після масової перевірки (вона
+ * переводить «Оплачено» в «Очікує перевірки» — і замовлення випадали б із фільтра). Без статусу (і без номерів) сторінка
+ * показує типовий набір, де готові — перевірені. Інші статуси (напр. packed) лишаються як є. Повертає той самий об'єкт,
+ * якщо змінювати нічого.
+ */
+export function waybillScopeFilter(filter: BulkFilter): BulkFilter {
+  const scope = DEFAULT_SCOPE_STATUSES["waybills.create"];
+  if (!filter.status?.length || !filter.status.every((s) => scope.includes(s))) return filter;
+  const { status: _dropped, ...rest } = filter;
+  return rest;
+}
+
+/**
+ * Чи явний фільтр статусу на сторінці створення накладних (waybills.create) ніколи не дасть готових: усі статуси — «до
+ * накладної», але без «Очікує перевірки» (напр. лише «Оплачено»). Тоді сторінка пропонує той самий фільтр без статусу
+ * (waybillScopeFilter).
+ */
+export function waybillStatusFilterNeverReady(filter: BulkFilter): boolean {
+  return waybillScopeFilter(filter) !== filter && !filter.status?.includes("awaiting_review");
+}
+
 /** Статуси, для яких відстеження вже не потрібне. */
 const TRACKING_DONE_STATUSES: readonly OrderStatus[] = ["delivered", "returned", "cancelled"];
 

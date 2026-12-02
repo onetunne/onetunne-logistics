@@ -16,8 +16,9 @@ import { useHref } from "~/components/shell";
 import { can } from "~/domain/permissions";
 import { useLocale, useT } from "~/i18n";
 import { formatDateTime } from "~/lib/format";
+import { waybillScopeFilter } from "~/modules/bulk-operations/candidates.server";
 import { pumpDemoOperation } from "~/modules/bulk-operations/demo-pump.server";
-import { cancelBulkOperation, isOperationId } from "~/modules/bulk-operations/operations.server";
+import { cancelBulkOperation, isOperationId, missingKindPermissions } from "~/modules/bulk-operations/operations.server";
 import { getBulkOperationDetail, getBulkOperationStatus, type BulkOperationItemView } from "~/modules/bulk-operations/status.server";
 import { bulkFilterToQuery, bulkFilterSchema } from "~/modules/commands/catalog";
 import { DEMO_PUMP_MAX_ITEMS } from "~/modules/commands/limits";
@@ -38,11 +39,19 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const detail = await getBulkOperationDetail(ctx, operationId);
   if (!detail) throw new Response("Not Found", { status: 404 });
   const filter = bulkFilterSchema.safeParse(Object.fromEntries(Object.entries(detail.filter).filter(([k]) => k !== "exclude")));
+  // Після масової перевірки — наступний крок: створення накладних з тим самим фільтром без статусів «до накладної»
+  // (waybillScopeFilter: перевірені замовлення вже не «Оплачено»). Лише з дозволами виду waybills.create.
+  const waybillsQuery =
+    detail.operation.kind === "orders.revalidate" && filter.success && missingKindPermissions(ctx.actor, "waybills.create").length === 0
+      ? bulkFilterToQuery(waybillScopeFilter(filter.data))
+      : null;
   return {
     mode: ctx.mode,
     detail,
     /** Рядок запиту фільтра перевірки — посилання «До масової дії». */
     filterQuery: filter.success ? bulkFilterToQuery(filter.data) : "",
+    /** Рядок запиту для «Створити накладні» (null — кнопки немає). */
+    waybillsQuery,
     demoPumpSize: DEMO_PUMP_MAX_ITEMS,
   };
 }
@@ -101,6 +110,10 @@ export default function OperationStatusPage() {
     { key: "result", header: t("bulkOp.col.result"), render: (r) => (r.code ? t(`bulkOp.code.${r.code}`) : "—") },
   ];
   const backHref = `${href(`bulk/${op.kind}`)}${data.filterQuery ? `?${data.filterQuery}` : ""}`;
+  const finished = op.status === "completed" || op.status === "completed_with_errors";
+  const waybillsHref = data.waybillsQuery !== null && finished ? `${href("bulk/waybills.create")}${data.waybillsQuery ? `?${data.waybillsQuery}` : ""}` : null;
+  // Неперевірена перевірка (ніхто не підтвердив) — «Перевірив», а не «Запустив».
+  const byKey = op.status === "previewed" || op.status === "expired" ? "bulkOp.progress.previewedBy" : "bulkOp.progress.startedBy";
 
   return (
     <Page
@@ -126,7 +139,7 @@ export default function OperationStatusPage() {
             />
             <Stack gap={1}>
               <Text variant="body-sm" tone="subdued">
-                {t("bulkOp.progress.startedBy", { role: t(`role.${op.startedBy}`) })}
+                {t(byKey, { role: t(`role.${op.startedBy}`) })}
               </Text>
               <Text variant="body-sm" tone="subdued">
                 {t("bulkOp.progress.createdAt", { time: formatDateTime(op.createdAt, locale) })}
@@ -179,9 +192,14 @@ export default function OperationStatusPage() {
         <Card title={`${t("bulkOp.progress.items")} (${items.length})`}>
           <DataTable columns={columns} rows={items} rowKey={(r) => r.orderId} caption={t("bulkOp.progress.items")} />
         </Card>
-        <div>
+        <Stack direction="horizontal" gap={2} wrap>
+          {waybillsHref ? (
+            <Button variant="primary" to={waybillsHref}>
+              {t("bulkOp.hint.nextWaybills")}
+            </Button>
+          ) : null}
           <Button to={backHref}>{t("bulkOp.progress.back")}</Button>
-        </div>
+        </Stack>
       </Stack>
     </Page>
   );

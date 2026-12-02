@@ -28,10 +28,12 @@ packaging materials, production batches, restock advice, the store's finance fig
 The tools never create, cancel, edit or print anything. Changes happen on ONE TUNNE pages after the merchant clicks a
 button there:
 
-1. Waybills for many orders: call `ot_bulk_candidates` with kind `waybills.create` and a filter (status, country, order
-   numbers, dates). Report how many orders are ready and how many are blocked, with the reasons. Then offer the
+1. Waybills for many orders: call `ot_bulk_candidates` with kind `waybills.create` and a filter (country, order numbers,
+   dates). Report how many orders are ready and how many are blocked, with the reasons. Then offer the
    `application/shipment` create action or the returned link; the page shows a fresh check and one confirmation button.
-   Only orders in status `awaiting_review` can get a waybill; paid orders first need the `orders.revalidate` check.
+   Only orders in status `awaiting_review` can get a waybill. For "paid orders" or "orders waiting for a waybill" pass
+   no `status`: the default scope already covers paid, awaiting_review and needs_correction. Paid orders not checked yet
+   are blocked with `blocked.status`; offer the returned `orders.revalidate` link first, then the waybill link again.
    `blocked.carrier_not_configured` means waybills cannot be created yet.
 2. Safe automatic fixes of many orders: `ot_bulk_candidates` with kind `orders.revalidate`, then the link.
 3. Re-reading orders from Shopify or refreshing tracking: kinds `orders.resync` and `shipments.refresh_tracking`.
@@ -49,7 +51,8 @@ failed, already existing). Skipped orders are left unchanged.
 
 ## Common questions
 
-- "Which orders have no waybill?" - `ot_orders_find` with `noWaybill: true`.
+- "Which orders have no waybill?" - `ot_orders_find` with `noWaybill: true` (only orders not yet handed to the carrier;
+  shipped, delivered and cancelled orders are excluded).
 - "What is wrong with order #1850?" - `ot_order_status`.
 - "Which orders have address or phone problems?" - `ot_problems_summary` with a category.
 - "Which orders are delayed?" - `ot_orders_find` with `delay`, or `ot_shipments_overview`.

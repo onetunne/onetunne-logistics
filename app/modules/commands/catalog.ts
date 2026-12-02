@@ -201,9 +201,16 @@ export const toolErrorSchema = z
 
 // --- Фільтр масових операцій (спільний: ot_bulk_candidates, ot_bulk_stage_filter, наміри, сторінка /bulk/:kind) ---
 
+/** Поле статусу фільтра (опис задає місце використання). */
+const STATUS_FILTER_FIELD = z.array(z.enum(ORDER_STATUSES)).min(1).max(5).optional();
+
 /** Поля фільтра (без .strict(): наміри Shopify можуть додавати поля канонічного типу — сторінка їх ігнорує). */
 const BULK_FILTER_SHAPE = {
-  status: z.array(z.enum(ORDER_STATUSES)).min(1).max(5).optional().describe("Order status codes (any of)."),
+  // Підказка Sidekick (фінальний огляд): «накладні для оплачених» — без статусу (типовий набір виду; див. waybillScopeFilter).
+  status: STATUS_FILTER_FIELD.describe(
+    "Order status codes (any of). For waybills for paid orders or orders waiting for a waybill, omit status: the " +
+      "default scope (paid, awaiting_review, needs_correction) keeps re-checked orders.",
+  ),
   country: countryInput.optional(),
   orderNumbers: z
     .array(orderNumberInput)
@@ -564,7 +571,14 @@ const otOrdersFind = tool({
       problemCategory: z.enum(PROBLEM_CATEGORY_CODES).optional(),
       problemCode: problemCode.optional().describe("Open problem code, e.g. POSTAL_CODE_MISSING."),
       hasProblems: z.boolean().optional().describe("true - only with open problems; false - only without."),
-      noWaybill: z.boolean().optional().describe("true - only non-cancelled orders without an active waybill."),
+      noWaybill: z
+        .boolean()
+        .optional()
+        .describe(
+          "true - only orders that still need a waybill: not yet handed to the carrier (paid, awaiting_review, " +
+            "needs_correction, waybill_created, awaiting_picking, packed) and without an active waybill; shipped, " +
+            "delivered and cancelled orders are excluded. false - only orders with an active waybill.",
+        ),
       delay: z.enum(DELAY_KINDS).optional(),
       placedFrom: isoDate.optional(),
       placedTo: isoDate.optional(),
@@ -806,10 +820,11 @@ const operationCounts = z.object({ pending: nonneg, done: nonneg, skipped: nonne
 const otOperationStatus = tool({
   name: "ot_operation_status",
   description:
-    "Progress of a bulk operation (latest one, or by id or kind): status (previewed, queued, running, completed, " +
-    "completed_with_errors, cancelled, expired, failed), counts of done, skipped, failed and already existing items, " +
-    "skip reasons and sample order numbers. Staff see their own operations, the owner sees all. Link to the progress " +
-    "page. Read-only.",
+    "Progress of a bulk operation: by id (any state), or the latest one a person confirmed (optionally of a kind; an " +
+    "unconfirmed check is never the latest): status (queued, running, completed, completed_with_errors, cancelled, " +
+    "failed; by id also previewed, expired), counts of done, skipped, failed and already existing items, skip reasons " +
+    "and sample order numbers. null: nothing confirmed yet. Staff see their own operations, the owner sees all. Link to " +
+    "the progress page. Read-only.",
   kind: "data",
   channels: SIDEKICK_AND_TELEGRAM,
   permission: "orders.view",
@@ -1449,6 +1464,8 @@ export interface IntentDefinition {
 }
 
 const filterValue = z.object(BULK_FILTER_SHAPE);
+/** Наміри друку: той самий фільтр, статус — без підказки про накладні (вона стосується лише waybills.create). */
+const printFilterValue = z.object({ ...BULK_FILTER_SHAPE, status: STATUS_FILTER_FIELD.describe("Order status codes (any of).") });
 
 export const INTENTS: readonly IntentDefinition[] = [
   {
@@ -1474,7 +1491,7 @@ export const INTENTS: readonly IntentDefinition[] = [
     type: "application/packing-slip",
     action: "create",
     url: "/app/bulk/documents.print",
-    value: filterValue,
+    value: printFilterValue,
     description: "Print packing slips and waybill labels for orders that match a filter, in numbered parts (50 slips / 25 labels each).",
     stagingTools: ["ot_bulk_stage_filter"],
   },
@@ -1483,7 +1500,7 @@ export const INTENTS: readonly IntentDefinition[] = [
     type: "application/invoice",
     action: "create",
     url: "/app/bulk/documents.print",
-    value: filterValue,
+    value: printFilterValue,
     description: "Print customs invoices for orders that match a filter (or one order), in numbered parts of 50.",
     stagingTools: ["ot_bulk_stage_filter"],
   },

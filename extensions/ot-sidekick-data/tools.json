@@ -59,7 +59,7 @@
           "type": "boolean"
         },
         "noWaybill": {
-          "description": "true - only non-cancelled orders without an active waybill.",
+          "description": "true - only orders that still need a waybill: not yet handed to the carrier (paid, awaiting_review, needs_correction, waybill_created, awaiting_picking, packed) and without an active waybill; shipped, delivered and cancelled orders are excluded. false - only orders with an active waybill.",
           "type": "boolean"
         },
         "delay": {
@@ -192,7 +192,7 @@
           "type": "object",
           "properties": {
             "status": {
-              "description": "Order status codes (any of).",
+              "description": "Order status codes (any of). For waybills for paid orders or orders waiting for a waybill, omit status: the default scope (paid, awaiting_review, needs_correction) keeps re-checked orders.",
               "minItems": 1,
               "maxItems": 5,
               "type": "array",
@@ -324,7 +324,7 @@
   {
     "$schema": "https://extensions.shopifycdn.com/shopifycloud/schemas/v1/tool.json",
     "name": "ot_operation_status",
-    "description": "Progress of a bulk operation (latest one, or by id or kind): status (previewed, queued, running, completed, completed_with_errors, cancelled, expired, failed), counts of done, skipped, failed and already existing items, skip reasons and sample order numbers. Staff see their own operations, the owner sees all. Link to the progress page. Read-only.",
+    "description": "Progress of a bulk operation: by id (any state), or the latest one a person confirmed (optionally of a kind; an unconfirmed check is never the latest): status (queued, running, completed, completed_with_errors, cancelled, failed; by id also previewed, expired), counts of done, skipped, failed and already existing items, skip reasons and sample order numbers. null: nothing confirmed yet. Staff see their own operations, the owner sees all. Link to the progress page. Read-only.",
     "inputSchema": {
       "type": "object",
       "properties": {

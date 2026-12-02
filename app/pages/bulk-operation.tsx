@@ -25,6 +25,7 @@ import {
   Link,
   useFetcher,
   useLoaderData,
+  useLocation,
   useRevalidator,
   type ActionFunctionArgs,
   type FetcherWithComponents,
@@ -39,8 +40,14 @@ import { useSidekickIntent, type SidekickIntent } from "~/hooks/use-sidekick-int
 import { useBulkStageFilterTool } from "~/hooks/use-staging-tools";
 import { useLocale, useT, type TFunction } from "~/i18n";
 import { formatDateTime } from "~/lib/format";
-import { activeOperationForKind, getBulkOperationStatus } from "~/modules/bulk-operations/status.server";
-import { BULK_SCAN_LIMIT, computeBulkCandidates, groupBlocked } from "~/modules/bulk-operations/candidates.server";
+import { activeOperationForKind, confirmedOperationIdOfKind } from "~/modules/bulk-operations/status.server";
+import {
+  BULK_SCAN_LIMIT,
+  computeBulkCandidates,
+  groupBlocked,
+  waybillScopeFilter,
+  waybillStatusFilterNeverReady,
+} from "~/modules/bulk-operations/candidates.server";
 import { parseDocs, planDocumentParts } from "~/modules/bulk-operations/documents.server";
 import { intentFromParam } from "~/modules/bulk-operations/intent-param";
 import {
@@ -50,6 +57,7 @@ import {
   missingKindPermissions,
   previewBulkOperation,
   PREVIEW_BLOCKED_LIST_LIMIT,
+  type BulkPreviewOrder,
 } from "~/modules/bulk-operations/operations.server";
 import { INTENT_DOCUMENTS, bulkFilterFromQuery, bulkFilterToQuery, normalizeOrderNumber, orderNumberInput, type BulkFilter } from "~/modules/commands/catalog";
 import { BULK_MAX_EXCLUDED, BULK_MAX_ITEMS, DEMO_PUMP_MAX_ITEMS, RESPONSE_LIST_LIMITS } from "~/modules/commands/limits";
@@ -79,6 +87,28 @@ function parseExclude(value: string | null): string[] {
   return [...out];
 }
 
+/** Ключ виключених номерів у рядку запиту (той самий, що в інструменті ot_bulk_stage_filter). */
+const EXCLUDE_KEY = "exclude";
+
+/**
+ * Рядок запиту ТІЄЇ САМОЇ сторінки з іншим списком виключених номерів: решта параметрів (фільтр, параметри вбудованого
+ * застосунку) лишається, `operation` прибирається (нова перевірка), номери — без «#», через кому (як parseExclude).
+ */
+export function searchWithExclude(search: string, exclude: readonly string[]): string {
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  params.delete("operation");
+  if (exclude.length > 0) params.set(EXCLUDE_KEY, exclude.map((n) => n.replace(/^#/, "")).join(","));
+  else params.delete(EXCLUDE_KEY);
+  const query = params.toString().replace(/%2C/gi, ",");
+  return query ? `?${query}` : "";
+}
+
+/** Шлях масової сторінки відносно основи (/app або /demo) з фільтром. */
+function bulkPath(kind: BulkPageKind, filter: BulkFilter): string {
+  const query = bulkFilterToQuery(filter);
+  return query ? `bulk/${kind}?${query}` : `bulk/${kind}`;
+}
+
 function requireKind(ctx: Awaited<ReturnType<typeof getRequestContext>>, kind: string | undefined): BulkPageKind {
   if (!isPageKind(kind)) throw new Response("Not Found", { status: 404 });
   if (missingKindPermissions(ctx.actor, kind).length > 0) throw forbidden();
@@ -100,12 +130,23 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     filterQuery: parsed.ok ? bulkFilterToQuery(parsed.filter) : "",
     explicitScope: parsed.ok ? Boolean(parsed.filter.status?.length || parsed.filter.orderNumbers?.length) : false,
     exclude,
-    // ?operation=<id> — прогрес операції на цій сторінці (лише видима актору операція цього виду).
+    // ?operation=<id> — прогрес операції на цій сторінці (лише видима актору ПІДТВЕРДЖЕНА операція цього виду; неперевірена
+    // перевірка — ні: тоді сторінка показує звичайну перевірку з підтвердженням).
     operationId: null as string | null,
+    // Наступний крок — масове створення накладних (той самий фільтр без статусів «до накладної», waybillScopeFilter): на
+    // сторінці перевірки — завжди; на сторінці накладних — коли фільтр статусу ніколи не дасть готових (напр. лише
+    // «Оплачено»). Лише за наявності дозволів виду waybills.create.
+    waybillsPath: null as string | null,
   };
   if (isOperationId(operationParam) && isBackground(kind)) {
-    const visible = await getBulkOperationStatus(ctx, { operationId: operationParam });
-    if (visible?.kind === kind) base.operationId = visible.operationId;
+    base.operationId = await confirmedOperationIdOfKind(ctx, operationParam, kind);
+  }
+  if (
+    parsed.ok &&
+    missingKindPermissions(ctx.actor, "waybills.create").length === 0 &&
+    (kind === "orders.revalidate" || (kind === "waybills.create" && waybillStatusFilterNeverReady(parsed.filter)))
+  ) {
+    base.waybillsPath = bulkPath("waybills.create", waybillScopeFilter(parsed.filter));
   }
   if (!parsed.ok) return { ...base, dryRun: null, documents: null, active: null, carrierReady: true };
   if (kind === "documents.print") {
@@ -153,6 +194,8 @@ export type BulkActionResult =
         itemCount: number;
         blocked: number;
         overflow: number;
+        /** Увесь прив'язаний список (елементи перевірки в порядку обробки) — людина бачить його перед підтвердженням. */
+        readyOrders: BulkPreviewOrder[];
       };
     }
   | { ok: true; intent: "confirm"; operationId: string }
@@ -181,6 +224,7 @@ export async function action({ request, params }: ActionFunctionArgs): Promise<B
           itemCount: preview.itemCount,
           blocked: preview.counts.blocked,
           overflow: preview.counts.overflow,
+          readyOrders: preview.readyOrders,
         },
       };
     }
@@ -216,6 +260,7 @@ type Data = ReturnType<typeof useLoaderData<typeof loader>>;
 
 function FilterSummary({ data }: { data: Data }) {
   const t = useT();
+  const location = useLocation();
   const f = data.filter;
   const lines: string[] = [];
   if (f.status?.length) lines.push(t("bulkOp.filter.status", { list: f.status.map((s) => t(`status.${s}`)).join(", ") }));
@@ -226,11 +271,26 @@ function FilterSummary({ data }: { data: Data }) {
   if (f.placedTo) lines.push(t("bulkOp.filter.to", { date: f.placedTo }));
   if (f.priority) lines.push(t("bulkOp.filter.priority", { priority: t(`packing.priority.${f.priority}`) }));
   if (f.delay) lines.push(t("bulkOp.filter.delay", { delay: t(`bulkOp.delay.${f.delay}`) }));
-  if (data.exclude.length) lines.push(t("bulkOp.filter.excluded", { list: data.exclude.join(", ") }));
   return (
     <Card title={t("bulkOp.filter.title")}>
       <Stack gap={2}>
-        {lines.length === 0 ? <Text>{t("bulkOp.filter.none")}</Text> : lines.map((line) => <Text key={line}>{line}</Text>)}
+        {lines.length === 0 && data.exclude.length === 0 ? <Text>{t("bulkOp.filter.none")}</Text> : lines.map((line) => <Text key={line}>{line}</Text>)}
+        {data.exclude.length > 0 ? (
+          // Виключені людиною — кожен можна повернути (GET на той самий шлях; сторінка робить нову перевірку).
+          <Stack direction="horizontal" gap={2} wrap align="center">
+            <Text>{t("bulkOp.filter.excluded")}</Text>
+            {data.exclude.map((n) => (
+              <Link
+                key={n}
+                to={{ pathname: location.pathname, search: searchWithExclude(location.search, data.exclude.filter((x) => x !== n)) }}
+                preventScrollReset
+                aria-label={t("bulkOp.exclude.undoLabel", { number: n })}
+              >
+                {t("bulkOp.exclude.undo", { number: n })}
+              </Link>
+            ))}
+          </Stack>
+        ) : null}
         {data.explicitScope ? null : (
           <Text variant="body-sm" tone="subdued">
             {t(scopeKey(data.kind))}
@@ -292,7 +352,7 @@ function Problems({ blocked, byReason, rows }: { blocked: number; byReason: Arra
  * Прогрес підтвердженої операції на цій самій сторінці (опитування /operations/:id). Кінцевий стан → один раз повторно
  * читається loader сторінки (лічильники перевірки, банер «зайнято», список проблемних — актуальні).
  */
-function InlineProgress({ operationId, isDemo }: { operationId: string; isDemo: boolean }) {
+function InlineProgress({ operationId, isDemo, next }: { operationId: string; isDemo: boolean; next: { path: string; label: string } | null }) {
   const t = useT();
   const href = useHref();
   const fetcher = useFetcher<typeof progressLoader>();
@@ -343,8 +403,69 @@ function InlineProgress({ operationId, isDemo }: { operationId: string; isDemo: 
             {isDemo ? t("bulkOp.progress.demoPump", { count: DEMO_PUMP_MAX_ITEMS }) : t("bulkOp.progress.polling")}
           </Text>
         ) : null}
+        {next && terminal ? (
+          <div>
+            <Button size="sm" variant="primary" to={href(next.path)}>
+              {next.label}
+            </Button>
+          </div>
+        ) : null}
       </Stack>
     </Card>
+  );
+}
+
+/** Список, відкритий одразу, якщо замовлень не більше (довший — згорнутий, розгортається одним натиском). */
+const READY_LIST_OPEN_MAX = 20;
+
+/**
+ * Увесь список, який підтверджує людина (елементи перевірки — той самий список, що покриває відбиток), з «Не включати»
+ * для кожного: GET на той самий шлях із доданим номером у ?exclude= (≤ BULK_MAX_EXCLUDED) → нова перевірка без нього.
+ * Шлях не змінюється (намір Sidekick лишається відкритим). На 320 px — картки DataTable.
+ */
+export function ReadyOrdersList({ orders: rows, exclude }: { orders: readonly BulkPreviewOrder[]; exclude: readonly string[] }) {
+  const t = useT();
+  const href = useHref();
+  const location = useLocation();
+  const canExclude = exclude.length < BULK_MAX_EXCLUDED;
+  const title = t("bulkOp.confirm.list", { count: rows.length });
+  const columns: Array<DataTableColumn<BulkPreviewOrder>> = [
+    { key: "order", header: t("bulkOp.col.order"), primary: true, render: (r) => <Link to={href(`orders/${r.orderId}`)}>{r.orderNumber}</Link> },
+    { key: "status", header: t("bulkOp.col.status"), render: (r) => <OrderStatusBadge status={r.status} /> },
+  ];
+  if (canExclude) {
+    columns.push({
+      key: "exclude",
+      header: t("bulkOp.col.action"),
+      render: (r) => (
+        <Link
+          to={{ pathname: location.pathname, search: searchWithExclude(location.search, [...exclude, r.orderNumber]) }}
+          preventScrollReset
+          aria-label={t("bulkOp.exclude.linkLabel", { number: r.orderNumber })}
+        >
+          {t("bulkOp.exclude.link")}
+        </Link>
+      ),
+    });
+  }
+  return (
+    <details open={rows.length <= READY_LIST_OPEN_MAX || undefined}>
+      <summary>
+        <Text as="span" weight="semibold">
+          {title}
+        </Text>
+      </summary>
+      <div className="ot-disclosure__content">
+        <Stack gap={2}>
+          {canExclude ? null : (
+            <Text variant="body-sm" tone="subdued">
+              {t("bulkOp.exclude.limit", { max: BULK_MAX_EXCLUDED })}
+            </Text>
+          )}
+          <DataTable columns={columns} rows={[...rows]} rowKey={(r) => r.orderId} caption={title} />
+        </Stack>
+      </div>
+    </details>
   );
 }
 
@@ -371,7 +492,10 @@ function ConfirmPanel({ data, confirmFetcher, progressId }: { data: Data; confir
     void previewRef.current.submit({ intent: "preview", filter: data.filterQuery, exclude: excludeValue }, { method: "post" });
   }, [canPreview, data.filterQuery, excludeValue]);
 
-  if (progressId) return <InlineProgress operationId={progressId} isDemo={data.mode === "demo"} />;
+  if (progressId) {
+    const next = data.kind === "orders.revalidate" && data.waybillsPath ? { path: data.waybillsPath, label: t("bulkOp.hint.nextWaybills") } : null;
+    return <InlineProgress operationId={progressId} isDemo={data.mode === "demo"} next={next} />;
+  }
   if (!canPreview || !isBackground(data.kind)) return null;
 
   const preview = previewFetcher.data?.ok && previewFetcher.data.intent === "preview" ? previewFetcher.data.preview : null;
@@ -393,6 +517,7 @@ function ConfirmPanel({ data, confirmFetcher, progressId }: { data: Data; confir
             <input type="hidden" name="version" value={String(preview.version)} />
             <Stack gap={2}>
               <Text>{t("bulkOp.confirm.help", { count: preview.itemCount, expires: formatDateTime(preview.expiresAt, locale) })}</Text>
+              <ReadyOrdersList orders={preview.readyOrders} exclude={data.exclude} />
               <Text variant="body-sm" tone="subdued">
                 {t("bulkOp.confirm.digest", { digest: preview.idsSha256.slice(0, 12) })}
               </Text>
@@ -448,6 +573,19 @@ function DryRunSummary({ data }: { data: Data }) {
               <Link to={revalidateHref}>{t("bulkOp.hint.revalidateLink")}</Link>
             </p>
           </Banner>
+        ) : null}
+        {data.kind === "waybills.create" && data.waybillsPath ? (
+          <Banner tone="info">
+            <p>{t("bulkOp.hint.statusNeverReady")}</p>
+            <p>
+              <Link to={href(data.waybillsPath)}>{t("bulkOp.hint.allAwaitingWaybill")}</Link>
+            </p>
+          </Banner>
+        ) : null}
+        {data.kind === "orders.revalidate" && data.waybillsPath ? (
+          <Text variant="body-sm">
+            {t("bulkOp.hint.next")} <Link to={href(data.waybillsPath)}>{t("bulkOp.hint.nextWaybills")}</Link>
+          </Text>
         ) : null}
         {!data.carrierReady ? <Banner tone="warning">{t("bulkOp.hint.carrierNotConfigured")}</Banner> : null}
       </Stack>

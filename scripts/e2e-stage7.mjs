@@ -7,9 +7,12 @@
  * Сценарій (детермінований — на початку скидає демо-дані, як E2E етапів 5–6):
  *  - власник, ПК 1280 (uk):
  *    · /demo/bulk/waybills.create на свіжих даних: усі оплачені → 0 готових, причина «статус», підказка «спершу перевірка»;
- *    · /demo/bulk/orders.revalidate: перевірка → одна кнопка «Перевірити замовлення (N)» → прогрес на тій самій сторінці
- *      (демо-«насос» обробляє частинами) → «Завершено з пропусками»: проблемні замовлення ПРОПУЩЕНО (needs_manual), решта
- *      → «Очікує перевірки»;
+ *    · /demo/bulk/waybills.create?status=paid: пояснення, що з цим фільтром статусу готових не буде, і посилання на той
+ *      самий фільтр без статусу (фінальний огляд, «bulk» 2);
+ *    · /demo/bulk/orders.revalidate: перевірка → УВЕСЬ список, що підтверджується, видно до підтвердження; «Не включати» →
+ *      кнопка на N − 1, «Повернути» → знову N (фінальний огляд, «bulk» 4) → одна кнопка «Перевірити замовлення (N)» →
+ *      прогрес на тій самій сторінці (демо-«насос» обробляє частинами) → «Завершено з пропусками»: проблемні замовлення
+ *      ПРОПУЩЕНО (needs_manual), решта → «Очікує перевірки»; далі — кнопка «Створити накладні для перевірених»;
  *    · /demo/bulk/waybills.create: готові = перевірені, проблемні показано списком і пропущено → «Створити накладні (N)» →
  *      прогрес → «Завершено»; сторінка /demo/operations/:id — лічильники й кожен елемент (номер + результат), без
  *      персональних даних;
@@ -25,9 +28,10 @@
  *    · невідомий вид → 404; /demo/sidekick/shipment/* немає (404); /api/sidekick/tools/* у демо: GET 405, чужий Origin 403,
  *      пісочниця Shopify без ключів → 503 (робочий режим не вмикається);
  *  - працівник (ПК 1280): чужа операція → 404; підтвердження чужої перевірки відхилено («інший користувач»), скасування
- *    чужої операції не діє; власна масова сторінка відкривається;
+ *    чужої операції не діє; власна масова сторінка відкривається; `?operation=<id неперевіреної перевірки>` — звичайна
+ *    сторінка з «Перевірити ще раз», без картки прогресу (фінальний огляд, «bulk» 3);
  *  - телефони 320×568 і 390×844 (власник і працівник): масові сторінки й прогрес — без горизонтальної прокрутки, цілі
- *    дотику ≥ 24 px; на 390 — повний потік перевірки з підтвердженням на телефоні;
+ *    дотику ≥ 24 px; на 320 — увесь список перевірки й «Не включати»; на 390 — повний потік перевірки з підтвердженням;
  *  - англійська: без неперекладених українських рядків і сирих ключів i18n;
  *  - на кожній сторінці: помилки консолі, помилки сторінки, гідратація React, відповіді HTTP ≥ 400 (крім очікуваних),
  *    <title> і h1; знімок екрана на кожен крок.
@@ -314,6 +318,33 @@ async function orderNumbersInTable(page, cardTitleRe) {
   }, cardTitleRe ? cardTitleRe.source : "");
 }
 
+/** Номери замовлень у списку панелі підтвердження («Замовлення цього списку (N)», ReadyOrdersList). */
+async function confirmListNumbers(page) {
+  return page.evaluate(() => {
+    const out = [];
+    for (const card of document.querySelectorAll("main section.ot-card")) {
+      if (!(card.querySelector("form input[name=intent][value=confirm]"))) continue;
+      for (const a of card.querySelectorAll("details a[href*='/orders/']")) {
+        const t = (a.textContent ?? "").trim();
+        if (/^#?\d+$/.test(t)) out.push(t);
+      }
+    }
+    return out;
+  });
+}
+
+/** Кнопка підтвердження з точною кількістю («Перевірити замовлення (N)») з'явилася (нова перевірка після GET). */
+async function waitConfirmCount(page, re, count) {
+  return page
+    .waitForFunction(
+      ([src, n]) => [...document.querySelectorAll("main button")].some((b) => new RegExp(src).test(b.textContent ?? "") && (b.textContent ?? "").includes(`(${n})`)),
+      [re.source, count],
+      { timeout: ACTION_TIMEOUT * 2, polling: 250 },
+    )
+    .then(() => true)
+    .catch(() => false);
+}
+
 /** Дрібні цілі дотику (< 24×24) серед керувальних елементів <main>. */
 async function smallTapTargets(page) {
   return page.evaluate(() => {
@@ -400,6 +431,11 @@ try {
     ck(/Спершу виконайте масову перевірку/.test(text), "hint: run the bulk re-check first");
     ck((await p.getByRole("button", { name: /Створити накладні \(/ }).count()) === 0, "no confirmation button");
     ck((await p.locator('a[href*="/demo/bulk/orders.revalidate"]').count()) > 0, "link to the bulk re-check");
+    // «Для оплачених» (status=paid): готових не буде ні до, ні після перевірки — сторінка веде на той самий фільтр без статусу.
+    await visit(p, "/demo/bulk/waybills.create?status=paid", ck, { name: "/demo/bulk/waybills.create?status=paid" });
+    ck(/З цим фільтром статусу накладні не створити/.test(await mainText(p)), "status=paid: explains that this status filter never has ready orders");
+    ck((await p.locator('main a[href="/demo/bulk/waybills.create"]').count()) > 0, "status=paid: link to all orders waiting for a waybill (no status)");
+    ck((await p.locator('main a[href="/demo/bulk/orders.revalidate?status=paid"]').count()) > 0, "status=paid: re-check link keeps the status");
   });
 
   await step("orders.revalidate: check → one confirmation → background processing → result; problem orders skipped", D, p, async (ck) => {
@@ -410,6 +446,20 @@ try {
     const button = p.getByRole("button", { name: /Перевірити замовлення \(\d+\)/ });
     await button.waitFor({ timeout: ACTION_TIMEOUT * 2 });
     ck((await button.innerText()).includes(`(${ready})`), `one button for exactly this list: «${norm(await button.innerText())}»`);
+    // Увесь список, що підтверджується, видно до підтвердження (не лише 10 прикладів) — і будь-яке замовлення можна виключити.
+    const listed = await confirmListNumbers(p);
+    ck(listed.length === ready && new Set(listed).size === ready, `every order of the list is shown before confirming (${listed.length} of ${ready})`);
+    const victim = listed[listed.length - 1];
+    const excludeLink = p.locator(`main a[aria-label="Не включати ${victim} до цього списку"]`);
+    ck((await excludeLink.count()) === 1, `«Не включати» for ${victim}`);
+    await excludeLink.click();
+    await p.waitForURL(/[?&]exclude=/, { timeout: ACTION_TIMEOUT });
+    ck(await waitConfirmCount(p, /Перевірити замовлення/, ready - 1), `after «Не включати» the button binds ${ready - 1} orders`);
+    ck(!(await confirmListNumbers(p)).includes(victim), `${victim} is not in the new list`);
+    ck(/Виключено вручну/.test(await mainText(p)), "the filter summary lists the excluded order");
+    await p.locator(`main a[aria-label="Повернути ${victim} до списку"]`).click();
+    await p.waitForURL((u) => !u.search.includes("exclude="), { timeout: ACTION_TIMEOUT });
+    ck(await waitConfirmCount(p, /Перевірити замовлення/, ready), `«Повернути» → the button binds all ${ready} again`);
     const form = await confirmFormValues(p);
     ck(UUID_RE.test(form.operationId ?? "") && /^[0-9a-f]{64}$/.test(form.idsSha256 ?? ""), "the check is bound to an operation id and a SHA-256 list fingerprint");
     ck(/Відбиток списку: [0-9a-f]{12}/.test(await mainText(p)), "fingerprint shown to the person");
@@ -428,6 +478,8 @@ try {
     ck(skipped > 0, `problem orders skipped, not changed (${skipped})`);
     state.revalidateDone = done;
     state.revalidateSkipped = skipped;
+    const next = p.locator("section.ot-card:has(.ot-card__title:text-matches('Прогрес операції')) a[href='/demo/bulk/waybills.create']");
+    ck((await next.count()) === 1, "after the re-check the progress card offers «Створити накладні для перевірених»");
     const href = await p.locator("section.ot-card:has(.ot-card__title:text-matches('Прогрес операції')) a[href*='/demo/operations/']").first().getAttribute("href");
     state.revalidateOp = href?.match(UUID_RE)?.[0] ?? null;
     ck(Boolean(state.revalidateOp), `progress page link (${href})`);
@@ -443,6 +495,7 @@ try {
     ck(/Пропущено/.test(text), "skipped items marked");
     ck(piiFindings(text).length === 0, `no personal data (${piiFindings(text).join(",") || "none"})`);
     ck((await p.locator('a[href*="/demo/bulk/orders.revalidate"]').count()) > 0, "back link to the bulk page");
+    ck((await p.locator('main a.ot-button[href="/demo/bulk/waybills.create"]').count()) === 1, "next step: «Створити накладні для перевірених»");
   });
 
   await step("waybills.create: re-checked orders ready, problem orders listed and skipped → confirm → progress → completed", D, p, async (ck) => {
@@ -650,6 +703,10 @@ try {
     ck(cancel.status === 200 || cancel.status === 404, `staff cancel answered without effect (${cancel.status})`);
     await visit(p, `/demo/operations/${form.operationId}`, ck, { name: "owner: the check is still open" });
     ck(/Перевірено, чекає підтвердження/.test(await mainText(p)), "still «checked, awaiting confirmation»");
+    // Посилання на неперевірену перевірку (?operation=<id перевірки>) — звичайна сторінка з підтвердженням, а не «прогрес» без дій.
+    await visit(p, `/demo/bulk/orders.revalidate?operation=${form.operationId}`, ck, { name: "bulk page ?operation=<unconfirmed check>" });
+    ck((await p.getByRole("button", { name: "Перевірити ще раз" }).count()) === 1, "?operation=<check>: «Перевірити ще раз» is there");
+    ck((await p.locator("section.ot-card:has(.ot-card__title:text-matches('Прогрес операції'))").count()) === 0, "?operation=<check>: no progress card");
     // Власник скасовує свою перевірку (той самий актор).
     const own = await postForm(ownerCtx, `/demo/operations/${form.operationId}`, { intent: "cancel" });
     ck(own.status === 200, `owner cancels own check (${own.status})`);
@@ -687,6 +744,25 @@ try {
             ck(fit.ok, `${url}: «Масові дії» wraps within ${ph.w} px, buttons ≥ 24 px tall (${JSON.stringify(fit.bad ?? fit.reason ?? [])})`);
           }
         });
+        if (ph.w === 320 && role === "owner") {
+          await step("phone 320: the whole list is shown before confirming, «Не включати» works, nothing overflows", M, m, async (ck) => {
+            await visit(m, "/demo/bulk/orders.revalidate", ck, { name: "orders.revalidate (phone 320)" });
+            const button = m.getByRole("button", { name: /Перевірити замовлення \((\d+)\)/ });
+            await button.waitFor({ timeout: ACTION_TIMEOUT * 2 });
+            const count = num((await button.innerText()).match(/\((\d+)\)/)?.[1]);
+            const listed = await confirmListNumbers(m);
+            ck(count > 0 && listed.length === count, `all ${count} orders of the list are shown (${listed.length})`);
+            const link = m.locator(`main a[aria-label="Не включати ${listed[0]} до цього списку"]`);
+            await link.scrollIntoViewIfNeeded();
+            await link.tap();
+            await m.waitForURL(/[?&]exclude=/, { timeout: ACTION_TIMEOUT });
+            ck(await waitConfirmCount(m, /Перевірити замовлення/, count - 1), `after «Не включати» the button binds ${count - 1}`);
+            const h = await hOverflow(m);
+            ck(h.ok, `the list fits 320 px (${h.scrollWidth}/${h.clientWidth})`);
+            const small = await smallTapTargets(m);
+            ck(small.length === 0, `tap targets ≥ 24 px (${small.length} small)`);
+          });
+        }
         if (ph.w === 390 && role === "owner") {
           await step("phone 390: full re-check flow on the phone (check → confirm → progress → result)", M, m, async (ck) => {
             await visit(m, "/demo/bulk/orders.revalidate", ck, { name: "orders.revalidate (phone)" });

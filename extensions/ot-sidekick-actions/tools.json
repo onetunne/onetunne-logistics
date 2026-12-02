@@ -7,7 +7,7 @@
       "type": "object",
       "properties": {
         "status": {
-          "description": "Order status codes (any of).",
+          "description": "Order status codes (any of). For waybills for paid orders or orders waiting for a waybill, omit status: the default scope (paid, awaiting_review, needs_correction) keeps re-checked orders.",
           "minItems": 1,
           "maxItems": 5,
           "type": "array",

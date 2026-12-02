@@ -36,7 +36,12 @@ const messages: MessageModule = {
     "bulkOp.filter.to": "Оформлено до {date}",
     "bulkOp.filter.priority": "Пріоритет: {priority}",
     "bulkOp.filter.delay": "Затримка: {delay}",
-    "bulkOp.filter.excluded": "Виключено вручну: {list}",
+    "bulkOp.filter.excluded": "Виключено вручну:",
+    "bulkOp.exclude.undo": "Повернути {number}",
+    "bulkOp.exclude.undoLabel": "Повернути {number} до списку",
+    "bulkOp.exclude.link": "Не включати",
+    "bulkOp.exclude.linkLabel": "Не включати {number} до цього списку",
+    "bulkOp.exclude.limit": "Виключено найбільше можливих ({max}) замовлень — щоб прибрати ще, звузьте фільтр.",
     "bulkOp.filter.invalid": "Фільтр у посиланні недійсний — масову дію не підготовлено. Відкрийте посилання ще раз або змініть фільтр.",
     "bulkOp.delay.waiting_waybill": "довго без накладної",
     "bulkOp.delay.waiting_handover": "накладна є, довго не передано",
@@ -56,6 +61,11 @@ const messages: MessageModule = {
     "bulkOp.hint.revalidateFirst":
       "Оплачені замовлення ще не перевірені: накладну створюють лише для замовлень «Очікує перевірки». Спершу виконайте масову перевірку.",
     "bulkOp.hint.revalidateLink": "Масова перевірка цих замовлень",
+    "bulkOp.hint.statusNeverReady":
+      "З цим фільтром статусу накладні не створити: накладну створюють лише для замовлень «Очікує перевірки» (масова перевірка переводить у цей статус оплачені замовлення без проблем).",
+    "bulkOp.hint.allAwaitingWaybill": "Усі замовлення, що чекають накладну (той самий фільтр без статусу)",
+    "bulkOp.hint.next": "Далі:",
+    "bulkOp.hint.nextWaybills": "Створити накладні для перевірених",
     "bulkOp.hint.carrierNotConfigured":
       "Перевізник у цьому середовищі не створює накладних (у робочому режимі — доки власник окремо не дозволить створення). Підтвердження недоступне.",
 
@@ -66,11 +76,13 @@ const messages: MessageModule = {
     "bulkOp.col.status": "Статус",
     "bulkOp.col.reason": "Причина",
     "bulkOp.col.result": "Результат",
+    "bulkOp.col.action": "Дія",
 
     "bulkOp.confirm.title": "Підтвердження",
     "bulkOp.confirm.help":
       "Підтверджується саме цей список ({count}). Перевірка дійсна до {expires}; після — потрібна нова. Під час обробки кожне замовлення перевіряється ще раз; проблемні пропускаються.",
     "bulkOp.confirm.preparing": "Готуємо список для підтвердження…",
+    "bulkOp.confirm.list": "Замовлення цього списку ({count})",
     "bulkOp.confirm.recheck": "Перевірити ще раз",
     "bulkOp.confirm.digest": "Відбиток списку: {digest}",
     "bulkOp.confirm.button.waybills.create": "Створити накладні ({count})",
@@ -95,6 +107,7 @@ const messages: MessageModule = {
     "bulkOp.progress.polling": "Оновлюється автоматично.",
     "bulkOp.progress.demoPump": "Демо: замовлення обробляються під час оновлення сторінки (по {count} за раз).",
     "bulkOp.progress.startedBy": "Запустив: {role}",
+    "bulkOp.progress.previewedBy": "Перевірив (не підтверджено): {role}",
     "bulkOp.progress.createdAt": "Перевірено: {time}",
     "bulkOp.progress.startedAt": "Почато: {time}",
     "bulkOp.progress.finishedAt": "Завершено: {time}",
@@ -224,7 +237,12 @@ const messages: MessageModule = {
     "bulkOp.filter.to": "Placed until {date}",
     "bulkOp.filter.priority": "Priority: {priority}",
     "bulkOp.filter.delay": "Delay: {delay}",
-    "bulkOp.filter.excluded": "Excluded by hand: {list}",
+    "bulkOp.filter.excluded": "Excluded by hand:",
+    "bulkOp.exclude.undo": "Include {number} again",
+    "bulkOp.exclude.undoLabel": "Include {number} in the list again",
+    "bulkOp.exclude.link": "Don't include",
+    "bulkOp.exclude.linkLabel": "Don't include {number} in this list",
+    "bulkOp.exclude.limit": "The maximum of {max} orders is excluded — narrow the filter to remove more.",
     "bulkOp.filter.invalid": "The filter in the link is invalid — no bulk action was prepared. Open the link again or change the filter.",
     "bulkOp.delay.waiting_waybill": "waiting long for a waybill",
     "bulkOp.delay.waiting_handover": "waybill created, not handed over for long",
@@ -244,6 +262,11 @@ const messages: MessageModule = {
     "bulkOp.hint.revalidateFirst":
       "Paid orders are not checked yet: waybills are created only for orders “Awaiting review”. Run the bulk re-check first.",
     "bulkOp.hint.revalidateLink": "Bulk re-check of these orders",
+    "bulkOp.hint.statusNeverReady":
+      "No waybills can be created with this status filter: waybills are created only for orders «Awaiting review» (the bulk re-check moves paid orders without problems to this status).",
+    "bulkOp.hint.allAwaitingWaybill": "All orders waiting for a waybill (the same filter without the status)",
+    "bulkOp.hint.next": "Next:",
+    "bulkOp.hint.nextWaybills": "Create waybills for the re-checked orders",
     "bulkOp.hint.carrierNotConfigured":
       "The carrier does not create waybills in this environment (in production — until the owner separately allows creation). Confirmation is unavailable.",
 
@@ -254,11 +277,13 @@ const messages: MessageModule = {
     "bulkOp.col.status": "Status",
     "bulkOp.col.reason": "Reason",
     "bulkOp.col.result": "Result",
+    "bulkOp.col.action": "Action",
 
     "bulkOp.confirm.title": "Confirmation",
     "bulkOp.confirm.help":
       "You confirm exactly this list ({count}). The check is valid until {expires}; after that a new check is needed. Each order is checked again while processing; problem orders are skipped.",
     "bulkOp.confirm.preparing": "Preparing the list for confirmation…",
+    "bulkOp.confirm.list": "Orders in this list ({count})",
     "bulkOp.confirm.recheck": "Check again",
     "bulkOp.confirm.digest": "List fingerprint: {digest}",
     "bulkOp.confirm.button.waybills.create": "Create waybills ({count})",
@@ -283,6 +308,7 @@ const messages: MessageModule = {
     "bulkOp.progress.polling": "Updates automatically.",
     "bulkOp.progress.demoPump": "Demo: orders are processed while this page refreshes ({count} at a time).",
     "bulkOp.progress.startedBy": "Started by: {role}",
+    "bulkOp.progress.previewedBy": "Checked (not confirmed) by: {role}",
     "bulkOp.progress.createdAt": "Checked: {time}",
     "bulkOp.progress.startedAt": "Started: {time}",
     "bulkOp.progress.finishedAt": "Finished: {time}",

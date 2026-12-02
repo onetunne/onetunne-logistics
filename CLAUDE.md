@@ -247,7 +247,7 @@ tests/            unit + інтеграційні тести (PGlite)
   (без SQL/параметрів); PostgreSQL — `jit=off` у параметрі `options` кожного з'єднання (`postgresStartupOptions`).
 - Нічого з етапу 6 не перевірено на реальному Shopify, НБУ, Nova Post чи основному магазині.
 
-## Етап 7 (Shopify Sidekick) — РЕАЛІЗОВАНО локально (S7-0…S7-5, інтеграційний раунд I-A/I-B/I-C); фінальний огляд і PR #7 — попереду
+## Етап 7 (Shopify Sidekick) — РЕАЛІЗОВАНО локально (S7-0…S7-5, інтеграційний раунд I-A/I-B/I-C, фінальний огляд); PR #7 без об'єднання
 - ПЕРШИМ прочитай `DEVELOPMENT_CHECKPOINT.md`. Гілка `claude/stage-7-sidekick`. Проєкт — `docs/stage7-design.md` (§4 маршрути,
   §5 інструменти, §6 наміри й розширення, §7 масові операції, §15 власність і правки спільних файлів, §17 НЕВІДОМО,
   §18 відхилення); рішення D1–D15 — `docs/stage7-handoffs/feasibility/decisions.md`; звіти — `docs/stage7-handoffs/` (README);
@@ -271,6 +271,12 @@ tests/            unit + інтеграційні тести (PGlite)
   `previewed → queued`; одна queued/running кожного виду (частковий унікальний індекс); ≤ 500 елементів; актор
   перечитується перед кожною частиною (`resolveShopifyActorReadOnly`); елемент — наявний ідемпотентний сервіс; «насос» демо —
   лише той самий origin. Намір: шлях сторінки не змінюється; `response.ok` — лише після підтвердження людиною.
+- Правила фінального огляду (звіти — `docs/stage7-handoffs/review/`, §18 «фінальний огляд»): «остання» масова операція —
+  лише ПІДТВЕРДЖЕНА (`confirmed_at`; перевірка, створена відкриттям сторінки, — лише за id); `?operation=` на `/bulk/:kind` —
+  лише підтверджена (`confirmedOperationIdOfKind`); панель підтвердження показує ВЕСЬ прив'язаний список
+  (`BulkPreview.readyOrders`) з «Не включати» / «Повернути» (`?exclude=`, ≤ `BULK_MAX_EXCLUDED`); посилання на створення
+  накладних — `waybillScopeFilter` (без статусів типового набору; «для оплачених» — без статусу, спершу перевірка);
+  `ot_orders_find` `noWaybill: true` — лише `PRE_HANDOVER_STATUSES` (до передачі перевізнику).
 - Команди: `npm run sidekick:tools` (`-- --check` — перевірка); НІКОЛИ не редагувати вручну `tools.json` і `*.schema.json`;
   рядки `uid` (дописує Shopify CLI) — зберігати. E2E — `npm run test:e2e:stage7` (лише демо, скидає демо-дані).
 - Тести — `tests/stage7/{commands,knowledge,endpoint,bulk,client,extensions}`, `catalog-limits`, `migration` (PGlite і

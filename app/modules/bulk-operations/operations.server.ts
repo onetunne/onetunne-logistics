@@ -183,8 +183,20 @@ export interface BulkPreview {
   scanTruncated: boolean;
   forecast: BulkCandidates["forecast"];
   sampleReadyOrderNumbers: string[];
+  /**
+   * УСІ замовлення, прив'язані до цієї перевірки (= елементи операції, ≤ BULK_MAX_ITEMS, у порядку seq) — саме той список,
+   * який покриває відбиток idsSha256 і який підтверджує людина (сторінка показує його повністю, з «Не включати»). Без
+   * персональних даних: id, номер, статус.
+   */
+  readyOrders: BulkPreviewOrder[];
   /** Заблоковані поіменно (≤ PREVIEW_BLOCKED_LIST_LIMIT, у порядку дати оформлення). */
   blocked: BulkPreviewProblem[];
+}
+
+export interface BulkPreviewOrder {
+  orderId: string;
+  orderNumber: string;
+  status: BulkBlockedCandidate["status"];
 }
 
 /** Нормалізований фільтр перегляду (номери "#…", без порожніх полів) і виключення — для збереження в рядку. */
@@ -219,6 +231,7 @@ export async function previewBulkOperation(ctx: ServiceContext, input: BulkPrevi
     scanTruncated: candidates.scanTruncated,
     forecast: candidates.forecast,
     sampleReadyOrderNumbers: items.slice(0, RESPONSE_LIST_LIMITS.sampleOrderNumbers).map((i) => i.orderNumber),
+    readyOrders: items.map(({ orderId, orderNumber, status }) => ({ orderId, orderNumber, status })),
     blocked: candidates.blocked.slice(0, PREVIEW_BLOCKED_LIST_LIMIT).map(({ orderId, orderNumber, status, code }) => ({ orderId, orderNumber, status, code })),
   };
   if (items.length === 0) return { ...base, operationId: null, idsSha256: null, expiresAt: null, version: null };
