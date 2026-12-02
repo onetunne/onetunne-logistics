@@ -200,6 +200,31 @@ describe("bot waybills", () => {
     expect(await activeShipments("#1003")).toHaveLength(0);
   });
 
+  it("«Create all» with a carrier that does not create waybills (test server without NOVA_POST_SHIPMENTS_ENABLED): the reason is the carrier, not unchecked paid orders — no «Check paid», no confirmation", async () => {
+    // Інтеграція ведучого (огляд F4): перевірка перевізника в масовому перегляді йде перед статусом, тож усі оплачені
+    // мають причину carrier_not_configured — підказка «перевірте оплачені» вводила б в оману.
+    const stub = harness(env, { carriers: createCarrierRegistry([new NovaGlobalAdapter(), ...env.ctx().carriers.list()], NOVA_GLOBAL_CODE), time: h.time });
+    const before = (await env.handle.db.select().from(messengerConfirmations)).length;
+    const o = stub.chat(owner.address);
+    await o.tap("w:all", null);
+    let m = await o.latest();
+    let text = plain(m.html);
+    expect(text).toContain("Немає замовлень, готових до накладної");
+    expect(text).toContain("NOVA_POST_SHIPMENTS_ENABLED=true");
+    expect(text).not.toContain("Оплачені замовлення спершу перевірте");
+    expect(text).not.toContain("Перевірте їх усі одразу");
+    expect(buttonsOf(m).some(([, d]) => d === "w:all:chk" || d.startsWith("cf:"))).toBe(false);
+
+    const s = stub.chat(staff.address);
+    await s.tap("w:all", null);
+    m = await s.latest();
+    text = plain(m.html);
+    expect(text).toContain("Зверніться до власника");
+    expect(text).not.toContain("NOVA_POST_SHIPMENTS_ENABLED");
+    expect(text).not.toContain("Оплачені замовлення спершу перевірте");
+    expect((await env.handle.db.select().from(messengerConfirmations)).length).toBe(before);
+  });
+
   it("bulk: preview (ready numbers, blocked by reason) → one confirmation → queued (journal target bulk_operation) → demo pump → completed", async () => {
     const sys = env.ctx(SYSTEM_ACTOR);
     for (const n of ["#1012", "#1006", "#1002"]) await validateOrderById(sys, await env.orderId(n), "manual");

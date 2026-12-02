@@ -248,13 +248,17 @@ async function createAll(req: BotRequest, args: readonly string[]): Promise<BotR
   const checkPaidBtn = checkPaidButton(req, preview);
   const checkPaidRows = checkPaidBtn ? [[checkPaidBtn]] : [];
   if (!preview.operationId || !preview.idsSha256 || preview.version === null) {
+    // Інтеграція ведучого (огляд F4): перевізник не створює накладних у цьому середовищі (тестовий сервер без
+    // NOVA_POST_SHIPMENTS_ENABLED) — причина саме в цьому, а не в неперевірених оплачених; пояснення — як на екрані розділу.
+    const adapter = req.ctx.carriers.getDefault();
+    const carrierBlocked = preview.counts.blockedByReason.some((r) => r.code === "blocked.carrier_not_configured");
+    const hint =
+      carrierBlocked && adapter
+        ? blockedReasonText(t, req.locale, req.actor, "carrier_not_configured", { carrier: carrierLabel(t, adapter) })
+        : t(checkPaidBtn ? "bot.waybills.all.checkPaidHint" : "bot.waybills.all.noneHint");
     return respond(
       req,
-      card(t("bot.waybills.all.title"), [
-        esc(t("bot.waybills.all.none")),
-        esc(t(checkPaidBtn ? "bot.waybills.all.checkPaidHint" : "bot.waybills.all.noneHint")),
-        blockedBlock,
-      ]),
+      card(t("bot.waybills.all.title"), [esc(t("bot.waybills.all.none")), esc(hint), blockedBlock]),
       [...checkPaidRows, [button(t("bot.waybills.btn.waiting"), encodeRoute(NS.orders, VERBS.orders.waiting))], [backButton(t, homeRoute()), menuButton(t)]],
       note("w.all", "refused"),
     );
