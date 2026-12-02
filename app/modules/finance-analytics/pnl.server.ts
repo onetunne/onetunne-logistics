@@ -33,6 +33,7 @@ import { loadMonthStatuses } from "~/modules/finance/core/profit-label.server";
 import { loadFinanceSettings } from "~/modules/finance/core/settings.server";
 import type { RateUsed } from "~/modules/finance/core/snapshots.server";
 import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
+import { sqlCountedTransaction } from "~/modules/order-finance/counted-transactions";
 import { COMPONENT_LINE, addEntry, addParts, addUnconverted, emptyPart, partFromRows, withCounts, type PnlColumn, type PnlPart } from "./pnl-part";
 import { bookRatesUsed, buildRateBook, convertWithBook, sqlConvertedCents, sqlRatesTable, type AnalyticsCtx, type RateBook, type RatePair } from "./rate-book.server";
 
@@ -77,11 +78,34 @@ const SQL_GP_ELIGIBLE = sql`(f.state = 'recognized' and f.profit_state in ('fina
   and coalesce(f.components -> 'revenue' ->> 'state', '') in (${list(SETTLED)})
   and coalesce(f.components -> 'cogs' ->> 'state', 'not_applicable') in (${list(SETTLED)}))`;
 
-/** Дата оплати (D-25) у SQL: перша SUCCESS SALE / CAPTURE (не тест), інакше дата оформлення (Київ). */
-export function sqlPaymentDate(orderIdExpr: SQL, placedAtExpr: SQL): SQL {
+/**
+ * Які тестові транзакції рахуються в даті оплати (огляд S5 R2-01): те саме правило, що картка, WP4 і список фінансів
+ * замовлень (order-finance/counted-transactions.ts `sqlCountedTransaction`).
+ */
+export interface PaymentDateTestRule {
+  /** Вираз orders.shopify_test ТОГО САМОГО замовлення (напр. sql`o.shopify_test`). */
+  orderTest: SQL;
+  /** Налаштування finance.includeTestOrders — уже прочитане сервісом (жодного додаткового запиту до бази). */
+  includeTestOrders: boolean;
+}
+
+/**
+ * Дата оплати (D-25) у SQL: Київ-дата першої SUCCESS SALE / CAPTURE, що РАХУЄТЬСЯ (не тестова; тестова — лише в
+ * тестовому замовленні з includeTestOrders, counted-transactions.ts), інакше дата оформлення (Київ) — як `paymentDateOf`
+ * (recognition.ts), за яким WP4 ставить fx_on виручки й комісій. Без `tests` рахуються лише не тестові транзакції
+ * (поведінка до S5); кожен виклик фінансів передає правило з налаштуваннями свого запиту.
+ */
+export function sqlPaymentDate(orderIdExpr: SQL, placedAtExpr: SQL, tests?: PaymentDateTestRule): SQL {
+  const counted = sqlCountedTransaction("t", tests?.orderTest ?? sql`false`, tests?.includeTestOrders ?? false);
   return sql`coalesce((select (min(t.processed_at) at time zone 'Europe/Kyiv')::date from order_transactions t
-      where t.order_id = ${orderIdExpr} and t.status = 'SUCCESS' and not t.test and t.kind in ('SALE', 'CAPTURE') and t.processed_at is not null),
+      where t.order_id = ${orderIdExpr} and ${counted} and t.kind in ('SALE', 'CAPTURE') and t.processed_at is not null),
     (${placedAtExpr} at time zone 'Europe/Kyiv')::date)`;
+}
+
+/** Політика дати курсу й правило тестових транзакцій живого P&L (з налаштувань, прочитаних сервісом один раз). */
+interface LiveFx {
+  policy: string;
+  includeTestOrders: boolean;
 }
 
 const BUCKET_SQL: Record<Granularity, SQL> = {
@@ -122,9 +146,10 @@ interface LiveResult {
 }
 
 /** Прогнози попередніх замовлень і «Оцінки» виручки діапазону (сирі рядки, дата курсу прогнозу). */
-async function loadForecastRows(ctx: AnalyticsCtx, input: LiveInput, policy: string) {
+async function loadForecastRows(ctx: AnalyticsCtx, input: LiveInput, fx: LiveFx) {
   const excl = input.exclude.length ? sql`and date_trunc('month', f.recognized_on::timestamp)::date not in (${sql.join(input.exclude.map((m) => sql`${m}::date`), sql`, `)})` : sql``;
-  const revenueFx = policy === "recognition_date" ? sql`f.recognized_on` : sqlPaymentDate(sql`f.order_id`, sql`o.placed_at`);
+  const revenueFx =
+    fx.policy === "recognition_date" ? sql`f.recognized_on` : sqlPaymentDate(sql`f.order_id`, sql`o.placed_at`, { orderTest: sql`o.shopify_test`, includeTestOrders: fx.includeTestOrders });
   const result = await ctx.db.execute(sql`
     select f.order_id::text as order_id, f.profit_state, f.recognized_on::text as d, fc.component, trim(fc.currency) as currency, fc.amount::text as amount, fc.basis,
       (case when fc.component in ('fees', 'revenue') then ${revenueFx} else f.recognized_on end)::text as fx
@@ -152,7 +177,7 @@ async function loadForecastRows(ctx: AnalyticsCtx, input: LiveInput, policy: str
   }));
 }
 
-async function livePnl(ctx: AnalyticsCtx, input: LiveInput, policy: string): Promise<LiveResult> {
+async function livePnl(ctx: AnalyticsCtx, input: LiveInput, fx: LiveFx): Promise<LiveResult> {
   const months = new Map<string, PnlPart>();
   const buckets = new Map<string, PnlPart>();
   const monthPart = (m: string) => {
@@ -170,7 +195,7 @@ async function livePnl(ctx: AnalyticsCtx, input: LiveInput, policy: string): Pro
     : sql``;
   const where = sql`fe.store_id = ${DEFAULT_STORE_ID} and fe.recognized_on >= ${input.from}::date and fe.recognized_on <= ${input.to}::date ${excl}`;
   const pairRows = rowsOf(await ctx.db.execute(sql`select distinct trim(fe.currency) as c, fe.fx_on::text as d from finance_entries fe where ${where}`));
-  const forecasts = await loadForecastRows(ctx, input, policy);
+  const forecasts = await loadForecastRows(ctx, input, fx);
   const pairs: RatePair[] = [...pairRows.map((r) => ({ currency: String(r.c), date: dateStr(r.d) })), ...forecasts.map((f) => ({ currency: f.currency, date: f.fx }))];
   const overall = emptyPart();
   if (pairs.length === 0) return { months, buckets, counts: overall, book: null };
@@ -406,6 +431,8 @@ export interface PnlRangeInput {
   granularity?: Granularity;
 }
 
+const liveFxOf = (settings: { fx: { rateDatePolicy: string }; includeTestOrders: boolean }): LiveFx => ({ policy: settings.fx.rateDatePolicy, includeTestOrders: settings.includeTestOrders });
+
 /** Валюти показу фінансів (валюта звітності першою). */
 export function displayCurrenciesOf(settings: { reportingCurrency: string; displayCurrencies: readonly string[] }): string[] {
   return [...new Set([settings.reportingCurrency, ...settings.displayCurrencies])].filter(isSupportedCurrency);
@@ -425,7 +452,7 @@ export async function loadPnlRange(ctx: AnalyticsCtx, input: PnlRangeInput): Pro
   const statusOf = new Map(statuses.map((s) => [s.month, s]));
   const closed = monthList.filter((m) => statusOf.get(m)?.status === "closed");
   const snaps = await loadSnapshotMonths(ctx, closed, currency);
-  const live = await livePnl(ctx, { from: range.from, to: range.to, currency, granularity, exclude: [...snaps.ok.keys()] }, settings.fx.rateDatePolicy);
+  const live = await livePnl(ctx, { from: range.from, to: range.to, currency, granularity, exclude: [...snaps.ok.keys()] }, liveFxOf(settings));
   const parts: PnlPart[] = [];
   const snapParts: PnlPart[] = [];
   const months: PnlMonthSource[] = [];
@@ -487,7 +514,7 @@ export async function loadPnlRange(ctx: AnalyticsCtx, input: PnlRangeInput): Pro
 export async function loadLivePnlTotal(ctx: AnalyticsCtx, input: { from: string; to: string; currency: string }): Promise<PnlPart> {
   requireFinance(ctx, "view");
   const settings = await loadFinanceSettings(ctx.db);
-  const live = await livePnl(ctx, { from: input.from, to: input.to, currency: input.currency, granularity: "month", exclude: [] }, settings.fx.rateDatePolicy);
+  const live = await livePnl(ctx, { from: input.from, to: input.to, currency: input.currency, granularity: "month", exclude: [] }, liveFxOf(settings));
   return withCounts(addParts([...live.months.values()]), live.counts);
 }
 

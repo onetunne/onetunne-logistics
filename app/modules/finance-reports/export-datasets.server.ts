@@ -45,7 +45,7 @@ import { loadFinanceForecast } from "~/modules/finance-analytics/forecast.server
 import { loadAutomationStats, loadLogistics } from "~/modules/finance-analytics/operations.server";
 import { loadPeriodOrders, loadProductRanking } from "~/modules/finance-analytics/orders.server";
 import { isMachineRow, partToRows } from "~/modules/finance-analytics/pnl-part";
-import { loadPnlRange } from "~/modules/finance-analytics/pnl.server";
+import { loadPnlRange, sqlPaymentDate } from "~/modules/finance-analytics/pnl.server";
 import { loadSalesDynamics } from "~/modules/finance-analytics/sales.server";
 import { deltaOf } from "~/modules/finance-analytics/views";
 import { createRateResolver, rateWindowOf, type RateFound, type RateForResult } from "~/modules/fx/rate-for.server";
@@ -436,9 +436,9 @@ async function ordersTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable<O
   const rateOpts = { mode: ctx.mode, fallbackDays: settings.fx.fallbackDays };
   const today = businessDate(ctx.now());
   const conv = sqlConvertAmount(sql`fe.amount`, sql`fe.currency`, sql`fe.fx_on`, currency, rateOpts);
-  const paymentDateSql = sql`coalesce((select (min(t.processed_at) at time zone 'Europe/Kyiv')::date from order_transactions t
-      where t.order_id = f2.order_id and t.status = 'SUCCESS' and not t.test and t.kind in ('SALE', 'CAPTURE')),
-    (o2.placed_at at time zone 'Europe/Kyiv')::date)`;
+  // Дата оплати (D-25) — те саме правило транзакцій, що рахуються, що й картка / WP4 / список (огляд S5 R2-01): тестова
+  // транзакція — лише в тестовому замовленні з includeTestOrders (налаштування вже прочитано вище — без запиту).
+  const paymentDateSql = sqlPaymentDate(sql`f2.order_id`, sql`o2.placed_at`, { orderTest: sql`o2.shopify_test`, includeTestOrders: settings.includeTestOrders });
   const revenueFxSql = settings.fx.rateDatePolicy === "recognition_date" ? sql`f2.recognized_on` : paymentDateSql;
   const fcDate = sql`(case when f2.recognized_on is null then ${today}::date when fc.component in ('fees', 'revenue') then ${revenueFxSql} else f2.recognized_on end)`;
   const fcConv = sqlConvertAmount(sql`fc.amount`, sql`fc.currency`, fcDate, currency, rateOpts);

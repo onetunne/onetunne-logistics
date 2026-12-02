@@ -191,7 +191,7 @@ tests/            unit + інтеграційні тести (PGlite)
 - Тести: `tests/stage5`, `tests/pages` (PGlite; PostgreSQL — `TEST_DATABASE_URL`, тести блокувань лише там); імітація
   Admin API — `tests/stage5/inventory-sync-fixtures.ts`. E2E — `npm run test:e2e:stage5`, лише демо.
 
-## Етап 6 (фінанси й аналітика) — РЕАЛІЗОВАНО (кроки S1–S4); попереду фінальний огляд S5 і PR #6 (S6)
+## Етап 6 (фінанси й аналітика) — РЕАЛІЗОВАНО (кроки S1–S4, виправлення огляду S5); попереду повний прогін і PR #6 (S6)
 - ПЕРШИМ прочитай `DEVELOPMENT_CHECKPOINT.md` (стан, відкриті питання, наступний крок, як відновити роботу).
   Гілка `claude/stage-6-finance-analytics`. До етапу 7 — лише з дозволу власника. Стан за пакетами — `docs/stage6-design.md`
   §24; перевірка власником — `docs/stage6-testing.md`; E2E — `npm run test:e2e:stage6` (лише демо, скидає демо-дані).
@@ -234,6 +234,11 @@ tests/            unit + інтеграційні тести (PGlite)
   кожна перевірка чек-листа на панелі ≈ +12 запитів, `computeChecklistFacts` — 11): нові запити — лише з оптимізацією.
 - Shopify: нових scope немає, фінанси лише читають. Демо-PGlite (файлова) — `shared_buffers=32MB`; `render.yaml` не
   змінювати (рекомендація `NODE_OPTIONS=--max-old-space-size=192` — у README).
+- S5 (`docs/stage6-handoffs/s5/`, §21.5): тестові транзакції — одне правило `order-finance/counted-transactions.ts` (SQL —
+  `sqlCountedTransaction`); ручний курс у закритому місяці — лише ДОДАТИ на дату без жодного курсу, з причиною (FIOP
+  `fx-rate-closed:<CUR>`); `loadProductionStats(…, { actor })` — `canFinance`, не `includeCosts`; рядок партнера — FOR NO KEY
+  UPDATE; експорт XLSX ≤ 10 000 рядків, CSV ≤ 50 000, по одному (`withExportSlot`); `jobs.last_error` — лише `jobErrorMessage`
+  (без SQL/параметрів); PostgreSQL — `jit=off` у параметрі `options` кожного з'єднання (`postgresStartupOptions`).
 - Нічого з етапу 6 не перевірено на реальному Shopify, НБУ, Nova Post чи основному магазині.
 
 ## Нотатки для наступних етапів

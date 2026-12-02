@@ -24,6 +24,7 @@ import { parseOrderComponents } from "~/modules/finance/core/states";
 import { sumConverted, type ConvertibleEntry, type UnconvertedTotal } from "~/modules/fx/convert";
 import { createRateResolver, rateWindowOf } from "~/modules/fx/rate-for.server";
 import { isForecastCounted } from "~/modules/order-finance/components";
+import { testTransactionsCounted } from "~/modules/order-finance/counted-transactions";
 import { paymentDateOf, revenueFxDateOf } from "~/modules/order-finance/recognition";
 import type { ServiceContext } from "~/server/types";
 import { summarizePerformance, type PerformanceOrder, type PerformanceSummary } from "./performance";
@@ -58,7 +59,14 @@ export async function getPartnerPerformance(ctx: Ctx, input: { partnerId: string
   if (!p) return null;
   const target = input.currency;
   const orderRows = await ctx.db
-    .select({ orderId: orderFinance.orderId, profitState: orderFinance.profitState, recognizedOn: orderFinance.recognizedOn, components: orderFinance.components, placedAt: orders.placedAt })
+    .select({
+      orderId: orderFinance.orderId,
+      profitState: orderFinance.profitState,
+      recognizedOn: orderFinance.recognizedOn,
+      components: orderFinance.components,
+      placedAt: orders.placedAt,
+      shopifyTest: orders.shopifyTest,
+    })
     .from(partnerAttributions)
     .innerJoin(orderFinance, eq(orderFinance.orderId, partnerAttributions.orderId))
     .innerJoin(orders, eq(orders.id, partnerAttributions.orderId))
@@ -95,13 +103,15 @@ export async function getPartnerPerformance(ctx: Ctx, input: { partnerId: string
         .from(orderTransactions)
         .where(inArray(orderTransactions.orderId, ids))
     : [];
-  const policy = (await loadFinanceSettings(ctx.db)).fx.rateDatePolicy;
+  const settings = await loadFinanceSettings(ctx.db);
+  const policy = settings.fx.rateDatePolicy;
   const txByOrder = new Map<string, typeof transactions>();
   for (const t of transactions) txByOrder.set(t.orderId, [...(txByOrder.get(t.orderId) ?? []), t]);
   const meta = new Map(
     orderRows.map((o) => {
       const recognizedOn = o.recognizedOn ?? input.range.to;
-      const paymentDate = paymentDateOf(txByOrder.get(o.orderId) ?? [], o.placedAt);
+      // Дата оплати — те саме правило транзакцій, що рахуються, що й картка WP4 (огляд S5 R2-01, counted-transactions.ts).
+      const paymentDate = paymentDateOf(txByOrder.get(o.orderId) ?? [], o.placedAt, testTransactionsCounted(o.shopifyTest, settings.includeTestOrders));
       return [o.orderId, { recognizedOn, revenueFx: revenueFxDateOf(policy, paymentDate, recognizedOn), components: parseOrderComponents(o.components) ?? {} }] as const;
     }),
   );

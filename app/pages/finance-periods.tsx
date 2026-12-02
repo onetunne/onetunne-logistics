@@ -18,7 +18,7 @@ import type { Locale } from "~/i18n/types";
 import { formatDateTime, formatIsoDate } from "~/lib/format";
 import { addMonths, businessDate, monthStart, parseIsoDate } from "~/lib/periods";
 import { monthLabel } from "~/modules/expenses/display";
-import { requireFinanceOr403 } from "~/modules/finance/core/access.server";
+import { canFinance, requireFinanceOr403 } from "~/modules/finance/core/access.server";
 import { financeLabelKeys } from "~/modules/finance/core/labels";
 import { allowedConfirmValues, CONFIRM_ITEMS, type ChecklistItemResult } from "~/modules/finance/periods/checklist";
 import { closeMonth, confirmMonthItems, getMonthOverview, listFinanceMonths, reopenMonth } from "~/modules/finance/periods/periods.server";
@@ -35,8 +35,16 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const iso = parseIsoDate(/^\d{4}-\d{2}$/.test(raw) ? `${raw}-01` : raw);
   const month = iso ? monthStart(iso) : addMonths(monthStart(today), -1);
   const [months, overview] = await Promise.all([listFinanceMonths(ctx, { count: 12 }), getMonthOverview(ctx, month)]);
-  return { demo: ctx.mode === "demo", today, month, months, overview };
+  // Посилання «Фінанси → Курси» біля ■ «Є курси…» — лише тому, хто може ввести курс (власник, finance.manage).
+  return { demo: ctx.mode === "demo", today, month, months, overview, canManageRates: canFinance(ctx.actor, "manage") };
 }
+
+/**
+ * Куди веде пункт ■ «Є курси для всіх валют показу», коли він блокує закриття (S5, запит P3b R1-00): сторінка
+ * «Фінанси → Курси» — там картка «Курси, потрібні записам відкритих місяців» (дата, валюта, «Ввести вручну»). Картка
+ * поки без id — посилання веде на сторінку (див. REQUESTS I1); шлях монтується через useHref (/demo/* або /app/*).
+ */
+const RATES_NEEDED_PATH = "/finance/rates";
 
 type PeriodsActionResult = ActionResult & { intent?: string };
 
@@ -208,6 +216,7 @@ function itemDetail(i: ChecklistItemResult, t: TFunction): string | null {
 }
 
 function MonthCard({ data, t, locale }: SectionProps) {
+  const href = useHref();
   const o = data.overview;
   const c = o.checklist;
   const closed = o.status === "closed";
@@ -248,6 +257,14 @@ function MonthCard({ data, t, locale }: SectionProps) {
                   {itemDetail(i, t) ? (
                     <Text as="p" variant="body-sm" tone="subdued">
                       {itemDetail(i, t)}
+                    </Text>
+                  ) : null}
+                  {i.item === "rates_for_display_currencies" && i.status === "blocked" && data.canManageRates ? (
+                    <Text as="p" variant="body-sm">
+                      {t("financeExpenses.checklistLink.ratesHint")}{" "}
+                      <a className="ot-link" href={href(RATES_NEEDED_PATH)} data-checklist-link="rates">
+                        {t("financeExpenses.checklistLink.rates")}
+                      </a>
                     </Text>
                   ) : null}
                 </li>

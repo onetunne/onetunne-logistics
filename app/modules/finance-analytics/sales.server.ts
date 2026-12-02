@@ -9,11 +9,14 @@
  * `finance.includeTestOrders`. Це НЕ P&L (облік періоду — за датою визнання).
  * «Оплачено, ще не відвантажено»: оплачені, не скасовані, не визнані замовлення — кількість + Σ чистих продажів (стан
  * «Прогноз», довідково, ніколи не в P&L).
+ * «Оплачено» і дата оплати — за ОДНИМ правилом транзакцій, що рахуються (order-finance/counted-transactions.ts, огляд
+ * S5 R2-01): тестова транзакція — лише в тестовому замовленні з includeTestOrders (тестовий магазин, Bogus Gateway).
  */
 import { sql } from "drizzle-orm";
 import { bucketKey, bucketsFor, type Granularity } from "~/lib/periods";
 import { requireFinance } from "~/modules/finance/core/access.server";
 import { loadFinanceSettings } from "~/modules/finance/core/settings.server";
+import { sqlCountedTransaction } from "~/modules/order-finance/counted-transactions";
 import { averageMinor, bestWorst, quantumOf } from "./metrics";
 import { displayCurrenciesOf, rowsOf, sqlPaymentDate } from "./pnl.server";
 import { buildRateBook, sqlConvertedCents, sqlRatesTable, type AnalyticsCtx } from "./rate-book.server";
@@ -60,7 +63,7 @@ export async function loadSalesDynamics(ctx: AnalyticsCtx, input: { from: string
   const includeTest = settings.includeTestOrders;
   const placed = sql`(o.placed_at at time zone 'Europe/Kyiv')::date`;
   const sel = sql`sel as (
-    select o.id as order_id, ${placed} as placed, f.recognized_at, ${sqlPaymentDate(sql`o.id`, sql`o.placed_at`)} as pay
+    select o.id as order_id, ${placed} as placed, f.recognized_at, ${sqlPaymentDate(sql`o.id`, sql`o.placed_at`, { orderTest: sql`o.shopify_test`, includeTestOrders: includeTest })} as pay
     from orders o left join order_finance f on f.order_id = o.id
     where ${placed} >= ${input.from}::date and ${placed} <= ${input.to}::date ${includeTest ? sql`` : sql`and not o.shopify_test`}
   ),
@@ -148,10 +151,10 @@ export async function loadPaidNotShipped(ctx: AnalyticsCtx, input: { currency: s
   const currency = displayCurrenciesOf(settings).includes(input.currency) ? input.currency : settings.reportingCurrency;
   const includeTest = settings.includeTestOrders;
   const sel = sql`sel as (
-    select o.id as order_id, ${sqlPaymentDate(sql`o.id`, sql`o.placed_at`)} as pay
+    select o.id as order_id, ${sqlPaymentDate(sql`o.id`, sql`o.placed_at`, { orderTest: sql`o.shopify_test`, includeTestOrders: includeTest })} as pay
     from order_finance f join orders o on o.id = f.order_id
     where f.store_id = 'default' and f.state = 'open' and o.status <> 'cancelled' and o.cancelled_at is null ${includeTest ? sql`` : sql`and not o.shopify_test`}
-      and exists (select 1 from order_transactions t where t.order_id = o.id and t.status = 'SUCCESS' and not t.test and t.kind in ('SALE', 'CAPTURE'))
+      and exists (select 1 from order_transactions t where t.order_id = o.id and ${sqlCountedTransaction("t", sql`o.shopify_test`, includeTest)} and t.kind in ('SALE', 'CAPTURE'))
   ),
   s as (
     select os.order_id, os.total_amount - os.total_tax as net, trim(os.currency) as currency, sel.pay

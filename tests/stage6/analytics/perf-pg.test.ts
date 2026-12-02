@@ -3,6 +3,9 @@
  * 20 000 замовлень і 200 000+ записів журналу (вигадані, масова вставка generate_series), курси НБУ на кожен день.
  * Міряє панель «Фінанси» (місяць і рік), віджет «Головної», вкладки «Аналітики» й buildReportData; перевіряє, що кількість
  * SQL-запитів не залежить від кількості замовлень (немає N+1 — агрегація GROUP BY у базі). Числа — у звіті (stderr).
+ * S5 (R8-29, запит P5b): список «Фінанси → Замовлення» (listOrderFinance) — 30 днів у UAH і рік у EUR (конвертація
+ * кожного рядка прогнозу / запису — найважчий шлях) з бюджетом часу із запасом для спільного контейнера на 4 CPU
+ * (виміряно з jit=off: ≈ 0,3 с і ≈ 9 с) і сталою кількістю запитів.
  */
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -15,6 +18,7 @@ import { loadPnlRange } from "~/modules/finance-analytics/pnl.server";
 import { buildReportData } from "~/modules/finance-analytics/report-data.server";
 import { loadSalesDynamics } from "~/modules/finance-analytics/sales.server";
 import { getMonthOverview, listFinanceMonths } from "~/modules/finance/periods/periods.server";
+import { listOrderFinance } from "~/modules/order-finance/list.server";
 import type { ServiceContext } from "~/server/types";
 import { OWNER, openTestDatabase } from "../../helpers";
 import { insertProduct } from "../../stage5/helpers";
@@ -159,4 +163,20 @@ describe.skipIf(!PG)("WP8 performance on PostgreSQL (20 000 orders, 200 000+ ent
     }
     expect(results[0]!.ms).toBeLessThan(10_000);
   }, 600_000);
+
+  it("«Фінанси → Замовлення» (listOrderFinance): 30 days in UAH ≤ 3 s, a year in EUR ≤ 30 s, a constant number of queries", async () => {
+    const days30 = await time("orders list 30 days UAH", () => listOrderFinance(ctx(), { currency: "UAH", from: "2026-10-22", to: TODAY }));
+    const yearEur = await time("orders list year EUR", () => listOrderFinance(ctx(), { currency: "EUR", from: "2026-01-01", to: TODAY }));
+    // Не порожньо: ≈ 1 800 замовлень за 30 днів, ≈ 20 000 за рік; сторінка заповнена, суми у валюті показу.
+    expect(days30.value.total).toBeGreaterThan(1_500);
+    expect(yearEur.value.total).toBeGreaterThan(18_000);
+    expect(days30.value.rows.length).toBe(days30.value.pageSize);
+    expect(yearEur.value.currency).toBe("EUR");
+    expect(yearEur.value.rows.some((r) => r.profit !== null)).toBe(true);
+    expect(days30.ms).toBeLessThan(3_000);
+    expect(yearEur.ms).toBeLessThan(30_000);
+    // Кількість запитів не залежить від обсягу (немає N+1): 30 днів і рік — те саме число, і воно мале.
+    expect(yearEur.queries).toBe(days30.queries);
+    expect(days30.queries).toBeLessThanOrEqual(5);
+  }, 120_000);
 });
