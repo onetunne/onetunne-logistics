@@ -247,7 +247,7 @@ tests/            unit + інтеграційні тести (PGlite)
   (без SQL/параметрів); PostgreSQL — `jit=off` у параметрі `options` кожного з'єднання (`postgresStartupOptions`).
 - Нічого з етапу 6 не перевірено на реальному Shopify, НБУ, Nova Post чи основному магазині.
 
-## Етап 7 (Shopify Sidekick) — РЕАЛІЗОВАНО локально (S7-0…S7-5, інтеграційний раунд I-A/I-B/I-C, фінальний огляд); PR #7 без об'єднання
+## Етап 7 (Shopify Sidekick) — РЕАЛІЗОВАНО локально (S7-0…S7-5, інтеграційний раунд I-A/I-B/I-C, фінальний огляд); PR #7 без об'єднання — очікує перевірки власником
 - ПЕРШИМ прочитай `DEVELOPMENT_CHECKPOINT.md`. Гілка `claude/stage-7-sidekick`. Проєкт — `docs/stage7-design.md` (§4 маршрути,
   §5 інструменти, §6 наміри й розширення, §7 масові операції, §15 власність і правки спільних файлів, §17 НЕВІДОМО,
   §18 відхилення); рішення D1–D15 — `docs/stage7-handoffs/feasibility/decisions.md`; звіти — `docs/stage7-handoffs/` (README);
