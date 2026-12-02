@@ -191,7 +191,7 @@ tests/            unit + інтеграційні тести (PGlite)
 - Тести: `tests/stage5`, `tests/pages` (PGlite; PostgreSQL — `TEST_DATABASE_URL`, тести блокувань лише там); імітація
   Admin API — `tests/stage5/inventory-sync-fixtures.ts`. E2E — `npm run test:e2e:stage5`, лише демо.
 
-## Етап 6 (фінанси й аналітика) — РЕАЛІЗОВАНО (кроки S1–S5, доопрацювання S5c і S5d); попереду повний прогін і PR #6 (S6)
+## Етап 6 (фінанси й аналітика) — РЕАЛІЗОВАНО (кроки S1–S5, доопрацювання S5c і S5d; повний прогін і E2E після S5 — §24.3); PR #6 (S6) без об'єднання
 - ПЕРШИМ прочитай `DEVELOPMENT_CHECKPOINT.md` (стан, відкриті питання, наступний крок, як відновити роботу).
   Гілка `claude/stage-6-finance-analytics`. До етапу 7 — лише з дозволу власника. Стан за пакетами — `docs/stage6-design.md`
   §24; перевірка власником — `docs/stage6-testing.md`; E2E — `npm run test:e2e:stage6` (лише демо, скидає демо-дані; частини — `E2E_ONLY=…,s5d`).
