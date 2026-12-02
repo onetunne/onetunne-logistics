@@ -3,7 +3,8 @@
  * Раніше ensureJobWorker викликався один раз (entry.server): збій → обробник не запускався до перезапуску сервера,
  * хоча після відновлення бази запити й /healthz уже успішні (webhooks накопичувалися в jobs без обробки).
  * Тепер — повтор із затримкою (5 с, удвічі більша, до 5 хв); цикл обробника запускається рівно один раз.
- * Мережевих запитів немає: база, Shopify і всі планувальники підмінено.
+ * Мережевих запитів немає: база, Shopify і всі планувальники підмінено (етап 7 — також щоденне очищення журналу команд
+ * `scheduleCommandsPurge`: без підміни справжній enqueueJob на фіктивній базі кидав TypeError і старт повторювався).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -30,6 +31,7 @@ const schedules = {
   scheduleCollectionsSyncCheck: vi.fn(async () => {}),
   scheduleFulfillmentRefreshCheck: vi.fn(async () => {}),
   ensureFinanceSchedules: vi.fn(async () => {}),
+  scheduleCommandsPurge: vi.fn(async () => true),
 };
 
 vi.mock("~/db/client.server", async (importOriginal) => ({
@@ -76,6 +78,10 @@ vi.mock("~/modules/shopify-sync/fulfillment-refresh.server", async (importOrigin
 vi.mock("~/modules/finance/jobs.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/modules/finance/jobs.server")>()),
   ensureFinanceSchedules: schedules.ensureFinanceSchedules,
+}));
+vi.mock("~/modules/bulk-operations/jobs.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/bulk-operations/jobs.server")>()),
+  scheduleCommandsPurge: schedules.scheduleCommandsPurge,
 }));
 
 const g = globalThis as unknown as { __otProdRuntimeInit?: unknown };
