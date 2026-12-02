@@ -29,7 +29,14 @@ vi.mock("~/server/context.server", () => ({
   },
 }));
 
-const FORGED = makeActor({ id: "forged", displayName: "Forged", role: "staff", overrides: { grant: ["finance.view", "finance.manage"] } });
+// Справжній підроблений актор (S3, WP12b-1): роль staff + фінансові дозволи напряму — resolvePermissions
+// відкидає owner-only grant, тому makeActor(...grant) дає звичайного працівника.
+const FORGED = ((a: ReturnType<typeof makeActor>) => ({
+  ...a,
+  permissions: new Set([...a.permissions, "finance.view" as const, "finance.manage" as const]),
+}))(
+  makeActor({ id: "forged", displayName: "Forged", role: "staff", overrides: { grant: ["finance.view", "finance.manage"] } }),
+);
 const NO_WAREHOUSE = makeActor({ id: "no-wh", displayName: "No warehouse", role: "staff", overrides: { revoke: ["warehouse.view"] } });
 const NOW = new Date("2026-11-20T09:00:00Z");
 const ORIGIN = "https://logistics.example.com";

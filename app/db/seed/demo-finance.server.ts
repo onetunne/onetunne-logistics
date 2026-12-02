@@ -23,8 +23,10 @@
  * + таблиці етапів 1–5). Дати — від ctx.now() за Києвом.
  *
  * Місяці: M0 — поточний, M1 — минулий (відкритий: «Можна закрити» або перелік того, чого бракує), M2 — позаминулий
- * (дані повні: усі його замовлення `final`, підтвердження чек-листа внесено; ЗАКРИТТЯ зі знімками — крок S4 WP11b,
- * останнім ідемпотентним кроком після confirmMonthItems).
+ * (дані повні: усі його замовлення `final`, підтвердження чек-листа внесено) — ЗАКРИТИЙ останнім ідемпотентним кроком
+ * (WP11b, §19 п. 13–14): справжнє закриття WP6 closeMonth (остаточні знімки в КОЖНІЙ валюті показу через WP8
+ * buildReportData, «Чистий прибуток») і один знімок, збережений вручну (ядро saveReportSnapshot, source = manual). Демо-
+ * база, заповнена до цього кроку, отримує закриття свого позаминулого місяця один раз (позначка кроку `close`).
  *
  * Тести: фінансові демо-дані засіваються в демо-режимі застосунку завжди; у Vitest — лише на явний запит
  * (`DEMO_FINANCE_SEED_ENV` = "1"): тести інших пакетів засівають власні курси й факти на ті самі місяці
@@ -35,6 +37,8 @@ import type { DbOrTx, Tx } from "~/db/client.server";
 import {
   auditLog,
   carrierInvoices,
+  financeChangeLog,
+  financeReportSnapshots,
   inventoryBalances,
   inventoryMovements,
   orderDisputes,
@@ -59,6 +63,8 @@ import {
 } from "~/db/schema";
 import { makeActor, SYSTEM_ACTOR, type Actor } from "~/domain/permissions";
 import { testCarrierReportedCost, TEST_CARRIER_CODE } from "~/integrations/carriers/test-carrier";
+import { DomainError } from "~/lib/errors";
+import { logger } from "~/lib/logger.server";
 import { fromMinor, toMinor } from "~/lib/money";
 import { addDays, addMonths, businessDate, monthEnd, monthStart } from "~/lib/periods";
 import { writeAudit } from "~/modules/audit/audit.server";
@@ -71,9 +77,11 @@ import { reconcileOrder, type ReconcileSale, type ReconcileTransaction } from "~
 import { emptySnapshot, type OrderShopifySnapshot, type StoredMoney } from "~/modules/finance-sync/snapshot";
 import type { SeedDemoFinance } from "~/modules/finance/core/contracts";
 import { lockFinanceOrders } from "~/modules/finance/core/locks.server";
-import { saveFinanceSettings } from "~/modules/finance/core/settings.server";
+import { loadFinanceSettings, saveFinanceSettings } from "~/modules/finance/core/settings.server";
+import { saveReportSnapshot } from "~/modules/finance/core/snapshots.server";
 import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
-import { confirmMonthItems } from "~/modules/finance/periods/periods.server";
+import { closeMonth, confirmMonthItems, loadPeriodRow } from "~/modules/finance/periods/periods.server";
+import { buildReportData } from "~/modules/finance-analytics/report-data.server";
 import { createFxConversion } from "~/modules/fx/conversions.server";
 import { seedDemoRates } from "~/modules/fx/demo-rates.server";
 import { convertAmount, UAH_SCALED_RATE } from "~/modules/fx/convert";
@@ -1325,6 +1333,113 @@ async function seedCostingPhase(ctx: Ctx, list: readonly DemoOrder[], cal: DemoC
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Крок 13. Закритий позаминулий місяць і знімки (§19 п. 13–14, §3.4, §13.1) — WP11b
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Крок `demo.finance_step` «закриття демо-місяця» (один раз на демо-базу, зокрема для бази, заповненої до кроку). */
+export const DEMO_FINANCE_CLOSE_STEP = "close";
+
+/** Причина підтверджень чек-листа демо (за нею закриття знаходить місяць демо-бази, заповненої до кроку закриття). */
+export const DEMO_CONFIRM_REASON = "(демо) витрати місяця внесено";
+
+export interface DemoCloseResult {
+  month: string;
+  /** Місяць закрито в цьому виклику (false — уже був закритий або закриття відмовлено). */
+  closedNow: boolean;
+  /** Стан місяця після кроку. */
+  status: "open" | "closed";
+  /** «Чистий прибуток» (finance_periods.net_profit_eligible) після кроку. */
+  netProfitEligible: boolean;
+  /** Остаточних знімків місяця (по одному на валюту показу) після кроку. */
+  finalSnapshots: number;
+  /** Знімок, збережений вручну, створено в цьому виклику. */
+  manualSnapshotNow: boolean;
+  /** Код відмови закриття (DomainError), якщо місяць не вдалося закрити, — демо працює далі, журнал — warn. */
+  refusal: string | null;
+}
+
+async function monthSnapshotCounts(db: DbOrTx, month: string): Promise<{ final: number; manual: number }> {
+  const rows = await db
+    .select({ isFinal: financeReportSnapshots.isFinal, source: financeReportSnapshots.source })
+    .from(financeReportSnapshots)
+    .where(and(eq(financeReportSnapshots.storeId, DEFAULT_STORE_ID), eq(financeReportSnapshots.kind, "month"), eq(financeReportSnapshots.periodFrom, month)));
+  return { final: rows.filter((r) => r.isFinal).length, manual: rows.filter((r) => r.source === "manual").length };
+}
+
+/**
+ * Закриває місяць демо СПРАВЖНІМ сервісом WP6 (closeMonth: чек-лист ■, остаточні знімки в кожній валюті показу —
+ * WP8 buildReportData, «Чистий прибуток», якщо всі ☐ підтверджено) і додає ОДИН знімок звіту місяця, збережений вручну
+ * (як кнопка «Зберегти звіт»: buildReportData + ядро saveReportSnapshot, source = manual, не остаточний; валюта
+ * звітності). Ідемпотентно: закриття — лише якщо місяць ще не закритий; ручний знімок — лише якщо закритий і ручного ще
+ * немає (повторне заповнення не додає версій). Відмова закриття (DomainError, напр. чек-лист змінено в старій демо-базі)
+ * не зупиняє демо: журнал warn, позначка кроку з кодом відмови (повтору немає).
+ */
+async function seedClosedMonth(ctx: Ctx, month: string): Promise<DemoCloseResult> {
+  const db = ctx.db;
+  const owner = ownerCtx(ctx);
+  let closedNow = false;
+  let refusal: string | null = null;
+  if ((await loadPeriodRow(db, month))?.status !== "closed") {
+    try {
+      await closeMonth(owner, { month });
+      closedNow = true;
+    } catch (e) {
+      if (!(e instanceof DomainError)) throw e;
+      refusal = e.code;
+      logger.warn("demo.finance_close_refused", { month, code: e.code });
+    }
+  }
+  const row = await loadPeriodRow(db, month);
+  let manualSnapshotNow = false;
+  if (row?.status === "closed" && (await monthSnapshotCounts(db, month)).manual === 0) {
+    await db.transaction(async (tx) => {
+      const settings = await loadFinanceSettings(tx);
+      const reportCtx: Ctx = { ...owner, db: tx as unknown as Ctx["db"] };
+      const built = await buildReportData(reportCtx, { kind: "month", period: { from: month, to: monthEnd(month) }, reportingCurrency: settings.reportingCurrency });
+      await saveReportSnapshot(tx, DEMO_FINANCE_OWNER, {
+        kind: "month",
+        periodFrom: month,
+        periodTo: monthEnd(month),
+        reportingCurrency: settings.reportingCurrency,
+        source: "manual",
+        isFinal: false,
+        schemaVersion: built.data.schemaVersion,
+        data: built.data,
+        ratesUsed: built.ratesUsed,
+      });
+    });
+    manualSnapshotNow = true;
+  }
+  const counts = await monthSnapshotCounts(db, month);
+  if (!(await isDemoFinanceStepDone(db, DEMO_FINANCE_CLOSE_STEP))) {
+    await writeAudit(db, SYSTEM_ACTOR, DEMO_FINANCE_STEP_ACTION, { type: "system" }, { step: DEMO_FINANCE_CLOSE_STEP, closed: row?.status === "closed", refusal });
+  }
+  return {
+    month,
+    closedNow,
+    status: row?.status === "closed" ? "closed" : "open",
+    netProfitEligible: row?.netProfitEligible ?? false,
+    finalSnapshots: counts.final,
+    manualSnapshotNow,
+    refusal,
+  };
+}
+
+/**
+ * Місяць, підтверджений заповненням демо (найдавніше підтвердження чек-листа демо-власником із причиною демо), — для
+ * демо-бази, заповненої до кроку закриття (дати демо відносні до моменту ТОГО заповнення, тож позаминулий місяць — свій).
+ */
+async function demoConfirmedMonth(db: DbOrTx): Promise<string | null> {
+  const [row] = await db
+    .select({ month: financeChangeLog.entityId })
+    .from(financeChangeLog)
+    .where(and(eq(financeChangeLog.entityType, "period"), eq(financeChangeLog.action, "confirm"), eq(financeChangeLog.actorId, DEMO_OWNER_ID), eq(financeChangeLog.reason, DEMO_CONFIRM_REASON)))
+    .orderBy(asc(financeChangeLog.id))
+    .limit(1);
+  return row?.month ?? null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Головна процедура
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1333,12 +1448,23 @@ export interface DemoFinanceSeedResult {
   orders: number;
   shipments: number;
   invoice: DemoInvoiceDocs | null;
+  /** Крок закриття позаминулого місяця в цьому виклику (null — не виконувався: уже виконаний або демо не засівається). */
+  close: DemoCloseResult | null;
 }
 
 export async function seedDemoFinanceDetailed(ctx: ServiceContext): Promise<DemoFinanceSeedResult> {
-  const skip = { seeded: false, orders: 0, shipments: 0, invoice: null };
+  const skip: DemoFinanceSeedResult = { seeded: false, orders: 0, shipments: 0, invoice: null, close: null };
   if (ctx.mode !== "demo" || !demoFinanceSeedEnabled()) return skip;
-  if (await isDemoFinanceSeeded(ctx.db)) return skip;
+  if (await isDemoFinanceSeeded(ctx.db)) {
+    // Демо-база, заповнена до кроку закриття (WP11a): закриття її позаминулого місяця — один раз.
+    if (await isDemoFinanceStepDone(ctx.db, DEMO_FINANCE_CLOSE_STEP)) return skip;
+    const month = await demoConfirmedMonth(ctx.db);
+    if (!month) {
+      await writeAudit(ctx.db, SYSTEM_ACTOR, DEMO_FINANCE_STEP_ACTION, { type: "system" }, { step: DEMO_FINANCE_CLOSE_STEP, closed: false, refusal: "no_demo_month" });
+      return skip;
+    }
+    return { ...skip, close: await seedClosedMonth(ctx, month) };
+  }
   const list = await loadDemoOrders(ctx.db);
   if (list.length === 0) return skip;
   const cal = demoCalendar(ctx.now());
@@ -1412,25 +1538,31 @@ export async function seedDemoFinanceDetailed(ctx: ServiceContext): Promise<Demo
   // рахунку, до наступної синхронізації замовлення (тест «re-syncing every order changes no numbers»).
   await db.transaction((tx) => syncOrderFinanceMany(tx, SYSTEM_ACTOR, list.map((o) => o.id), { now: cal.now }));
 
-  // 12. Позаминулий місяць: підтвердження чек-листа (податки внесено, упаковку обліковано загальною сумою тощо). Закриття
-  // зі знімками в кожній валюті показу — крок S4 (WP11b), наступним ідемпотентним кроком.
-  await confirmMonthItems(ownerCtx(ctx), {
-    month: cal.m2,
-    values: {
-      advertising: "entered",
-      payment_fees: "entered",
-      platform_fees: "entered",
-      salaries: "none_this_month",
-      rent_services: "entered",
-      taxes_company: "entered",
-      other_expenses: "entered",
-      packaging_total_accounted: "entered",
-    },
-    reason: "(демо) витрати місяця внесено",
-  });
+  // 12. Позаминулий місяць: підтвердження чек-листа (податки внесено, упаковку обліковано загальною сумою тощо) — поки
+  // місяць відкритий (повтор після збою між закриттям і позначкою заповнення: закритий місяць підтверджень не приймає).
+  if ((await loadPeriodRow(db, cal.m2))?.status !== "closed") {
+    await confirmMonthItems(ownerCtx(ctx), {
+      month: cal.m2,
+      values: {
+        advertising: "entered",
+        payment_fees: "entered",
+        platform_fees: "entered",
+        salaries: "none_this_month",
+        rent_services: "entered",
+        taxes_company: "entered",
+        other_expenses: "entered",
+        packaging_total_accounted: "entered",
+      },
+      reason: DEMO_CONFIRM_REASON,
+    });
+  }
 
-  await writeAudit(db, SYSTEM_ACTOR, DEMO_FINANCE_SEEDED_ACTION, { type: "system" }, { orders: list.length, shipments: plans.length });
-  return { seeded: true, orders: list.length, shipments: plans.length, invoice };
+  // 13. Закриття позаминулого місяця (остаточні знімки в кожній валюті показу, «Чистий прибуток») і один знімок,
+  // збережений вручну — ОСТАННІМ кроком: усі записи місяця вже проведено.
+  const close = await seedClosedMonth(ctx, cal.m2);
+
+  await writeAudit(db, SYSTEM_ACTOR, DEMO_FINANCE_SEEDED_ACTION, { type: "system" }, { orders: list.length, shipments: plans.length, monthClosed: close.status === "closed" });
+  return { seeded: true, orders: list.length, shipments: plans.length, invoice, close };
 }
 
 export const seedDemoFinance: SeedDemoFinance = async (ctx: ServiceContext): Promise<void> => {

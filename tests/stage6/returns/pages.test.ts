@@ -42,12 +42,19 @@ const VIEW_ONLY = makeActor({
   role: "staff",
   overrides: { revoke: ["orders.edit"] },
 });
-const FORGED = makeActor({
+// Справжній підроблений актор (S3, WP12b-1): роль staff + фінансові дозволи напряму — resolvePermissions
+// відкидає owner-only grant, тому makeActor(...grant) дає звичайного працівника.
+const FORGED = ((a: ReturnType<typeof makeActor>) => ({
+  ...a,
+  permissions: new Set([...a.permissions, "finance.view" as const, "finance.manage" as const]),
+}))(
+  makeActor({
   id: "forged",
   displayName: "F",
   role: "staff",
   overrides: { grant: ["finance.view", "finance.manage"] },
-});
+}),
+);
 const FINANCE_WORDS = /(profit|прибут|cogs|собіварт|margin|rentab|рентаб|revenue|оборот|turnover)/i;
 const STAFF_TEXT_WORDS = /прибут|оборот|собіварт|рентаб|profit|turnover|margin/i;
 

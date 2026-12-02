@@ -17,6 +17,7 @@ import { FINANCE_CATEGORY_DEFS, type FinanceCategory } from "~/domain/finance";
 import { addDays, addMonths, daysBetween, monthEnd, monthStart } from "~/lib/periods";
 import { requireFinance } from "~/modules/finance/core/access.server";
 import { loadFinanceSettings } from "~/modules/finance/core/settings.server";
+import { CONFIRM_ITEM_CATEGORIES, isConfirmItem } from "~/modules/finance/periods/checklist";
 import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
 import {
   FIXED_CATEGORIES,
@@ -138,7 +139,18 @@ export async function loadFinanceForecast(ctx: AnalyticsCtx, input: { currency: 
     const months = fixedMonths.map((m) => fixedRows.filter((r) => String(r.m) === m && cats.includes(String(r.category))).reduce((a, r) => a + num(r.v), 0n));
     const targetRows = fixedRows.filter((r) => String(r.m) === target && cats.includes(String(r.category)) && r.covers_target === true);
     const entered = targetRows.length ? targetRows.reduce((a, r) => a + num(r.v), 0n) : null;
-    const confirmedNone = fixedMonths.every((m) => FIXED_CONFIRM_ITEMS[g].every((item) => confirmBy.get(m)?.[item] === "none_this_month"));
+    // «Немає таких витрат» підтверджено в кожному з 3 місяців: кожен пункт чек-листа групи — «за місяць немає», або
+    // «внесено» для пункту, СПІЛЬНОГО з іншою групою, коли записи місяця є саме в тих інших категоріях («Оренда й
+    // послуги»: внесено лише послуги → оренди за місяць немає; золотий G17 (б) — інші витрати 0 поряд із послугами).
+    const confirmedNone = fixedMonths.every((m) =>
+      FIXED_CONFIRM_ITEMS[g].every((item) => {
+        const v = confirmBy.get(m)?.[item];
+        if (v === "none_this_month") return true;
+        if (v !== "entered" || !isConfirmItem(item)) return false;
+        const outside = CONFIRM_ITEM_CATEGORIES[item].filter((c) => !cats.includes(c));
+        return outside.length > 0 && fixedRows.some((r) => String(r.m) === m && outside.includes(String(r.category) as FinanceCategory));
+      }),
+    );
     fixed[g] = { months, confirmedNone, enteredForTarget: entered };
   }
   const recognizedOrders = int(w?.orders);

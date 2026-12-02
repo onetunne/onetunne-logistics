@@ -279,7 +279,8 @@ describe("stage-6 routes: every stub enforces its permission (§14.2)", () => {
     }
     // Заглушки — лише сторінки, ще не реалізовані пакетами (WP8, WP10); реалізовані сторінки не стають заглушками.
     // WP5 (раунд 3, запит ядра 5): «Доставка», майстер імпорту й документ перевізника — реалізовані.
-    const ROUND0_STUBS = ["finance", "finance-pnl", "finance-reports", "finance-settings"];
+    // Усі сторінки-заглушки раунду 0 реалізовано: finance і finance-pnl (WP8, крок S2), finance-reports і finance-settings (WP10, крок S3).
+    const ROUND0_STUBS: string[] = [];
     for (const s of stubs) expect(ROUND0_STUBS, s).toContain(s);
     for (const done of [
       "finance-expenses",
@@ -296,14 +297,21 @@ describe("stage-6 routes: every stub enforces its permission (§14.2)", () => {
       expect(stubs, done).not.toContain(done);
   });
 
-  it("resource routes: export → 403 for staff, 501 for the owner (no-store); sample → demo only", async () => {
+  it("resource routes: export → 403 for staff, 400 without params / 200 attachment for the owner (no-store); sample → demo only", async () => {
     const exp = (await import("~/pages/finance-export")) as PageModule;
     setContext(STAFF);
     const denied = (await exp.loader(args("http://localhost/demo/finance/export"))) as Response;
     expect(denied.status).toBe(403);
     expect(denied.headers.get("Cache-Control")).toBe("private, no-store");
     setContext(OWNER);
-    expect(((await exp.loader(args("http://localhost/demo/finance/export"))) as Response).status).toBe(501);
+    const bad = (await exp.loader(args("http://localhost/demo/finance/export"))) as Response;
+    expect(bad.status).toBe(400);
+    expect(bad.headers.get("X-Export-Error")).toBe("financeReports.export.error.dataset");
+    expect(bad.headers.get("Cache-Control")).toBe("private, no-store");
+    const ok = (await exp.loader(args("http://localhost/demo/finance/export?dataset=pnl&format=csv"))) as Response;
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("Content-Disposition") ?? "").toMatch(/^attachment;/);
+    expect(ok.headers.get("Cache-Control")).toBe("private, no-store");
     const sample = (await import("~/pages/finance-shipping-sample")) as PageModule;
     setContext(STAFF);
     expect(((await sample.loader(args("http://localhost/demo/finance/shipping/sample"))) as Response).status).toBe(403);

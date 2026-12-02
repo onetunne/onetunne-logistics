@@ -36,6 +36,7 @@ import {
   type CaseMoneyGroup,
   type ReturnMoneyGroup,
 } from "./money-groups";
+import { sequential } from "~/lib/sequential";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -159,8 +160,8 @@ export async function loadReturnAmounts(ctx: Ctx, caseId: string, opts: { curren
   if (!c) throw new NotFoundError("return");
   const { currency, options } = await returnsCurrency(ctx.db, opts.currency);
   const allCats = RETURN_MONEY_GROUP_KEYS.flatMap((k) => [...RETURN_MONEY_GROUPS[k]]);
-  const [rows, refundHeads, expenses, cases, sales, refunds, receiptIds] = await Promise.all([
-    ctx.db
+  const [rows, refundHeads, expenses, cases, sales, refunds, receiptIds] = await sequential([
+    () => ctx.db
       .select({
         category: financeEntries.category,
         amount: financeEntries.amount,
@@ -171,7 +172,7 @@ export async function loadReturnAmounts(ctx: Ctx, caseId: string, opts: { curren
       })
       .from(financeEntries)
       .where(and(eq(financeEntries.storeId, DEFAULT_STORE_ID), eq(financeEntries.orderId, c.orderId), inArray(financeEntries.category, allCats))),
-    ctx.db
+    () => ctx.db
       .select({
         id: orderRefunds.id,
         shopifyRefundId: orderRefunds.shopifyRefundId,
@@ -184,7 +185,7 @@ export async function loadReturnAmounts(ctx: Ctx, caseId: string, opts: { curren
       .from(orderRefunds)
       .where(eq(orderRefunds.orderId, c.orderId))
       .orderBy(asc(orderRefunds.createdAtShopify), asc(orderRefunds.id)),
-    ctx.db
+    () => ctx.db
       .select({
         id: financeExpenses.id,
         category: financeExpenses.category,
@@ -197,13 +198,13 @@ export async function loadReturnAmounts(ctx: Ctx, caseId: string, opts: { curren
       .from(financeExpenses)
       .where(eq(financeExpenses.returnId, c.id))
       .orderBy(asc(financeExpenses.createdAt)),
-    ctx.db.select({ id: orderReturns.id, sourceKey: orderReturns.sourceKey }).from(orderReturns).where(eq(orderReturns.orderId, c.orderId)),
-    ctx.db
+    () => ctx.db.select({ id: orderReturns.id, sourceKey: orderReturns.sourceKey }).from(orderReturns).where(eq(orderReturns.orderId, c.orderId)),
+    () => ctx.db
       .select({ id: orderSales.id, shopifySaleId: orderSales.shopifySaleId, refundId: orderSales.refundId })
       .from(orderSales)
       .where(eq(orderSales.orderId, c.orderId)),
-    loadRefundSources(ctx.db, c.orderId),
-    loadReceiptMovementIds(ctx.db, [c.orderId]),
+    () => loadRefundSources(ctx.db, c.orderId),
+    () => loadReceiptMovementIds(ctx.db, [c.orderId]),
   ]);
   const caseIds = cases.map((x) => x.id);
   const lines = await ctx.db
@@ -214,14 +215,14 @@ export async function loadReturnAmounts(ctx: Ctx, caseId: string, opts: { curren
   const expenseIds = [...new Set(rows.filter((r) => r.sourceType === "expense" || r.sourceType === "allocation").map((r) => r.sourceId))].filter((id) =>
     UUID_RE.test(id),
   );
-  const [valuations, sourceExpenses] = await Promise.all([
-    valuationIds.length
+  const [valuations, sourceExpenses] = await sequential([
+    () => valuationIds.length
       ? ctx.db
           .select({ id: inventoryValuations.id, movementId: inventoryValuations.movementId })
           .from(inventoryValuations)
           .where(inArray(inventoryValuations.id, valuationIds))
       : Promise.resolve([]),
-    expenseIds.length
+    () => expenseIds.length
       ? ctx.db.select({ id: financeExpenses.id, returnId: financeExpenses.returnId }).from(financeExpenses).where(inArray(financeExpenses.id, expenseIds))
       : Promise.resolve([]),
   ]);

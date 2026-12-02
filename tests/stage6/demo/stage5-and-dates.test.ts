@@ -1,6 +1,6 @@
 /**
  * Етап 6, WP11: фінансові демо-дані не змінюють поведінку етапу 5 (кінцеві залишки, резерви, черга пакування, відстеження,
- * передача в Shopify — ті самі, що в демо без фінансів), і позаминулий місяць готовий до закриття за будь-якого дня
+ * передача в Shopify — ті самі, що в демо без фінансів), і позаминулий місяць закрито (WP11b) за будь-якого дня
  * заповнення (дати демо — відносні: склад замовлень місяця залежить від дня місяця).
  */
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
@@ -89,7 +89,7 @@ describe("stage-5 behaviour with the finance demo data", () => {
   });
 });
 
-describe("the month before last is ready to close whatever the day of the seed", () => {
+describe("the month before last is closed whatever the day of the seed (more boundaries: month-boundaries.test.ts)", () => {
   let env: TestEnv;
   // Заповнення «на кінець місяця» (за 3–4 дні до 1-го числа поточного місяця за Києвом): інший склад замовлень місяців.
   const real = demoCalendar(new Date());
@@ -103,7 +103,7 @@ describe("the month before last is ready to close whatever the day of the seed",
     await env?.close();
   });
 
-  it("every order recognised in that month is final; ☐ confirmed; «Можна закрити»; last month lists what is missing", async () => {
+  it("every order recognised in that month is final; ☐ confirmed; closed with «Чистий прибуток»; last month lists what is missing", async () => {
     const cal = demoCalendar(at);
     const db = env.handle.db;
     const recognized = await db
@@ -116,7 +116,7 @@ describe("the month before last is ready to close whatever the day of the seed",
     expect(recognized.filter((r) => r.p !== "final")).toEqual([]);
     const ctx = { ...env.ctx(OWNER), now: () => at };
     const o = await getMonthOverview(ctx, cal.m2);
-    expect([o.checklist.canClose, o.checklist.allConfirmed]).toEqual([true, true]);
+    expect([o.status, o.netProfitEligible, o.checklist.allConfirmed, o.liveCurrencies]).toEqual(["closed", true, true, []]);
     const m1 = await getMonthOverview(ctx, cal.m1);
     expect(m1.checklist.canClose).toBe(false);
   });

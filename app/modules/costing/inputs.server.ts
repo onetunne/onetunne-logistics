@@ -15,6 +15,7 @@ import type { AppMode } from "~/server/types";
 import { currencyQuantum, mulDivQ, roundToQuantum, type MovementValueInput, type SaleSource, type StandardSource, type StandardUnit } from "./engine";
 import { completionTotals, detailList, type ValuationRow } from "./store.server";
 import { resolveRateMode } from "~/modules/finance/core/rate-mode.server";
+import { sequential } from "~/lib/sequential";
 
 /** Налаштування й режим курсів для одного виклику рушія. */
 export interface CostingContext {
@@ -240,7 +241,7 @@ export function returnedFromSales(returns: readonly ValuationRow[]): Map<string,
 export async function saleSourcesFor(db: DbOrTx, orderId: string, stockItemId: string): Promise<SaleSource[]> {
   const sales = await saleValuationsOf(db, orderId, stockItemId);
   if (sales.length === 0) return [];
-  const [completions, returns] = await Promise.all([completionTotals(db, sales.map((s) => s.id)), returnValuationsOf(db, orderId, stockItemId)]);
+  const [completions, returns] = await sequential([() => completionTotals(db, sales.map((s) => s.id)), () => returnValuationsOf(db, orderId, stockItemId)]);
   const returned = returnedFromSales(returns);
   return sales.map((s) => {
     const c = completions.get(s.id) ?? { qty: 0, value: 0n };

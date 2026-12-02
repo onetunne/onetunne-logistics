@@ -29,12 +29,19 @@ import { addRefund, addShipment, ctxAt, insertOrder, makeVariant, receiveReturn,
 
 let env: TestEnv;
 const NOW = "2026-11-28T10:00:00Z";
-const FORGED = makeActor({
+// Справжній підроблений актор (S3, WP12b-1): роль staff + фінансові дозволи напряму — resolvePermissions
+// відкидає owner-only grant, тому makeActor(...grant) дає звичайного працівника.
+const FORGED = ((a: ReturnType<typeof makeActor>) => ({
+  ...a,
+  permissions: new Set([...a.permissions, "finance.view" as const, "finance.manage" as const]),
+}))(
+  makeActor({
   id: "forged",
   displayName: "F",
   role: "staff",
   overrides: { grant: ["finance.view", "finance.manage"] },
-});
+}),
+);
 const OCT = { from: "2026-10-01", to: "2026-10-31" };
 const WIDE = { from: "2026-11-01", to: "2030-12-31" };
 let a: TestOrder;

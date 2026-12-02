@@ -29,6 +29,7 @@ import { loadPartnerSummary, loadPeriodOrders, loadProductRanking } from "./orde
 import { partToRows, summarizePart } from "./pnl-part";
 import { loadPnlRange, rowsOf } from "./pnl.server";
 import { completenessOf, pnlFigures, str } from "./views";
+import { sequential } from "~/lib/sequential";
 
 /** Найбільший період з денними рядками (довший — лише підсумок, обмеження `daily_rows_omitted`). */
 export const REPORT_DAILY_MAX_DAYS = 366;
@@ -50,15 +51,15 @@ export const buildReportData: BuildReportData = async (ctx: ServiceContext, inpu
   const today = todayKyiv(ctx.now());
   // Стан «на кінець періоду»: минулий період — детерміновано (день після кінця), поточний — сьогодні.
   const asOf = to < today ? addDays(to, 1) : today;
-  const [orders, products, forecast, shipping, returns, returnMoney, stock, disc] = await Promise.all([
-    loadPeriodOrders(ctx, { from, to, currency }),
-    loadProductRanking(ctx, { from, to, currency, top: 10 }),
-    loadFinanceForecast(ctx, { currency, asOf }),
-    loadShippingStatistics(ctx, { from, to, currency }),
-    returnStats(ctx, { range: { from, to } }),
-    returnMoneyStats(ctx, { range: { from, to }, currency }),
-    inventoryValueAt(ctx, { date: to < today ? to : today }),
-    openDiscrepanciesOfPeriod(ctx, from, to),
+  const [orders, products, forecast, shipping, returns, returnMoney, stock, disc] = await sequential([
+    () => loadPeriodOrders(ctx, { from, to, currency }),
+    () => loadProductRanking(ctx, { from, to, currency, top: 10 }),
+    () => loadFinanceForecast(ctx, { currency, asOf }),
+    () => loadShippingStatistics(ctx, { from, to, currency }),
+    () => returnStats(ctx, { range: { from, to } }),
+    () => returnMoneyStats(ctx, { range: { from, to }, currency }),
+    () => inventoryValueAt(ctx, { date: to < today ? to : today }),
+    () => openDiscrepanciesOfPeriod(ctx, from, to),
   ]);
   const sum = summarizePart(pnl.total);
   const fig = pnlFigures(pnl.total, sum);

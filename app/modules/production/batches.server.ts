@@ -29,6 +29,7 @@ import {
   type ProductionBatchStatus,
 } from "~/db/schema";
 import { can, ForbiddenError, requirePermission, type Actor } from "~/domain/permissions";
+import { canFinance } from "~/modules/finance/core/access.server";
 import { ConflictError, DomainError, NotFoundError } from "~/lib/errors";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { revalueBatchLines, revalueBatchLinesInternal } from "~/modules/costing/revalue.server";
@@ -213,7 +214,7 @@ function normalizeBatchInput(input: BatchInput): NormalizedBatchInput {
 /** Поля собівартості — лише finance.view (навіть якщо значення порожнє: очищення — теж зміна). */
 function assertCostPermission(actor: Actor, input: Pick<BatchInput, "extraCost" | "costCurrency" | "lines">): void {
   const touches = input.extraCost !== undefined || input.costCurrency !== undefined || input.lines.some((l) => l.unitCost !== undefined);
-  if (touches && !can(actor, "finance.view")) throw new ForbiddenError("finance.view");
+  if (touches && !canFinance(actor, "view")) throw new ForbiddenError("finance.view");
 }
 
 // ---------------------------------------------------------------------------
@@ -367,7 +368,7 @@ export async function updateBatch(ctx: ServiceContext, batchId: string, expected
   requirePermission(ctx.actor, "production.manage");
   assertCostPermission(ctx.actor, input);
   const n = normalizeBatchInput(input);
-  const touchesCosts = can(ctx.actor, "finance.view") && (n.extraCost !== undefined || n.costCurrency !== undefined || n.lines.some((l) => l.unitCost !== undefined));
+  const touchesCosts = canFinance(ctx.actor, "view") && (n.extraCost !== undefined || n.costCurrency !== undefined || n.lines.some((l) => l.unitCost !== undefined));
 
   return ctx.db.transaction(async (tx) => {
     const batch = await lockBatch(tx, batchId);
@@ -445,7 +446,7 @@ export async function updateBatch(ctx: ServiceContext, batchId: string, expected
 /** Собівартість партії (будь-який стан, крім «Скасовано»): лише власник (production.manage + finance.view). */
 export async function updateBatchCosts(ctx: ServiceContext, batchId: string, expectedVersion: number, input: BatchCostsInput): Promise<{ version: number }> {
   requirePermission(ctx.actor, "production.manage");
-  requirePermission(ctx.actor, "finance.view");
+  if (!canFinance(ctx.actor, "view")) throw new ForbiddenError("finance.view");
   const errors: Record<string, string> = {};
   const extraCost = normalizeMoney(input.extraCost, "extraCost", errors) ?? null;
   const currency = normalizeCurrency(input.costCurrency, errors) ?? null;

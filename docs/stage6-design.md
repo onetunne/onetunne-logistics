@@ -2279,6 +2279,13 @@ I (неповне): виручка 150, собівартість невідом�
 оплата 200,00 → прибуток після 3 400,00; «Окупність» = 3 400 / (800 + 200) = **3,40** («На 1 грн витрат на партнера —
 3,40 грн прибутку»); лише остаточні замовлення у факті, покриття показано.
 
+Крок S3 (WP10, звіти й експорт; суми файлів = суми сервісів, точно до копійки): на фінансовому демо кожен набір
+`FINANCE_EXPORT_DATASETS` експортується (CSV і XLSX, де дозволено); `entries` = `loadLivePnlTotal` (UAH і EUR), `pnl` =
+`loadPnlRange` (закритий місяць — зі знімка), `orders` = `listOrderFinance`, `products` / `countries` / `sales_dynamics` =
+сервіси WP8, `shipping` = статистика доставки WP5, `partners` = `listPartners`, `inventory_valuation` = `inventoryValueAt`,
+`fx_rates` = рядки `fx_rates` (id, версія) — `tests/stage6/reports/export-datasets.test.ts`; текст бота закритого демо-місяця
+uk / en («Чистий прибуток» / «Net profit», сума = `profitFact` знімка) — `tests/stage6/reports/commands-ai.test.ts`.
+
 ### 20.2. Інваріанти (власний генератор із зерном, без нової залежності)
 I1 C0 (кількість) після будь-якої послідовності рухів; I2 збереження вартості: Σ входів + завершення/коригування =
 Σ виходів + вартість пулу; I3 ідемпотентність: повтор кожного шляху проведення не додає записів; I4 прибуток картки =
@@ -2333,6 +2340,19 @@ I13 Σ прибутку замовлень (за станами) + записи 
 замовлень, документи рахунку (короткий лютий), перелік сценаріїв — `tests/stage6/demo/data-calendar.test.ts`; поведінка
 етапу 5 (залишки, резерви, черга пакування, відстеження, передача в Shopify) та сама, позаминулий місяць «Можна закрити» і
 за іншого дня заповнення — `tests/stage6/demo/stage5-and-dates.test.ts`.
+Крок S3 (WP11b, закритий демо-місяць і зразок рахунку для власника): закриття справжнім WP6 `closeMonth` останнім кроком
+заповнення (стан, «Чистий прибуток» лише для позаминулого місяця, історія змін, журнал дій), остаточні знімки — по одному на
+валюту показу (хеш = канонічний JSON без generatedAt, денні рядки, кожен курс — рядок `fx_rates` з версією), звіт
+закритого місяця = його знімок у кожній валюті, один знімок, збережений вручну (UAH, не остаточний, версія 2, ті самі рядки
+P&L), лише агрегати без імен партнерів, ручна витрата в закритому місяці відхиляється, працівник — 403, демо-база до кроку
+закриття отримує його один раз (і місяцем пізніше — СВІЙ місяць, ті самі хеші), відмова закриття не зупиняє демо й не
+повторюється — `tests/stage6/demo/closed-month.test.ts`; межі місяців (1-ше число, останній день, межа доби за Києвом ≠ UTC,
+1 січня, 1 березня після короткого лютого, за 3 дні до кінця місяця) — позаминулий місяць завжди повністю минулий і
+закритий з остаточними знімками — `tests/stage6/demo/month-boundaries.test.ts`; повторне заповнення й повтор кроків після
+збою — жодної нової версії знімка, скидання видаляє місяці й знімки, а повторне заповнення дає ті самі хеші —
+`tests/stage6/demo/reseed-reset.test.ts`; зразок рахунку для власника (лише відправлення без факту + дубль рядка, скасована
+накладна, «2,0451E+13», кредит-нота, зберігання без номера, невідомий номер, «Разом»; CSV і XLSX — той самий план;
+збереження справжнім WP5; повторний імпорт → «Цей файл уже імпортовано») — `tests/stage6/import/sample.test.ts`.
 
 Крок S2 (WP8, аналітика й панель): G14 / G14b / G16 через справжній агрегатор (SQL) — `tests/stage6/analytics/golden-g14-g16.test.ts`;
 G17 обидві гілки (чиста функція і сервіс над журналом; поріг 80 %, «немає» з чек-листа, внесене на цільовий місяць, < 10
@@ -2348,6 +2368,23 @@ G17 обидві гілки (чиста функція і сервіс над ж
 `.data`, дії, головна, кожен сервіс WP8) — `tests/stage6/analytics/access-i11.test.ts`; сторінки uk / en, порожня база
 «Немає даних» — `tests/stage6/analytics/pages.test.ts`; доставка за країнами й автоматизація —
 `tests/stage6/analytics/operations-db.test.ts`; віджет «Головної» (власник / працівник) — `tests/pages/dashboard-stage5.test.ts`.
+
+Крок S3 (WP12b-1, перевірка фінансових розрахунків; повна матриця — §20.8): I3 / I4 / I5 / I8 / I12 / I13 / I14 / I19 на
+ВИПАДКОВИХ сценаріях зі зерном через справжні потоки (факти → WP4 у кожній контрольній точці, витрати з виправленням і
+анулюванням, обмін валюти, закриття жовтня, пізні факти; модель на сирих рядках застосунку; `I_SEEDS` — інші зерна) —
+`tests/stage6/invariants/random-ledger.test.ts`; I9 на випадкових історіях рухів — `tests/stage6/invariants/i9-backfill-random.test.ts`;
+I11 на кожному маршруті `app/routes.ts` зі справжнім підробленим актором (і сторінки собівартості етапу 5) —
+`tests/stage6/invariants/i11-staff-no-finance.test.ts`.
+
+Крок S3 (WP10): відсутні гроші у файлах ніколи не 0 (запис без курсу → порожня сума + `no_rate`, CSV і XLSX); ліміт
+50 000 рядків (обрізання з позначкою, журнал `truncated`) — `tests/stage6/reports/export-limit.test.ts`; XLSX без формул
+(`= + - @` — текст), CSV з префіксом, від'ємні суми — числа — `tests/stage6/reports/export-file.test.ts`; знімок:
+`data_sha256` без `generatedAt`, «змінено після формування» перерахунком (розділи, Δ прибутку, змінені версії курсів) —
+`tests/stage6/reports/snapshots.test.ts`; знімки за розкладом ідемпотентні (06:00 Києва, повтор — «exists») —
+`tests/stage6/reports/jobs.test.ts`; I11 для команд, інструментів ШІ, набору для ШІ (жоден ключ
+`name|email|phone|address|city|zip|postal|note`), сповіщень і сторінок звітів / налаштувань зі справжнім підробленим
+актором — `tests/stage6/reports/commands-ai.test.ts`, `tests/stage6/reports/pages.test.ts`, `tests/stage4/assistant-tools.test.ts`;
+документи підготовки перелічують кожну команду, набір і поле — `tests/stage6/reports/readiness-docs.test.ts`.
 
 ### 20.3. PostgreSQL (`TEST_DATABASE_URL`, `describe.skipIf`; і весь набір — на PostgreSQL 16, не лише на PGlite)
 Два паралельні `finance.sync_order` одного замовлення → той самий набір записів; два паралельні збереження того самого
@@ -2368,11 +2405,22 @@ fx_pending паралельно з упорядкованою транзакці
 «Без витрат на доставку» (поставити / зняти) паралельно із завданням перерахунку суми перевізника — без 40P01, Σ часток
 точно, замовлення з позначкою частки не має (`tests/stage6/expenses/shipping-marks-concurrency-pg.test.ts`).
 Демо-дані фінансів (крок S2, WP11a): усі `tests/stage6/demo/*` — і на PostgreSQL 16 (кожен файл — власна тимчасова
-база).
+база). Крок S3 (WP11b): закритий демо-місяць, межі місяців, повторне заповнення (`tests/stage6/demo/*`) і зразок рахунку для
+власника (`tests/stage6/import/sample.test.ts`) — і на PostgreSQL 16.
 
 Аналітика (крок S2, WP8): усі `tests/stage6/analytics/*` — і на PostgreSQL 16; продуктивність —
 `tests/stage6/analytics/perf-pg.test.ts` (лише PostgreSQL): 20 000 замовлень, 217 969 записів, кількість запитів
 сервісу не залежить від кількості замовлень (GROUP BY у базі).
+
+Крок S3 (WP12b-1): закриття місяця паралельно з проведеннями з різних пакетів (витрата, обмін, chargeback, рядок рахунку),
+паралельні закриття, гонка версій знімка, знімок ‖ довга транзакція проведення — `tests/stage6/pg/close-snapshots-pg.test.ts`;
+гарячі шляхи WP2 / WP4 / WP5 / WP6 / WP7 одночасно (без 40P01, нерухома точка, Σ часток точно) —
+`tests/stage6/pg/hot-paths-mix-pg.test.ts`; усі `tests/stage6/golden/*` та `tests/stage6/invariants/*` — і на PostgreSQL 16.
+
+Крок S3 (WP10): 6 паралельних «Зберегти звіт» → версії 1…6 без пропусків; 4 паралельні знімки за розкладом одного дня +
+ручний → рівно один scheduled, версії унікальні; знімок ‖ довга транзакція проведення бачить лише зафіксоване, після
+фіксації перерахунок показує «змінено» — `tests/stage6/reports/snapshots-race-pg.test.ts` (лише PostgreSQL); усі
+`tests/stage6/reports/*` — і на PostgreSQL 16.
 
 ### 20.4. Сторінки й маршрути (`tests/pages`)
 Працівник: 403 на кожен `/finance/*` і експорт; `finance: null` на картці замовлення й головній; loader «Налаштувань»
@@ -2419,6 +2467,80 @@ profit|turnover|margin/i`. Телефони 320×568, 375×667, 390×844 × вл
    `audit_log`, наборі для ШІ, логах, помилках завдань; захист завантаження. 3. **Код** — за пакетами. 4. **Досвід
    власника:** знімки телефона, формулювання (ніде «чистий прибуток» поза дозволеними місяцями, ніде 0 замість
    відсутнього), uk/en. Знахідки виправляються з регресійними тестами до того, як документація скаже «перевірено».
+
+### 20.8. Матриця простежуваності золотих випадків і інваріантів (крок S3, WP12b; лише додавання)
+Стовпці: **застосунок** — тести, що ведуть СПРАВЖНІЙ застосунок (справжні сервіси на справжній базі; факти — як їх пишуть
+WP2 / WP3 / WP5 / власник, а журнал, стани й прогнози робить справжній WP4; рядки `order_finance` / прогнози / записи
+вручну не вставляються там, де є справжній сервіс) або справжню чисту функцію застосунку (позначка «чисто»); **інше** —
+лише модель WP12a або сервіс над журналом, записаним напряму (фікстура). Шляхи — від `tests/stage6/`. Перевіряє
+`tests/stage6/golden/coverage-matrix.test.ts` (кожен id має файл у стовпці «застосунок», файл існує й згадує id; стан —
+complete / partial).
+
+| id | застосунок | інше | стан | що саме |
+|---|---|---|---|---|
+| G1 | golden/golden-orders-pnl.test.ts; order-finance/golden-g1.test.ts | reference/reference-golden.test.ts; partners/lifecycle-db.test.ts | complete | P&L періоду (жовтень до / після імпорту, листопад, увесь час) у UAH і EUR «кожен запис окремо» (80,06 ≠ 80,04), рядки картки, справжній імпорт WP5 без розбіжності, партнер 11,70 → 7,20 |
+| G1b | order-finance/golden-cases.test.ts | reference/reference-golden.test.ts | complete | обидві політики D-25 |
+| G2 | golden/golden-orders-pnl.test.ts; order-finance/golden-cases.test.ts; finance-sync/sync-order.test.ts; finance-sync/reconcile.test.ts | reference/reference-golden.test.ts | complete | оборот 58,40, база партнера 50,00, RC4 без розбіжності |
+| G3 | golden/golden-g3.test.ts; fx/rates-store.test.ts; core/fx-conversion.test.ts | reference/reference-golden.test.ts | complete | агрегатор P&L у UAH / USD / HUF / JPY / KRW, обидва напрямки JPY / KRW, «неявне» лише на картці, розрив 8 днів — «Без курсу» |
+| G4 | fx/conversions.test.ts; fx/page.test.ts | reference/reference-golden.test.ts | complete | −844,20 одним записом |
+| G5 | costing/engine.test.ts (чисто); costing/services-db.test.ts | reference/reference-golden.test.ts | complete | кожна послідовність §6.8 — справжній рушій; на БД — повернення (а)(б), пошкоджене, переоцінка партії, завершення «до вже проданих», скасована партія |
+| G6 | golden/golden-orders-pnl.test.ts | partners/lifecycle-db.test.ts; partners/pure.test.ts | complete | справжній WP4 → WP7, виплата, від'ємний баланс −11,70 → −3,70 |
+| G7 | expenses/expenses-db.test.ts | expenses/rules.test.ts; core/decimal-periods.test.ts | complete | 10 × 33,34 + 20 × 33,33 |
+| G8 | golden/golden-orders-pnl.test.ts; order-finance/golden-cases.test.ts | reference/reference-golden.test.ts | complete | поза «Факт» і «≈ Прогноз» (null, не 0), «Не враховано» |
+| G8b | golden/golden-orders-pnl.test.ts; order-finance/golden-cases.test.ts | reference/reference-golden.test.ts | complete | таблиця → «≈», нічого → неповне, позначка → остаточне |
+| G9 | import/golden-g9.test.ts | reference/reference-golden.test.ts | complete | (а)–(л) справжнім імпортом |
+| G10 | order-finance/golden-cases.test.ts; order-finance/review-services.test.ts | partners/lifecycle-db.test.ts | complete | −129,00 / −15,00, винагорода скасована, перетин з поверненням |
+| G10b | order-finance/golden-cases.test.ts | partners/lifecycle-db.test.ts | complete | 41,59 / 7,91; ПДВ; скасування винагороди |
+| G10c | order-finance/golden-cases.test.ts | partners/lifecycle-db.test.ts | complete | refund_adjustment, база 0 |
+| G11 | golden/golden-g11.test.ts; periods/periods-db.test.ts; order-finance/golden-cases.test.ts | analytics/month-close-flow.test.ts | complete | закриття 05.11 зі знімками UAH 3 582,11 / EUR 73,87 (не 73,89), пізній запис, USD «Живий перерахунок» 86,33, листопад, діапазон 33,37, повторне відкриття й версія 2 |
+| G11b | expenses/expenses-db.test.ts | reference/reference-golden.test.ts | complete | сторно датою й курсом 20.10 |
+| G12 | golden/golden-orders-pnl.test.ts; order-finance/golden-cases.test.ts | reference/reference-golden.test.ts | complete | визнано в листопаді (P&L), повернення — листопад |
+| G13 | order-finance/allocation-i13.test.ts; expenses/allocation-db.test.ts | reference/reference-golden.test.ts | complete | 3,50 / 2,33 / 1,17 зі справжніх прогнозів WP4 |
+| G14 | golden/golden-g14-g16-e2e.test.ts | analytics/golden-g14-g16.test.ts | complete | наскрізно з фактів: 650 / 300 (60,0 %) / 60 / 150 / 33,3 % / 38,0 % / «—» / 216,67 / 100,00 / 95,00 |
+| G14b | golden/golden-g14-g16-e2e.test.ts | analytics/golden-g14-g16.test.ts | complete | «Оцінка» з `orders.subtotal` (продажі ще не прочитано) |
+| G15 | shipping/golden-g15.test.ts | reference/reference-golden.test.ts | complete | справжній імпорт + статистика |
+| G16 | golden/golden-g14-g16-e2e.test.ts | analytics/golden-g14-g16.test.ts; analytics/comparisons-rankings.test.ts | complete | розподіл −92,41 / −61,60, P1 900 / −300 / 600, P3 поза рейтингом, DE 495,99, PL «—» |
+| G17 | golden/golden-g17-g19.test.ts | analytics/forecast-g17.test.ts | complete | обидві гілки зі справжніх замовлень, витрат і чек-листа (див. виправлення forecast.server.ts, §21.5 «S3 (WP12b-1)») |
+| G18 | costing/services-db.test.ts; costing/review-db.test.ts | reference/reference-golden.test.ts | complete | вартість запасів на дату, модель × колір |
+| G19 | golden/golden-g17-g19.test.ts; partners/performance-forecast-db.test.ts | partners/access-performance-db.test.ts; partners/pure.test.ts | complete | 4 200 / 800 / 200 → 3 400 / 3,40 наскрізно |
+| I1 | costing/engine-invariants.test.ts (чисто); costing/engine.test.ts (чисто) | — | complete | C0 на випадкових послідовностях |
+| I2 | costing/engine-invariants.test.ts (чисто); costing/engine.test.ts (чисто) | — | complete | збереження вартості |
+| I3 | invariants/random-ledger.test.ts; invariants/i9-backfill-random.test.ts; core/entries.test.ts; core/hot-paths.test.ts; order-finance/golden-g1.test.ts; costing/hook-db.test.ts; finance-sync/sync-order.test.ts | partners/lifecycle-db.test.ts | complete | повтор кожного шляху (синхронізації, operationId витрат і обміну, довантаження оцінки) |
+| I4 | invariants/random-ledger.test.ts; order-finance/golden-g1.test.ts; order-finance/allocation-i13.test.ts | — | complete | картка = модель на сирих рядках |
+| I5 | invariants/random-ledger.test.ts; analytics/parity-i5.test.ts; analytics/parity-sales.test.ts; shipping/golden-g15.test.ts | — | complete | на справжньому журналі WP4 (random-ledger) і на випадкових журналах (parity-i5) |
+| I6 | core/fx-conversion.test.ts; golden/golden-g3.test.ts | — | complete | SQL = TS, 10 000 випадків, JPY / KRW в обидва боки, PGlite і PostgreSQL |
+| I7 | expenses/rules.test.ts (чисто); core/decimal-periods.test.ts (чисто); golden/golden-g14-g16-e2e.test.ts; pg/hot-paths-mix-pg.test.ts | — | complete | Σ часток = сума точно |
+| I8 | core/enumerations.test.ts (чисто); invariants/random-ledger.test.ts | — | complete | довідкові категорії в журналі, але не в прибутку |
+| I9 | invariants/i9-backfill-random.test.ts; costing/hook-db.test.ts; costing/concurrency-pg.test.ts | — | complete | випадкові історії рухів |
+| I10 | golden/golden-orders-pnl.test.ts; partners/lifecycle-db.test.ts | partners/pure.test.ts | complete | баланс = Σ подій − Σ виплат |
+| I11 | invariants/i11-staff-no-finance.test.ts; analytics/access-i11.test.ts; returns/pages.test.ts | — | complete | кожен маршрут app/routes.ts; справжній підроблений актор |
+| I12 | invariants/random-ledger.test.ts; golden/golden-g11.test.ts; periods/periods-db.test.ts; expenses/expenses-db.test.ts | — | complete | після закриття набір записів місяця незмінний |
+| I13 | invariants/random-ledger.test.ts; order-finance/allocation-i13.test.ts | — | complete | Σ «Факт» карток + період = «Факт» панелі |
+| I14 | invariants/random-ledger.test.ts; expenses/expenses-db.test.ts; core/entries.test.ts; partners/attribution-db.test.ts | — | complete | пари в UAH / EUR / USD |
+| I15 | golden/golden-g11.test.ts; analytics/month-close-flow.test.ts; analytics/parity-i5.test.ts | — | complete | діапазон = Σ місяців (закриті — знімки) |
+| I16 | expenses/invariant-i16.test.ts; expenses/split-payment-db.test.ts; expenses/fee-parts-db.test.ts; expenses/stale-share-db.test.ts; expenses/stale-share-ship-pack-db.test.ts; order-finance/allocation-i13.test.ts | — | complete | одне джерело на (вимір, місяць) |
+| I17 | core/store-scope.test.ts | — | complete | таблиці без store_id = §15 |
+| I18 | fx/jobs-i18.test.ts | — | complete | fetch під наглядом |
+| I19 | invariants/random-ledger.test.ts; core/services.test.ts; finance-sync/sync-order.test.ts; fx/rates-store.test.ts; partners/attribution-db.test.ts | — | complete | лічильник issues незмінний |
+
+**§20.3 на PostgreSQL (TEST_DATABASE_URL; у кожного файлу власна тимчасова база):**
+
+| пункт §20.3 | тести |
+|---|---|
+| паралельні `finance.sync_order` одного замовлення | order-finance/concurrency-pg.test.ts; finance-sync/concurrency-pg.test.ts |
+| паралельне збереження того самого рахунку / номера / специфікації / ручне зіставлення | import/concurrency-pg.test.ts |
+| передача двох замовлень з одним варіантом + коригування партії | costing/concurrency-pg.test.ts; order-finance/concurrency-pg.test.ts |
+| той самий operationId (витрата, обмін, виплата) | periods/concurrency-pg.test.ts; fx/concurrency-pg.test.ts; partners/concurrency-pg.test.ts |
+| дві виплати одному партнеру | partners/concurrency-pg.test.ts |
+| закриття місяця ‖ проведення, датовані цим місяцем (витрата, обмін, chargeback, рахунок перевізника) | pg/close-snapshots-pg.test.ts; periods/concurrency-pg.test.ts; core/concurrency-pg.test.ts |
+| паралельні закриття одного місяця; гонка версій знімка; знімок ‖ довга транзакція проведення | pg/close-snapshots-pg.test.ts |
+| повтор завдання НБУ, дублікати рядків | fx/concurrency-pg.test.ts |
+| довантаження оцінки ‖ applyMovements; два applyMovements + довантаження з нуля (I9) | costing/concurrency-pg.test.ts |
+| міграція `seq` на наявних рядках | core/migration-stage5-data.test.ts |
+| перерахунок розподілу ‖ синхронізації замовлень суми | expenses/reallocation-job.test.ts; order-finance/concurrency-pg.test.ts; periods/concurrency-pg.test.ts |
+| завершення fx_pending ‖ упорядкована транзакція кількох замовлень | costing/fx-pending-lock.test.ts |
+| позначки доставки власника ‖ завдання перерахунку | expenses/shipping-marks-concurrency-pg.test.ts |
+| гарячі шляхи WP2 / WP4 / WP5 / WP6 / WP7 одночасно (порядок блокувань §17.8, без 40P01, нерухома точка) | pg/hot-paths-mix-pg.test.ts |
 
 ---
 
@@ -2713,6 +2835,108 @@ profit|turnover|margin/i`. Телефони 320×568, 375×667, 390×844 × вл
     падають).
 11. **Відомі обмеження:** на телефоні вкладка «Прибуток» за 30 днів — довгий перелік відрізків (вибір «Тиждень» коротший);
     продуктивність: панель за рік на 20 000 замовлень ≈ 4,4 с (PostgreSQL 16 локально), за місяць ≈ 0,7 с.
+
+**Відхилення кроку S3 (WP11b — закритий демо-місяць і знімки, зразок рахунку для власника, пам'ять демо):**
+1. **Закриття — справжнім WP6 `closeMonth`** від імені демо-власника, ОСТАННІМ кроком `seedDemoFinance` (після повної
+   синхронізації замовлень і підтверджень чек-листа, до позначки `demo.finance_seeded`): остаточні знімки в кожній валюті
+   показу (UAH, EUR, USD, GBP, PLN; версія 1, джерело `close`; дані — WP8 `buildReportData`), `net_profit_eligible = true`
+   («Чистий прибуток» лише для цього місяця). Ідемпотентно: закриття — лише якщо місяць не закритий; підтвердження
+   чек-листа — лише поки місяць відкритий (закритий місяць їх не приймає — повтор кроків після збою між закриттям і
+   позначкою заповнення не падає й не додає версій).
+2. **Знімок, збережений вручну (§19 п. 14)** — один, того самого закритого місяця, у валюті звітності (UAH): `source =
+   manual`, `is_final = false`, версія 2 (після знімка закриття), дані — `buildReportData` (закритий місяць читається з
+   остаточного знімка: рядки P&L збігаються з остаточним UAH). §19 п. 14 не каже, за який період ручний знімок; обрано
+   буквальне прочитання («знімки звіту за закритий місяць … і один збережений вручну»). Аналітика читає лише остаточні
+   знімки — ручний на звіти не впливає. Повторне заповнення нових версій не створює (є ручний знімок місяця — пропуск).
+3. **Демо-база, заповнена до кроку закриття (WP11a), отримує закриття один раз** (позначка `demo.finance_step {step:
+   "close"}`): закривається місяць, підтверджений ТИМ заповненням (найдавніше підтвердження чек-листа демо-власником з
+   причиною `(демо) витрати місяця внесено` у `finance_change_log`), а не «позаминулий» від дати запуску (дати демо
+   відносні до моменту заповнення). Місяць, повторно відкритий власником, повторно не закривається.
+4. **Відмова закриття не зупиняє демо:** `DomainError` від `closeMonth` (напр. стара демо-база, у якій власник змінив
+   дані) → журнал `warn` `demo.finance_close_refused` (код, без сум), позначка кроку з кодом відмови, без повтору; інші
+   помилки, як і в інших кроках, кидаються (наступний запуск повторює кроки).
+5. **Журнал дій без дат місяця:** маскування журналу дій сприймає `2026-10-01` як номер телефону («[phone]»), тож позначки
+   кроку містять лише `closed` / `refusal`; місяць — у `finance_periods` і `finance_change_log`.
+6. **Зразок рахунку для власника (§19 п. 9, `finance-import/sample.server.ts`):** рядки — відправлення тестового
+   перевізника БЕЗ факту (немає рядка діючого документа перевізника, крім «Разом» і проігнорованих), найновіші 30; далі дубль
+   першого рядка (`duplicate_in_file`), кредит-нота −10 % до першої накладної (тип `credit`, без `credit_without_charge`),
+   скасована накладна (`shipment_cancelled`; найновіша без факту — немає такої, рядка немає, номер не вигадується),
+   «2,0451E+13» (`invalid_number`; текстом і в CSV, і в XLSX), зберігання без номера, невідомий `TEST0000000000`, «Разом» =
+   Σ рядків (без `invoice_total_mismatch`). Дати додаткових рядків — сьогодні (відкритий місяць: імпорт зразка не дає пізніх
+   записів закритого місяця). Новий сервіс `loadDemoSampleCancelled` (requireFinance першим рядком), чиста `demoSampleRows`;
+   `demoSampleTable(lines, today, { cancelled? })` — сумісне розширення.
+7. **Пам'ять демо (Render free 512 МБ; `render.yaml` не змінювався, на Render нічого не перевірялось):** зібране демо,
+   свіжий каталог даних, 4 ядра: `NODE_OPTIONS=--max-old-space-size=192` — пік RSS 460–475 МБ, `/healthz` готовий за
+   13,5–13,8 с; `=128` — 421–478 МБ, 13,6–15,6 с; без обмеження купи — 640 МБ; лише етап 5 (фінанси вимкнено) —
+   428–446 МБ. Поріг ≈ 480 МБ не перевищено — заповнення не полегшувалось (жоден сценарій §19 не прибрано). Основна
+   частина — PGlite: саме відкриття бази ≈ 281 МБ RSS при типовому `shared_buffers=128MB` і ≈ 189 МБ при `32MB` (окремий
+   вимір; зміна — не в цьому пакеті, `app/db/client.server.ts`).
+
+**Відхилення кроку S3 (WP12b-1 — перевірка фінансових розрахунків: золоті G1–G19, інваріанти I1–I19, PostgreSQL):**
+1. **Матриця простежуваності — §20.8** (додано в §20; перевіряє `tests/stage6/golden/coverage-matrix.test.ts`). Нові
+   наскрізні тести застосунку: `tests/stage6/golden/` (G1 / G2 / G6 / G8 / G8b / G12 на рівні P&L; G3; G11; G14 / G14b /
+   G16; G17 / G19), `tests/stage6/invariants/` (I3, I4, I5, I8, I12, I13, I14, I19 на випадкових сценаріях із зерном;
+   I9; I11), `tests/stage6/pg/` (§20.3). Еталонну модель не змінено (помилок моделі не знайдено).
+2. **ВИПРАВЛЕННЯ (міжпакетне, етап 5 / WP2): собівартість етапу 5 — лише власнику (§14.1, I11).** Сторінки й сервіси
+   етапу 5 перевіряли `can(actor, "finance.view")` без ролі: підроблений актор із дозволом, але роллю staff, бачив
+   собівартість матеріалів, партій, рухів складу й міг змінювати ціни (форми й сервіси). Тепер — `canFinance(actor,
+   "view")` / `requireFinance` (`app/modules/finance/core/access.server.ts`) у `pages/production.tsx`,
+   `production-batch.tsx`, `materials.tsx`, `warehouse-item.tsx`, `warehouse-movements.tsx`,
+   `modules/packaging/materials.server.ts`, `modules/production/batches.server.ts`, `modules/warehouse/operations.server.ts`,
+   `modules/warehouse-analytics/export.server.ts` (набір CSV `production`). Регресія — `tests/stage6/invariants/i11-staff-no-finance.test.ts`
+   (без виправлення падає). Зауваження до тестів інших пакетів (не змінено — не мої файли): `makeActor({role: "staff", grant:
+   ["finance.view"]})` дозволів лише власника НЕ надає (`resolvePermissions`), тож «підроблений» актор у багатьох тестах
+   (`periods`, `fx`, `expenses`, `shipping`, `partners`, `analytics/access-i11`, `returns`) насправді звичайний працівник;
+   справжній підроблений актор — `{ ...STAFF, permissions: new Set([..., "finance.view", "finance.manage"]) }` (так у новому I11).
+3. **ВИПРАВЛЕННЯ (міжпакетне, WP8): прогноз §12.3 — «немає таких витрат» для групи зі спільним пунктом чек-листа.** Група
+   «інші» (оренда, банківські, інші, фіксовані партнерам) вимагала «за місяць немає» і для «Оренда й послуги» — при
+   внесених послугах (300 грн, золотий G17) це неможливо (підтвердження «немає» відхиляється, бо записи послуг є), тож
+   G17 (б) був недосяжний справжніми даними (тест WP8 проходив лише з вставленим вручну суперечливим чек-листом). Тепер
+   пункт групи підтверджує нуль, якщо він «за місяць немає» АБО «внесено» і записи місяця цього пункту є саме в категоріях
+   ПОЗА групою (внесено лише послуги → оренди немає); «внесено» без таких записів (застаріле) нуль не підтверджує
+   (`app/modules/finance-analytics/forecast.server.ts`). Регресія — `tests/stage6/golden/golden-g17-g19.test.ts` (без
+   виправлення падають обидва випадки).
+4. **Дослідні запуски випадкових сценаріїв** (`I_SEEDS=1,2,3,5,13,99,123,2027`): усі інваріанти виконано; знайдена
+   розбіжність I13 була артефактом генератора (партнера створено «датою 01.09» ПІСЛЯ визнання іншого замовлення з кодом —
+   час назад), генератор виправлено; застосунок не змінено. Зауваження: `syncPartnerCommission` за такого «часу назад»
+   датує нарахування днем `now` раніше за дату визнання — у реальному часі неможливо, не виправлялось.
+5. **Відомо, не виправлено (не гроші):** `buildReportData` (WP8, `report-data.server.ts`) виконує запити через
+   `Promise.all`; викликаний із `closeMonth` у транзакції, він шле кілька запитів одному клієнту — `pg@8` їх ставить у
+   чергу (результат правильний, тести PostgreSQL проходять), але друкує попередження про застарілість і в `pg@9` це буде
+   помилкою (запит у REQUESTS кроку S3).
+
+**Відхилення кроку S3 (WP10 — звіти, знімки, експорт XLSX / CSV, команди для Telegram, дані для ШІ, налаштування фінансів;
+опис для власника — `docs/finance-readiness.md`):**
+1. **Знімки за розкладом:** період готовий о **06:00 за Києвом** наступного дня / понеділка / 1-го числа; дні — учора й до
+   3 днів назад (наздоганяння після простою), тиждень — минулий ISO-тиждень, місяць — минулий; перша ланка ланцюжка —
+   через 15 хв після старту, далі щогодини. Період, що вже має БУДЬ-ЯКИЙ знімок у валюті звітності, пропускається; знімок
+   за розкладом — `source: scheduled`, не остаточний, під тим самим FIOP-ключем `snapshot|…` ядра (повтор — «exists»).
+2. **Порівняння знімка з живими даними:** крім «без змін» / «змінено після формування» (розділи, Δ прибутку факт і
+   прогноз, Δ обороту, змінені версії курсів) — `final_closed` (остаточний знімок закритого місяця не перераховується),
+   `superseded` (є новіша версія), `currency_unavailable` (валюту прибрано з валют показу), `unreadable`.
+3. **Команди фінансів — лише читання** (6 команд); команд, що змінюють дані, немає. Реєстр (`assertFinanceCommandShape`) і
+   виконавець для зміни готові: `finance.manage` + підтвердження + перегляд + `operationId` під FIOP `command|<operationId>`.
+   `runFinanceCommand` першим рядком викликає `requireFinance(ctx, "view")` (правило сервісів F8), тож працівник і
+   підроблений працівник отримують `ForbiddenError` (403) до будь-якого читання, а не результат `refused`.
+4. **ШІ:** крім інструментів-команд — `finance_dataset` (FinanceAnalystDatasetV1, ≤ 366 днів за будь-якої деталізації);
+   журнал — `finance.command_executed {command: "finance_dataset", via: "assistant"}`, без сум.
+5. **Експорт:** `accounting` — лише XLSX (аркуші P&L, журнал, витрати, курси); CSV — лише рядки даних (машинний формат, без
+   «Пояснення»; про обрізання — заголовок `X-Export-Truncated` і попередження сторінки); XLSX — аркуш «Пояснення». Дати в
+   журналі `finance.exported` — числа `YYYYMMDD` (`fromDay`, `toDay`): `writeAudit` маскує рядки цифр.
+6. **Набори:** `orders` — власний SQL, що дзеркалить список WP4 (`listOrderFinance`, паритет тестом) + колонки курсу
+   виручки; `shipping` — рядок на накладну (правила WP5); `returns` — суми лише до 2 000 випадків (більше — стан
+   `omitted`, не 0); `inventory_valuation` — на min(кінець періоду, сьогодні); опис витрат і причина ручного курсу
+   маскуються (`maskFreeTextNote`); `fx_rates` — посилання на НБУ для курсів НБУ.
+7. **Тексти бота:** товари — за SKU, партнери — лише код, країни — ISO; команда `finance_top` (товари) додає назву товару
+   магазину; `finance_attention` повідомляє «минулі місяці не закрито» (не «можна закрити»).
+8. **Налаштування фінансів:** вимикач НБУ — сервісом WP1 `setNbuEnabled` (у демо — відмова `financeFx.error.demoNoNbu`);
+   збереження — `saveFinanceSettings` з `expectedVersion` (застаріла версія — відмова без перезапису) і маскованою причиною;
+   зміна валюти звітності знімків закритих місяців не переписує (тест). Історія показує змінені поля текстом (так / ні,
+   списки, рядки таблиці прогнозу), не JSON.
+9. **Сторінка «Звіти»:** вкладки «Звіт / Знімки / Експорт / Історія змін»; денні рядки звіту в дані сторінки не
+   передаються (є у знімку й експорті); розмір сторінки знімків передає loader (сторінка не імпортує `.server` у клієнт).
+10. **Мутаційна перевірка:** вилучення перевірки валюти в `saveManualSnapshot` тест не ловить — ту саму відмову
+    (`financeReports.error.currency`) дає друга перевірка після `buildReportData` (дубльований захист, не прогалина).
 
 ---
 

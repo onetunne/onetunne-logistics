@@ -2,6 +2,7 @@ import { Link, Form, useLoaderData, useLocation, useNavigation, type LoaderFunct
 import { useCan, useHref } from "~/components/shell";
 import type { StockItemKind } from "~/db/schema";
 import { can } from "~/domain/permissions";
+import { canFinance } from "~/modules/finance/core/access.server";
 import { hasKey, useLocale, useT, type Locale } from "~/i18n";
 import { formatDateTime, formatMoney, formatNumber } from "~/lib/format";
 import { movementHistory, type MovementFilters, type MovementView } from "~/modules/inventory/ledger.server";
@@ -156,7 +157,7 @@ function serialize(m: MovementView, locale: Locale, mode: "demo" | "production")
 export async function loader({ request }: LoaderFunctionArgs) {
   const ctx = await getRequestContext(request);
   if (!can(ctx.actor, "warehouse.view")) throw new Response("Forbidden", { status: 403 });
-  const includeCosts = can(ctx.actor, "finance.view");
+  const includeCosts = canFinance(ctx.actor, "view");
   const filters = parseFilters(new URL(request.url).searchParams);
 
   let empty = false;

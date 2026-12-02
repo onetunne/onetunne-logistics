@@ -32,6 +32,7 @@ import {
   type PackagingMaterialKind,
 } from "~/db/schema";
 import { can, ForbiddenError, requirePermission } from "~/domain/permissions";
+import { canFinance } from "~/modules/finance/core/access.server";
 import { ConflictError, DomainError, NotFoundError } from "~/lib/errors";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { writeFinanceChange } from "~/modules/finance/core/change-log.server";
@@ -391,7 +392,7 @@ function materialValues(parsed: ParsedMaterialInput, withCosts: boolean) {
 export async function createMaterial(ctx: ServiceContext, input: MaterialInput): Promise<{ id: string }> {
   requirePermission(ctx.actor, "warehouse.adjust");
   const parsed = materialInputSchema.parse(input);
-  const withCosts = can(ctx.actor, "finance.view");
+  const withCosts = canFinance(ctx.actor, "view");
   try {
     return await ctx.db.transaction(async (tx) => {
       const [row] = await tx
@@ -427,7 +428,7 @@ export async function updateMaterial(
 ): Promise<void> {
   requirePermission(ctx.actor, "warehouse.adjust");
   const parsed = materialInputSchema.parse(input);
-  const withCosts = can(ctx.actor, "finance.view");
+  const withCosts = canFinance(ctx.actor, "view");
   try {
     await ctx.db.transaction(async (tx) => {
       const [previous] = await tx
@@ -594,7 +595,7 @@ export async function applyMaterialStock(ctx: ServiceContext, input: MaterialSto
   const parsed = materialStockInputSchema.parse(input);
   requirePermission(ctx.actor, materialStockPermission(parsed.operation));
   const hasCost = parsed.unitCost != null;
-  if (hasCost && !can(ctx.actor, "finance.view")) throw new ForbiddenError("finance.view");
+  if (hasCost && !canFinance(ctx.actor, "view")) throw new ForbiddenError("finance.view");
   if (hasCost && parsed.operation !== "receive") throw new DomainError("packaging.error.costOnlyReceive", 400);
   if (hasCost && !parsed.costCurrency) throw new DomainError("packaging.error.currencyRequired", 400);
 

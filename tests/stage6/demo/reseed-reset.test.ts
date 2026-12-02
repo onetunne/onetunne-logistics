@@ -1,7 +1,8 @@
 /**
  * Етап 6, WP11: фінансові демо-дані ідемпотентні (повторне заповнення нічого не додає; повтор кожного кроку після збою
- * дає ті самі числа), скидання демо видаляє все, а повторне заповнення після скидання дає той самий повний відбиток
- * фінансових таблиць; демо-база, заповнена до етапу 6, отримує фінансові дані один раз.
+ * дає ті самі числа), скидання демо видаляє все (зокрема місяці й знімки), а повторне заповнення після скидання дає той
+ * самий повний відбиток фінансових таблиць (зокрема хеші знімків закритого місяця); повторне заповнення не додає версій
+ * знімків; демо-база, заповнена до етапу 6, отримує фінансові дані один раз (закриття — closed-month.test.ts).
  */
 import { and, count, eq, isNull, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -42,6 +43,12 @@ async function numbersFingerprint(db: Db): Promise<string[]> {
   return [...rows.map((r) => JSON.stringify(r)), ...states.map((s) => JSON.stringify(s))].sort();
 }
 
+/** Знімки звітів: (вид, місяць, валюта, джерело, остаточний, версія, хеш даних) — повторне заповнення нових версій не додає. */
+async function snapshotState(db: Db): Promise<string[]> {
+  const rows = await db.select().from(schema.financeReportSnapshots);
+  return rows.map((r) => [r.kind, r.periodFrom, r.reportingCurrency.trim(), r.source, r.isFinal, r.version, r.dataSha256].join("|")).sort();
+}
+
 describe("demo finance: reseed and reset", () => {
   let env: TestEnv;
   beforeAll(async () => {
@@ -51,11 +58,14 @@ describe("demo finance: reseed and reset", () => {
     await env?.close();
   });
 
-  it("seeding again (every start of the demo) adds nothing", async () => {
+  it("seeding again (every start of the demo) adds nothing — no new snapshot versions, the closed month stays as it is", async () => {
     const db = env.handle.db;
     const before = await financeFingerprint(db);
+    const snaps = await snapshotState(db);
+    expect(snaps.length).toBe(6);
     await seedDemoData(env.ctx(SYSTEM_ACTOR));
     expect(await financeFingerprint(db)).toEqual(before);
+    expect(await snapshotState(db)).toEqual(snaps);
     expect(await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, DEMO_FINANCE_SEEDED_ACTION))).toHaveLength(1);
   }, 120_000);
 
@@ -73,11 +83,18 @@ describe("demo finance: reseed and reset", () => {
     const counts = async () =>
       Promise.all([schema.orderSales, schema.orderTransactions, schema.shipments, schema.financeExpenses, schema.partners, schema.partnerPayouts, schema.carrierInvoices, schema.fxConversions, schema.stockItemCosts, schema.financeFeeRules, schema.productionBatches].map(async (t) => Number((await db.select({ c: count() }).from(t))[0]!.c)));
     const c0 = await counts();
+    const snaps = await snapshotState(db);
+    const periods = await db.select().from(schema.financePeriods);
     await db.delete(schema.auditLog).where(eq(schema.auditLog.action, DEMO_FINANCE_SEEDED_ACTION));
+    // Повтор після збою між закриттям місяця й позначкою заповнення: закритий місяць підтверджень не приймає — крок
+    // підтверджень пропускається, закриття й ручний знімок — теж (жодної нової версії знімка).
     const res = await seedDemoFinanceDetailed(env.ctx(SYSTEM_ACTOR));
     expect(res.seeded).toBe(true);
+    expect(res.close).toMatchObject({ status: "closed", closedNow: false, manualSnapshotNow: false, netProfitEligible: true, finalSnapshots: 5, refusal: null });
     expect(await counts()).toEqual(c0);
     expect(await numbersFingerprint(db)).toEqual(before);
+    expect(await snapshotState(db)).toEqual(snaps);
+    expect(await db.select().from(schema.financePeriods)).toEqual(periods);
   }, 180_000);
 
   it("reset deletes every finance demo row (sentinels) and the reseed gives the same full fingerprint", async () => {
@@ -99,6 +116,9 @@ describe("demo finance: reseed and reset", () => {
     expect(await db.select().from(schema.financeExpenses).where(eq(schema.financeExpenses.description, "sentinel"))).toEqual([]);
     expect(await financeFingerprint(db)).toEqual(fresh);
     expect(await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, DEMO_FINANCE_SEEDED_ACTION))).toHaveLength(1);
+    // Скидання видаляє й місяці, і знімки; повторне заповнення закриває той самий місяць з тими самими знімками (хеші).
+    expect(fresh.finance_periods!.some((r) => r.includes('"status":"closed"'))).toBe(true);
+    expect(fresh.finance_report_snapshots!.length).toBe(6);
   }, 240_000);
 });
 
@@ -123,6 +143,7 @@ describe("demo finance: a demo database seeded before stage 6", () => {
     const after = await financeFingerprint(db);
     expect(after.order_sales!.length).toBeGreaterThan(0);
     expect(after.carrier_invoices!.length).toBe(3);
+    expect(after.finance_report_snapshots!.length).toBe(6);
     await seedDemoData(env.ctx(SYSTEM_ACTOR));
     expect(await financeFingerprint(db)).toEqual(after);
   }, 180_000);

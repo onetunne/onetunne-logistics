@@ -12,6 +12,7 @@ import { ActionBanner, type ActionResult } from "~/components/action-banner";
 import { useHref } from "~/components/shell";
 import type { ProductionBatchStatus } from "~/db/schema";
 import { can, ForbiddenError, requirePermission } from "~/domain/permissions";
+import { canFinance } from "~/modules/finance/core/access.server";
 import { useLocale, useT } from "~/i18n";
 import { DomainError } from "~/lib/errors";
 import { formatDate, formatIsoDate, formatNumber } from "~/lib/format";
@@ -124,7 +125,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const ctx = await getRequestContext(request);
   if (!can(ctx.actor, "warehouse.view")) throw new Response("Forbidden", { status: 403 });
   const filters = parseFilters(new URL(request.url).searchParams);
-  const includeCosts = can(ctx.actor, "finance.view");
+  const includeCosts = canFinance(ctx.actor, "view");
   const today = kyivDate(ctx.now());
   const query = {
     statuses: statusesOf(filters.tab),

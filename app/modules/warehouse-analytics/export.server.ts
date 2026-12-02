@@ -40,7 +40,7 @@ import { displayVariantTitle } from "~/modules/warehouse/constants";
 import { businessDate, businessDayEnd, businessDayStart } from "~/modules/warehouse/dates";
 import type { ServiceContext } from "~/server/types";
 import { loadPoolValues, type PoolValue } from "~/modules/costing/pool-read.server";
-import { canFinance } from "~/modules/finance/core/access.server";
+import { canFinance, requireFinance } from "~/modules/finance/core/access.server";
 import { resolvePeriod, roundTo, type ResolvedPeriod } from "./calc";
 import { buildCsv, csvAmount, csvDecimal, csvFileName, type CsvColumn, type CsvSeparatorKey } from "./csv";
 import { MAX_EXPORT_MOVEMENTS } from "./export-contract";
@@ -480,7 +480,7 @@ export async function exportProductionCsv(
   opts: { separator?: CsvSeparatorKey; filters?: AnalyticsFilters; maxRows?: number } = {},
 ): Promise<CsvExport> {
   requirePermission(ctx.actor, "warehouse.view");
-  requirePermission(ctx.actor, "finance.view");
+  requireFinance(ctx, "view");
   const filters = opts.filters ?? {};
   const maxRows =
     opts.maxRows !== undefined && Number.isSafeInteger(opts.maxRows) ? Math.min(Math.max(opts.maxRows, 1), MAX_EXPORT_MOVEMENTS) : MAX_EXPORT_MOVEMENTS;

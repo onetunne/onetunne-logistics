@@ -16,7 +16,14 @@ import type { TestEnv } from "../../helpers";
 import { STAFF } from "../../helpers";
 import { closeMonthRow, ctxAt, insertOrder, op, openEnv } from "./helpers";
 
-const FORGED = makeActor({ id: "forged", displayName: "Forged", role: "staff", overrides: { grant: ["finance.view", "finance.manage"] } });
+// Справжній підроблений актор (S3, WP12b-1): роль staff + фінансові дозволи напряму — resolvePermissions
+// відкидає owner-only grant, тому makeActor(...grant) дає звичайного працівника.
+const FORGED = ((a: ReturnType<typeof makeActor>) => ({
+  ...a,
+  permissions: new Set([...a.permissions, "finance.view" as const, "finance.manage" as const]),
+}))(
+  makeActor({ id: "forged", displayName: "Forged", role: "staff", overrides: { grant: ["finance.view", "finance.manage"] } }),
+);
 const NOW = "2026-11-28T10:00:00Z";
 const build = fakeBuildReportData((input) => emptyReportData(input));
 

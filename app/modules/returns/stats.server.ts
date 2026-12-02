@@ -33,6 +33,7 @@ import { caseInsight } from "./attribution";
 import { CUSTOMER_RETURN_REASON, loadShippingFacts } from "./facts.server";
 import { loadLineOrigins } from "./insights.server";
 import { averageDays, groupCounts, sharePercent, type ReturnKind, type ReturnReason, type ReturnStatus } from "./rules";
+import { sequential } from "~/lib/sequential";
 
 type Ctx = Pick<ServiceContext, "db" | "actor" | "mode">;
 
@@ -182,14 +183,14 @@ export async function returnStats(ctx: Pick<ServiceContext, "db" | "actor">, inp
     }
     return out;
   };
-  const [lines, shipping, rate, origins] = await Promise.all([
-    loadLines(),
-    loadShippingFacts(
+  const [lines, shipping, rate, origins] = await sequential([
+    () => loadLines(),
+    () => loadShippingFacts(
       ctx.db,
       cases.map((c) => c.orderId),
     ),
-    returnRate(ctx, range),
-    loadLineOrigins(
+    () => returnRate(ctx, range),
+    () => loadLineOrigins(
       ctx.db,
       cases.map((c) => c.orderId),
     ),

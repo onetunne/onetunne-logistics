@@ -47,6 +47,7 @@ import { minorToDecimal } from "./engine";
 import { convertToValuation, loadCostingContext, loadStockItemInfo, manualCostAt, type CostingContext } from "./inputs.server";
 import { completionTotals, detailMinor, detailNumber, detailString, insertValuation, lockCostState, type ValuationRow } from "./store.server";
 import { flushValuationResults, valueItemMovements, type ValueItemResult } from "./valuation.server";
+import { sequential } from "~/lib/sequential";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MANUAL_COST_NOTE_MAX = 200;
@@ -565,10 +566,10 @@ export async function unvaluedCounts(
 export async function soldWithoutCostSplit(db: DbOrTx, outflows: readonly ValuationRow[]): Promise<Map<string, { completable: number; awaiting: number }>> {
   const out = new Map<string, { completable: number; awaiting: number }>();
   if (outflows.length === 0) return out;
-  const [reasonOf, totals, returned] = await Promise.all([
-    drawnLayerReasons(db, outflows),
-    completionTotals(db, outflows.map((o) => o.id)),
-    returnedUnvaluedBySale(db, outflows.map((o) => o.id)),
+  const [reasonOf, totals, returned] = await sequential([
+    () => drawnLayerReasons(db, outflows),
+    () => completionTotals(db, outflows.map((o) => o.id)),
+    () => returnedUnvaluedBySale(db, outflows.map((o) => o.id)),
   ]);
   for (const o of outflows) {
     const done = totals.get(o.id);

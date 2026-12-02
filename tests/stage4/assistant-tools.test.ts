@@ -11,8 +11,10 @@ import { loadOrderRow } from "~/modules/orders/repository.server";
 import { setOrderAutomationPaused, validateOrderById } from "~/modules/orders/workflow.server";
 import { updateSetting } from "~/modules/settings/settings.server";
 import { findActiveShipment } from "~/modules/shipments/waybill.server";
+import { FINANCE_COMMAND_NAMES } from "~/modules/finance-reports/commands.server";
 import {
   ASSISTANT_TOOLS,
+  FINANCE_TOOLS,
   confirmationReason,
   createToolRegistry,
   defineTool,
@@ -82,12 +84,20 @@ describe("pure rules", () => {
     ).toThrow(/must require confirmation/);
   });
 
-  it("registry: every critical tool requires confirmation; no financial tools at this stage", () => {
+  it("registry: every critical tool requires confirmation; finance tools (stage 6) are READ-ONLY finance.view tools — no money-moving (financial) tool exists", () => {
+    const financeNames = FINANCE_TOOLS.map((t) => t.name).sort();
+    // Кожна фінансова команда — інструмент із тією самою назвою + finance_dataset (§13.4).
+    expect(financeNames).toEqual([...FINANCE_COMMAND_NAMES, "finance_dataset"].sort());
     for (const t of ASSISTANT_TOOLS.values()) {
       if (t.risk === "critical" || t.risk === "financial") expect(t.requiresConfirmation, t.name).toBe(true);
-      expect(t.risk).not.toBe("financial");
-      expect(t.requiredPermission).not.toBe("finance.view");
+      expect(t.risk, t.name).not.toBe("financial");
+      if (t.requiredPermission === "finance.view" || t.requiredPermission === "finance.manage") {
+        expect(financeNames, t.name).toContain(t.name);
+        expect([t.risk, t.requiredPermission, t.requiresConfirmation], t.name).toEqual(["read", "finance.view", false]);
+      }
     }
+    // Немає фінансового інструмента поза FINANCE_TOOLS і немає змін фінансів через асистента.
+    expect([...ASSISTANT_TOOLS.values()].filter((t) => t.name.startsWith("finance_")).every((t) => t.risk === "read")).toBe(true);
   });
 });
 
@@ -95,7 +105,8 @@ describe("tool definitions", () => {
   it("are filtered by the actor's permissions and carry JSON schemas", () => {
     const ownerNames = toolDefinitionsFor(OWNER).map((d) => d.name);
     // Інструменти складу (етап 5, warehouse_*) перевіряє tests/stage5/commands.test.ts.
-    expect(ownerNames.filter((name) => !name.startsWith("warehouse_"))).toEqual([
+    // Фінансові інструменти (етап 6, finance_*) — окремий тест нижче («фінансові інструменти — лише читання, лише власник»).
+    expect(ownerNames.filter((name) => !name.startsWith("warehouse_") && !name.startsWith("finance_"))).toEqual([
       "find_orders",
       "get_order",
       "list_problems",
@@ -147,6 +158,39 @@ describe("tool definitions", () => {
     // Грант через перевизначення ігнорується resolvePermissions; підроблений набір — відсікається за роллю.
     const forged: Actor = { ...STAFF, permissions: new Set([...STAFF.permissions, "finance.view", "settings.manage"]) };
     expect(toolDefinitionsFor(forged, registry)).toEqual([]);
+  });
+
+  it("finance tools (stage 6): read only, owner only — staff and a forged staff actor with finance.view never see or run them; the owner runs them without confirmation and each call is audited without amounts", async () => {
+    const financeNames = [...FINANCE_COMMAND_NAMES, "finance_dataset"];
+    const ownerDefs = toolDefinitionsFor(OWNER).filter((d) => d.name.startsWith("finance_"));
+    expect(ownerDefs.map((d) => d.name).sort()).toEqual([...financeNames].sort());
+    for (const d of ownerDefs) expect([d.risk, d.requiredPermission, d.requiresConfirmation], d.name).toEqual(["read", "finance.view", false]);
+    const forged: Actor = { ...STAFF, id: "forged-finance", permissions: new Set([...STAFF.permissions, "finance.view", "finance.manage"]) };
+    for (const actor of [STAFF, forged]) {
+      expect(toolDefinitionsFor(actor).filter((d) => d.name.startsWith("finance_")), actor.id).toEqual([]);
+      for (const name of financeNames) {
+        const input = name === "finance_order" ? { orderNumber: "#1001" } : name === "finance_top" ? { dimension: "products", period: "thisMonth" } : name === "finance_attention" || name === "finance_dataset" ? {} : { period: "thisMonth" };
+        const r = await runAssistantTool(env.ctx(actor), name, input, { confirmed: true });
+        expect(r, `${actor.id} ${name}`).toMatchObject({ status: "refused", reason: "forbidden", permission: "finance.view" });
+        expect(JSON.stringify(r)).not.toMatch(/"(profit|turnover|netRevenue|amount)"/);
+      }
+    }
+    // Власник: читання без підтвердження навіть у режимі manual; кожен виклик — аудит без сум.
+    await setAutomation("manual");
+    const before = (await env.handle.db.select().from(auditLog).where(eq(auditLog.action, "finance.command_executed"))).length;
+    const summary = await runAssistantTool(env.ctx(OWNER), "finance_summary", { period: "thisMonth" });
+    expect(summary).toMatchObject({ status: "ok", tool: "finance_summary", risk: "read", data: { kind: "finance_summary" } });
+    const dataset = await runAssistantTool(env.ctx(OWNER), "finance_dataset", { period: "last7" });
+    expect(dataset).toMatchObject({ status: "ok", tool: "finance_dataset", data: { schemaVersion: 1 } });
+    const audits = await env.handle.db.select().from(auditLog).where(eq(auditLog.action, "finance.command_executed"));
+    expect(audits.length - before).toBe(2);
+    for (const a of audits) {
+      expect(Object.keys(a.details as Record<string, unknown>).sort()).toEqual(["command", "via"]);
+      expect((a.details as { via: string }).via).toBe("assistant");
+    }
+    // Невідоме замовлення — помилка предметної області (status error), не виняток і не вигадані суми.
+    const missing = await runAssistantTool(env.ctx(OWNER), "finance_order", { orderNumber: "#9999999" });
+    expect(missing).toMatchObject({ status: "error", code: "financeCommands.error.orderNotFound" });
   });
 
   it("forged staff actor cannot run an owner-only tool", async () => {

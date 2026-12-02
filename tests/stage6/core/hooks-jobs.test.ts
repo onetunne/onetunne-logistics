@@ -120,12 +120,12 @@ describe("hook: syncOrderReservations → syncOrderFinance", () => {
   });
 });
 
-/** Справжні назви завдань кожного модуля-власника (FINANCE_JOB_OWNER); finance-reports (WP10) — ще заглушка. */
+/** Справжні назви завдань кожного модуля-власника (FINANCE_JOB_OWNER); finance-reports — WP10 (S3). */
 const EXPECTED_HANDLERS: Record<string, string[]> = {
   fx: ["finance.fx_backfill", "finance.fx_fetch", "finance.fx_fetch_scheduled"],
   costing: ["finance.valuation_pending"],
   "finance-sync": ["finance.backfill_orders", "finance.reconcile", "finance.reconcile_scheduled", "finance.sync_order"],
-  "finance-reports": [],
+  "finance-reports": ["finance.snapshot", "finance.snapshot_scheduled"],
   expenses: ["finance.expense_reallocate"],
 };
 
@@ -145,8 +145,8 @@ describe("finance job registry", () => {
     const all = createFinanceJobHandlers(deps);
     expect(Object.keys(all).sort()).toEqual(Object.values(EXPECTED_HANDLERS).flat().sort());
     for (const h of Object.values(all)) expect(typeof h.run).toBe("function");
-    // Кожна назва переліку має власника; без обробника — лише завдання ще не реалізованого WP10.
-    expect(FINANCE_JOB_NAMES.filter((n) => !(n in all)).sort()).toEqual(["finance.snapshot", "finance.snapshot_scheduled"]);
+    // Кожна назва переліку має власника й обробник (WP10 реалізовано на кроці S3).
+    expect(FINANCE_JOB_NAMES.filter((n) => !(n in all)).sort()).toEqual([]);
   });
 
   it("foreign or unknown names are rejected; one failing schedule chain never stops the others", async () => {
@@ -182,10 +182,13 @@ describe("finance job registry", () => {
 });
 
 describe("stubs are no-ops; implemented hooks run in a real transaction", () => {
-  it("still-stub finance-reports jobs and the Vitest-gated demo finance seed do nothing and return no money", async () => {
+  it("finance-reports registers exactly the snapshot jobs (WP10); the Vitest-gated demo finance seed does nothing and returns no money", async () => {
     const reportsJobs = await import("~/modules/finance-reports/jobs.server");
     const demo = await import("~/db/seed/demo-finance.server");
-    expect(reportsJobs.handlers({ db: env.handle.db, serviceContext: () => env.ctx(SYSTEM_ACTOR), admin: async () => (async () => ({})) as never })).toEqual({});
+    expect(Object.keys(reportsJobs.handlers({ db: env.handle.db, serviceContext: () => env.ctx(SYSTEM_ACTOR), admin: async () => (async () => ({})) as never })).sort()).toEqual([
+      "finance.snapshot",
+      "finance.snapshot_scheduled",
+    ]);
     await expect(reportsJobs.ensureSchedules(env.handle.db)).resolves.toBeUndefined();
     // WP11a: під Vitest фінансовий демо-посів вимкнено без OT_DEMO_FINANCE_SEED=1 — нічого не пише й не повертає.
     expect(demo.demoFinanceSeedEnabled()).toBe(process.env[demo.DEMO_FINANCE_SEED_ENV] === "1");

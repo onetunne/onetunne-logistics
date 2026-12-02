@@ -42,7 +42,14 @@ const NONE_EXCEPT_TAXES = {
 let seqAtClose = 0;
 const NOW = "2026-11-06T10:00:00Z";
 const OCT = "2026-10-01";
-const FORGED = makeActor({ id: "forged", displayName: "Forged", role: "staff", overrides: { grant: ["finance.view", "finance.manage"] } });
+// Справжній підроблений актор (S3, WP12b-1): роль staff + фінансові дозволи напряму — resolvePermissions
+// відкидає owner-only grant, тому makeActor(...grant) дає звичайного працівника.
+const FORGED = ((a: ReturnType<typeof makeActor>) => ({
+  ...a,
+  permissions: new Set([...a.permissions, "finance.view" as const, "finance.manage" as const]),
+}))(
+  makeActor({ id: "forged", displayName: "Forged", role: "staff", overrides: { grant: ["finance.view", "finance.manage"] } }),
+);
 const build = fakeBuildReportData((input) => ({ ...emptyReportData(input), metrics: { turnover: input.reportingCurrency === "UAH" ? "6256.50" : null } }));
 
 const code = async (p: Promise<unknown>) => {

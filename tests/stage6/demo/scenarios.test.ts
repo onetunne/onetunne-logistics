@@ -76,9 +76,15 @@ describe("demo finance: seeded once, marked demo", () => {
     const marks = await db().select().from(schema.auditLog).where(eq(schema.auditLog.action, DEMO_FINANCE_SEEDED_ACTION));
     expect(marks).toHaveLength(1);
     expect((await db().select().from(schema.financeEntries)).length).toBeGreaterThan(100);
-    // Немає закритих місяців і знімків — закриття позаминулого місяця зі знімками — крок S4 (WP11b).
-    expect(await db().select().from(schema.financePeriods).where(eq(schema.financePeriods.status, "closed"))).toEqual([]);
-    expect(await db().select().from(schema.financeReportSnapshots)).toEqual([]);
+    // Закрито лише позаминулий місяць (WP11b): остаточні знімки в кожній валюті показу + один ручний — і лише його.
+    expect((await db().select().from(schema.financePeriods).where(eq(schema.financePeriods.status, "closed"))).map((p) => p.month)).toEqual([cal.m2]);
+    const snaps = await db().select().from(schema.financeReportSnapshots);
+    expect(snaps.map((s) => [s.kind, s.periodFrom, s.source, s.isFinal, s.reportingCurrency.trim()]).sort()).toEqual(
+      [
+        ...["EUR", "GBP", "PLN", "UAH", "USD"].map((c) => ["month", cal.m2, "close", true, c]),
+        ["month", cal.m2, "manual", false, "UAH"],
+      ].sort(),
+    );
   });
 
   it("store and settings (§19 п. 1): shop currency EUR, reporting/valuation UAH, display currencies, owner shipping table", async () => {
@@ -482,15 +488,17 @@ describe("demo finance: expenses, partners, exchange (§19 п. 10–12)", () => 
   });
 });
 
-describe("demo finance: months (§19 п. 13, without the S4 closing)", () => {
-  it("the month before last: every recognised order final, rates for every display currency, all ☐ confirmed → «Можна закрити»", async () => {
+describe("demo finance: months (§19 п. 13–14)", () => {
+  it("the month before last: every recognised order final, rates for every display currency, all ☐ confirmed → closed with «Чистий прибуток»", async () => {
     const o = await getMonthOverview(env.ctx(OWNER), cal.m2);
     const items = Object.fromEntries(o.checklist.items.map((i) => [i.item, i.status]));
     expect(items.orders_final).toBe("ok");
     expect(items.rates_for_display_currencies).toBe("ok");
-    expect([o.checklist.canClose, o.checklist.allConfirmed]).toEqual([true, true]);
+    expect(o.checklist.allConfirmed).toBe(true);
     expect(items.taxes_company).toBe("confirmed");
     expect(items.packaging_total_accounted).toBe("confirmed");
+    expect([o.status, o.netProfitEligible, o.closedBy, o.liveCurrencies]).toEqual(["closed", true, DEMO_FINANCE_OWNER.id, []]);
+    expect(o.snapshots.filter((s) => s.isFinal).map((s) => s.reportingCurrency).sort()).toEqual([...o.displayCurrencies].sort());
     const recognized = await db()
       .select({ state: schema.orderFinance.profitState })
       .from(schema.orderFinance)
