@@ -3,7 +3,8 @@
  * E2E-перевірка етапу 5 (склад, виробництво, упаковка, підготовка замовлень) у ДЕМО в справжньому браузері
  * (Playwright/Chromium). Без Shopify й без мережі перевізника: накладні створює лише тестовий перевізник демо.
  *
- * Сценарій (детермінований — на початку скидає демо-дані):
+ * Сценарій (детермінований — на початку скидає демо-дані; свіже демо етапу 6 містить і вигадані фінансові дані —
+ * очікування, які вони змінюють, зібрано в DEMO_FINANCE нижче):
  *  - власник, ПК 1280: залишки (фільтри модель/колір/товар/стан), надходження + повтор форми (без подвійного руху),
  *    брак (зокрема більше, ніж є), інвентаризація картки, лист інвентаризації (і відмова, якщо залишок змінився,
  *    поки рахували), масовий поріг, поріг у «Налаштування → Склад», скасування замовлення (резерв знято один раз);
@@ -442,13 +443,25 @@ const COST_RE = /собіварт|₴|\bUAH\b|unit cost|cost per/i;
  * Числа — з DEMO_PRODUCTION_HISTORY / DEMO_MATERIAL_HISTORY (тест tests/stage5/seed-production-history.test.ts).
  */
 const DEMO_HISTORY = {
-  good90: 114, defective90: 4, completed90: 2, onTime90: 1,
+  good90: 114, defective90: 4, completed90: 2, onTime90: 1, late90: 1,
   good30: 22, defective30: 1,
   boltsUsed30: 6,
   fenderBatches: 1,
-  // Власник, аналітика: «Вартість запасу» — 5 товарів історії за собівартістю останнього надходження, решта — без неї.
-  inventoryValue: "28 931,21 грн",
-  valueMissing: "Без собівартості: 4 позиції (61 шт.)",
+};
+/**
+ * Етап 6: вигадані фінансові демо-дані (app/db/seed/demo-finance.server.ts, крок «costing»; числа —
+ * DEMO_EUR_BATCH у demo-finance-data.ts) змінюють числа етапу 5 у свіжому демо:
+ *  - партія «(демо) Сумка Mini — пробна партія в EUR»: 5 якісних, 0 браку, отримано 14 днів тому, планова дата —
+ *    15 днів тому (завершена із запізненням) → +1 завершена партія з плановою датою, +1 із запізненням;
+ *  - «Вартість запасу» рахує рушій оцінки етапу 6 (WP2) з ручною собівартістю демо й перебудованою оцінкою: сума в
+ *    гривнях залежить від демо-курсів дат, відносних до «сьогодні» (EUR-партія, ручні курси), тому не фіксуємо її, а
+ *    звіряємо з «Фінанси → Собівартість → Вартість запасів → Товари» (той самий момент) і фіксуємо кількості, що від
+ *    дати не залежать (оцінено 190 од.; без собівартості — 2 позиції, 36 шт.: «Комплект світла LED» без ручної ціни).
+ */
+const DEMO_FINANCE = {
+  eurBatch: { good: 5, defective: 0, completed: 1, onTime: 0, late: 1, receivedDaysAgo: 14 },
+  valuedUnits: 190,
+  valueMissing: "Без собівартості: 2 позиції (36 шт.)",
 };
 
 // ---------------------------------------------------------------------------
@@ -507,7 +520,8 @@ try {
     ck(state.kpi.atRisk === 2 && state.kpi.out === 0, `KPI: 2 at risk, 0 out of stock (${JSON.stringify(state.kpi)})`);
     ck(state.kpi.recs === 2 && state.kpi.units === 40, `KPI: 2 items / 40 units to produce (${JSON.stringify(state.kpi)})`);
     const valueKpi = txt.match(/Вартість запасу.{0,120}/)?.[0] ?? "—";
-    ck(valueKpi.includes(DEMO_HISTORY.inventoryValue) && valueKpi.includes(DEMO_HISTORY.valueMissing), `owner KPI «Вартість запасу» = ${DEMO_HISTORY.inventoryValue}, ${DEMO_HISTORY.valueMissing} (${valueKpi})`);
+    state.inventoryValue = valueKpi.match(/не враховано ([\d\s]+,\d{2} грн)/)?.[1]?.replace(/\s+/g, " ") ?? null;
+    ck(valueKpi.includes(DEMO_FINANCE.valueMissing) && state.inventoryValue !== null, `owner KPI «Вартість запасу»: ${DEMO_FINANCE.valueMissing} + a UAH value (${valueKpi})`);
 
     const riskRows = (await tableRows(p, "Позиції під ризиком")) ?? [];
     const bagRisk = riskRows.find((r) => r._text.includes("OT-BG-BLK"));
@@ -545,6 +559,20 @@ try {
     const field = p.locator(`input[name="qty.${bagId}"]`);
     await field.waitFor().catch(() => {});
     ck((await field.count()) === 1 && (await field.inputValue()) === "30", `batch form: OT-BG-BLK quantity = 30 (${await field.inputValue().catch(() => "—")})`);
+  });
+
+  // Етап 6: «Вартість запасу» аналітики складу = вартість товарів рушія оцінки на сторінці «Фінанси → Собівартість»
+  // (той самий момент, до операцій сценарію); кількості — точні (від дати демо не залежать).
+  await step("analytics (fresh demo): «Вартість запасу» = Finance → Costs stock value of products", D, p, async (ck) => {
+    const res = await go(p, "/demo/finance/costs");
+    ck(res?.status() === 200, `finance costs 200 (${res?.status()})`);
+    const t = await mainText(p);
+    const block = t.match(/Вартість запасів.{0,300}/)?.[0] ?? "—";
+    const products = block.match(/Товари ([\d\s]+,\d{2} грн) · ([\d\s]+) од\./);
+    const value = products?.[1]?.replace(/\s+/g, " ") ?? null;
+    ck(value !== null && value === state.inventoryValue, `analytics value ${state.inventoryValue} = finance costs «Товари» ${value} (${block.slice(0, 160)})`);
+    ck(num(products?.[2]) === DEMO_FINANCE.valuedUnits, `valued product units = ${DEMO_FINANCE.valuedUnits} (${products?.[2]})`);
+    ck(new RegExp(`Без собівартості ${DEMO_FINANCE.valueMissing.match(/\((\d+) шт/)[1]} од\\.`).test(block), `finance costs: ${DEMO_FINANCE.valueMissing} (${block.match(/Без собівартості[^)]*\)/)?.[0]})`);
   });
 
   await step("dashboard (fresh demo): risk / recommendation counts match analytics", D, p, async (ck) => {
@@ -888,22 +916,25 @@ try {
     let t = await stats();
     // Партія E2E: 8 якісних + 2 браку, потім решта 10 + 10 — разом 28 якісних і 2 браку; отримано до планової дати.
     // Плюс вигадана історія демо (DEMO_HISTORY): 90 днів — 114 якісних і 4 браку, 2 завершені партії (1 вчасно).
+    // Плюс фінансові демо-дані етапу 6 (DEMO_FINANCE.eurBatch): 5 якісних, 0 браку, 14 днів тому, із запізненням.
+    const eur = DEMO_FINANCE.eurBatch;
     const good = num(t.match(/([\d\s]+) Отримано якісних/)?.[1]);
-    const good90 = 28 + DEMO_HISTORY.good90;
-    ck(good === good90, `good units received = ${good90} (E2E 28 + demo history ${DEMO_HISTORY.good90}) (${good}; ${t.slice(0, 200)})`);
-    const defective90 = 2 + DEMO_HISTORY.defective90;
+    const good90 = 28 + DEMO_HISTORY.good90 + eur.good;
+    ck(good === good90, `good units received = ${good90} (E2E 28 + demo history ${DEMO_HISTORY.good90} + finance demo EUR batch ${eur.good}) (${good}; ${t.slice(0, 200)})`);
+    const defective90 = 2 + DEMO_HISTORY.defective90 + eur.defective;
     const rate90 = ((defective90 * 100) / (good90 + defective90)).toFixed(1).replace(".", ",");
     ck(
       /Брак \(частка\)/.test(t) && new RegExp(`\\b${defective90} \\(${rate90}\\s?%\\)`).test(t),
       `defective ${defective90} (${rate90} %) shown (${t.match(/[^.]{0,40}Брак \(частка\)[^.]{0,40}/)?.[0]})`,
     );
-    const onTime = 1 + DEMO_HISTORY.onTime90;
-    const completed = 1 + DEMO_HISTORY.completed90;
-    ck(new RegExp(`${onTime} з ${completed} з плановою датою`).test(t), `${onTime} of ${completed} batches with a planned date received on time (E2E + demo history)`);
-    ck(/із запізненням: 1/.test(t), "the late demo history batch is counted as late");
+    const onTime = 1 + DEMO_HISTORY.onTime90 + eur.onTime;
+    const completed = 1 + DEMO_HISTORY.completed90 + eur.completed;
+    ck(new RegExp(`${onTime} з ${completed} з плановою датою`).test(t), `${onTime} of ${completed} batches with a planned date received on time (E2E + demo history + finance demo EUR batch)`);
+    const late = DEMO_HISTORY.late90 + eur.late;
+    ck(new RegExp(`із запізненням: ${late}\\b`).test(t), `the late demo history batch and the late finance demo EUR batch are counted as late (${late}; ${t.match(/із запізненням: \d+/)?.[0]})`);
     ck(/Брак за моделями/.test(t) && /Брак за кольорами/.test(t) && /Model X/.test(t) && /10x2\.5/.test(t) && /Чорний/.test(t) && /Сірий/.test(t), "defects by model and by colour");
     ck(/Собівартість отриманого/.test(t), "owner sees the cost of units received");
-    for (const [label, period, expected] of [["30 днів", "30", 28 + DEMO_HISTORY.good30], ["Рік", "365", good90]]) {
+    for (const [label, period, expected] of [["30 днів", "30", 28 + DEMO_HISTORY.good30 + (eur.receivedDaysAgo <= 30 ? eur.good : 0)], ["Рік", "365", good90]]) {
       await p.locator("main a", { hasText: new RegExp(`^${label}$`) }).first().click();
       await p.waitForURL(new RegExp(`stats=${period}`));
       await settle(p);
@@ -1815,6 +1846,8 @@ try {
     "Крило Model S: скотч для кронштейна",
     // Відправник у демо-налаштуваннях (дані, не інтерфейс).
     "ONE TUNNE (демо)", "вул. Демонстраційна, 1", "Київ", "Склад Київ (демо)", "Тестове відділення №1",
+    // Етап 6: вигадані фінансові демо-дані (назва EUR-партії, партнери у фінансовій картці замовлення).
+    "(демо) Сумка Mini — пробна партія в EUR", "Демо-партнер А", "Блогер-демо Б",
   ].sort((a, b) => b.length - a.length);
   const enScreens = [
     ["dashboard", "/demo"],
