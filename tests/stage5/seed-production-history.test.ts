@@ -29,7 +29,7 @@ import { DEMO_MATERIALS } from "~/db/seed/demo-warehouse.server";
 import { resetDemoData, seedDemoData } from "~/db/seed/seed.server";
 import { SYSTEM_ACTOR, type Actor } from "~/domain/permissions";
 import { rebuildValuationForDemo } from "~/modules/costing/backfill.server";
-import { centsAverage } from "~/modules/costing/queries.server";
+import { batchCosts, centsAverage } from "~/modules/costing/queries.server";
 import { formatMoney } from "~/lib/format";
 import { fromMinor, toMinor } from "~/lib/money";
 import { makeT } from "~/i18n";
@@ -184,8 +184,13 @@ describe("demo production history: production statistics on a fresh demo", () =>
       { value: null, good: 22, defective: 1, produced: 23, defectRate: 4.3 },
     ]);
     expect(s.overdueOpen).toBe(0);
-    // Собівартість отриманого: Σ unit_cost рухів надходження × (якісні + брак), UAH.
-    expect(s.costs).toEqual({ totals: [{ currency: "UAH", amount: "20694.92", goodUnits: 114, perGoodUnit: "181.53" }], unitsWithoutCost: 0 });
+    // Собівартість отриманого (S4b F4): поточна вартість партій, як «Фінанси → Собівартість → Партії» — обидві партії
+    // історії отримано повністю, тож Σ виготовленого: 13 675.00 + 7 020.00 = 20 695.00 грн (додаткові витрати цілком, без
+    // округлення unit_cost руху: Σ unit_cost × (якісні + брак) було б 20 694.92), 20 695.00 / 114 = 181.54.
+    expect(s.costs).toEqual({ totals: [{ currency: "UAH", amount: "20695.00", goodUnits: 114, perGoodUnit: "181.54" }], unitsWithoutCost: 0 });
+    const rows = (await batchCosts(env.ctx(OWNER), { limit: 200 })).filter((r) => DEMO_PRODUCTION_HISTORY.some((h) => h.title === r.title));
+    expect(rows.map((r) => r.producedTotal).sort()).toEqual(["13675.00", "7020.00"]);
+    expect(fromMinor(rows.reduce((sum, r) => sum + toMinor(r.producedTotal!), 0n))).toBe(s.costs!.totals[0]!.amount);
   });
 
   it("30 days: only the late batch received 19 days ago; a year: the same as 90 days", async () => {
@@ -204,14 +209,14 @@ describe("demo production history: production statistics on a fresh demo", () =>
       rows: Array<Record<string, unknown>>;
     };
     expect(owner.stats.totals.good).toBe(114);
-    expect(owner.stats.costs?.totals[0]?.amount).toBe("20694.92");
+    expect(owner.stats.costs?.totals[0]?.amount).toBe("20695.00");
     setContext(STAFF);
     const staff = (await productionPage.loader({ request: new Request("http://localhost/demo/production?tab=all"), params: {}, context: {} } as never)) as typeof owner;
     expect(staff.canSeeCosts).toBe(false);
     expect(staff.stats.totals).toEqual(owner.stats.totals);
     expect(staff.stats.costs).toBeNull();
     const json = JSON.stringify(staff);
-    for (const money of ["20694.92", "181.53", "1200.00", "600.00", "95.00", "210.00", "300.00", "240.00"]) expect(json, money).not.toContain(money);
+    for (const money of ["20695.00", "181.54", "1200.00", "600.00", "95.00", "210.00", "300.00", "240.00"]) expect(json, money).not.toContain(money);
     // Перелік «Усі»: демо-партія у виробництві й дві партії історії — без собівартості.
     expect(staff.rows.map((r) => r.status).sort()).toEqual(["closed", "in_production", "received"]);
   });
@@ -325,8 +330,8 @@ describe("demo production history: production statistics on a fresh demo", () =>
   it("renders the statistics block of the fresh demo (uk + en): figures, timeliness and the cost line only for the owner", async () => {
     const route = { path: "production", loader: productionPage.loader, action: productionPage.action, Component: productionPage.default };
     const expected = {
-      uk: { defective: "4 (3,4%)", cost: "20 694,92 грн", perUnit: "181,53 грн", rate: "6,7%" },
-      en: { defective: "4 (3.4%)", cost: "UAH 20,694.92", perUnit: "UAH 181.53", rate: "6.7%" },
+      uk: { defective: "4 (3,4%)", cost: "20 695,00 грн", perUnit: "181,54 грн", rate: "6,7%" },
+      en: { defective: "4 (3.4%)", cost: "UAH 20,695.00", perUnit: "UAH 181.54", rate: "6.7%" },
     };
     for (const locale of ["uk", "en"] as const) {
       const t = makeT(locale);
@@ -342,6 +347,7 @@ describe("demo production history: production statistics on a fresh demo", () =>
       expect(owner).toContain(esc(t("production.stats.cost")));
       expect(owner).toContain(expected[locale].cost);
       expect(owner).toContain(expected[locale].perUnit);
+      expect(owner).toContain(esc(t("production.stats.costSource")));
       expect(owner).toContain("Model X");
       expect(owner).toContain("10x2.5");
       setContext(STAFF, locale);
@@ -351,6 +357,7 @@ describe("demo production history: production statistics on a fresh demo", () =>
       expect(staff).not.toContain(esc(t("production.stats.cost")));
       expect(staff).not.toContain(expected[locale].cost);
       expect(staff).not.toContain(expected[locale].perUnit);
+      expect(staff).not.toContain(esc(t("production.stats.costSource")));
     }
     setContext(OWNER);
   });

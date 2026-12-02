@@ -51,8 +51,10 @@ import type { AppMode, ServiceContext } from "~/server/types";
 import {
   allowedConfirmValues,
   checklistForLog,
+  CONFIRM_ENTRY_CATEGORIES,
+  CONFIRM_EXPENSE_CATEGORIES,
   CONFIRM_ITEM_CATEGORIES,
-  CONFIRM_ITEMS,
+  confirmItemCountsOf,
   confirmationError,
   evaluateChecklist,
   isConfirmItem,
@@ -159,6 +161,48 @@ export async function confirmItemExpenses(db: DbOrTx, month: string, item: Confi
   return Number(row?.c ?? 0);
 }
 
+/**
+ * Лічильники ВСІХ пунктів ☐ місяця двома згрупованими запитами (записи за категорією — усі й без замовлення; витрати
+ * періоду за категорією) замість двох запитів на пункт: ті самі умови, що confirmItemEntries / confirmItemExpenses
+ * (рівність перевіряє tests/stage6/periods/checklist-counts-db.test.ts), розкладання за пунктами — чисте
+ * confirmItemCountsOf. Послідовно: функцію викликають і в транзакції закриття (один клієнт).
+ */
+async function confirmItemCounts(db: DbOrTx, month: string): Promise<ReturnType<typeof confirmItemCountsOf>> {
+  const to = monthEnd(month);
+  const entryRows = await db
+    .select({ category: financeEntries.category, total: count(), withoutOrder: sql<number>`count(*) filter (where ${financeEntries.orderId} is null)` })
+    .from(financeEntries)
+    .where(
+      and(
+        eq(financeEntries.storeId, DEFAULT_STORE_ID),
+        inMonth(financeEntries.recognizedOn, month),
+        inArray(financeEntries.category, [...CONFIRM_ENTRY_CATEGORIES]),
+        activeEntry(db),
+      ),
+    )
+    .groupBy(financeEntries.category);
+  const expenseRows = await db
+    .select({ category: financeExpenses.category, total: count() })
+    .from(financeExpenses)
+    .where(
+      and(
+        eq(financeExpenses.storeId, DEFAULT_STORE_ID),
+        eq(financeExpenses.status, "active"),
+        isNull(financeExpenses.orderId),
+        inArray(financeExpenses.category, [...CONFIRM_EXPENSE_CATEGORIES]),
+        or(
+          and(gte(financeExpenses.expenseDate, month), lte(financeExpenses.expenseDate, to)),
+          and(lte(financeExpenses.periodFrom, to), gte(financeExpenses.periodTo, month)),
+        ),
+      ),
+    )
+    .groupBy(financeExpenses.category);
+  return confirmItemCountsOf(
+    entryRows.map((r) => ({ category: r.category, total: Number(r.total), withoutOrder: Number(r.withoutOrder) })),
+    expenseRows.map((r) => ({ category: r.category, total: Number(r.total) })),
+  );
+}
+
 /** Записи + витрати місяця пункту ☐ — для узгодження «внесено» / «за місяць немає». */
 async function confirmItemRecords(db: DbOrTx, month: string, item: ConfirmItem): Promise<number> {
   return (await confirmItemEntries(db, month, item)) + (await confirmItemExpenses(db, month, item));
@@ -231,12 +275,8 @@ export async function computeChecklistFacts(
     .select({ c: count() })
     .from(orderFinanceForecasts)
     .where(and(eq(orderFinanceForecasts.component, "packaging"), inArray(orderFinanceForecasts.orderId, monthOrderIds)));
-  const entriesByConfirmItem: Partial<Record<ConfirmItem, number>> = {};
-  const expensesByConfirmItem: Partial<Record<ConfirmItem, number>> = {};
-  for (const item of CONFIRM_ITEMS) {
-    entriesByConfirmItem[item] = await confirmItemEntries(db, month, item);
-    expensesByConfirmItem[item] = await confirmItemExpenses(db, month, item);
-  }
+  // Пункти ☐ — двома згрупованими запитами (не два запити на пункт: панель «Фінанси» перевіряє чек-лист у межах бюджету запитів).
+  const { entries: entriesByConfirmItem, expenses: expensesByConfirmItem } = await confirmItemCounts(db, month);
   return {
     fullyPast: isFullyPastMonth(month, opts.today),
     ordersRecognized: Number(orderStats?.total ?? 0),

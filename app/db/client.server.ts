@@ -6,6 +6,7 @@ import type { PgDatabase, PgQueryResultHKT, PgTransaction } from "drizzle-orm/pg
 import type { ExtractTablesWithRelations } from "drizzle-orm";
 import * as schema from "./schema";
 import { migrateDatabase } from "./migrate.server";
+import { logger, redact } from "~/lib/logger.server";
 
 export type Schema = typeof schema;
 /** Спільний тип для node-postgres (production) та PGlite (демо/тести). */
@@ -24,19 +25,113 @@ export async function openPostgres(connectionString: string, opts: { migrate?: b
   const { Pool } = await import("pg");
   const pool = new Pool({ connectionString, max: 10 });
   const db = drizzlePg(pool, { schema }) as unknown as Db;
-  if (opts.migrate !== false) await migrateDatabase(db, "pg");
+  if (opts.migrate !== false) {
+    try {
+      await migrateDatabase(db, "pg");
+    } catch (e) {
+      // Невдалий запуск повторюється — пул закривається, інакше кожна спроба тримала б ще до 10 з'єднань PostgreSQL.
+      await pool.end().catch(() => {});
+      throw e;
+    }
+  }
   return { db, driver: "pg", close: () => pool.end() };
 }
 
 /**
+ * shared_buffers ФАЙЛОВОЇ демо-бази PGlite (типово в PGlite — 128MB). Демо працює на хостингу з 512 МБ пам'яті:
+ * менший буфер сторінок зменшує пік пам'яті процесу при першому заповненні демо. Бази тестів у пам'яті й робочий
+ * PostgreSQL це не змінює. Параметри старту PGlite замінюють типові повністю — тому PGlite.defaultStartParams + наш.
+ * Вимір (етап 6, крок S4; зібране демо, нова тека даних, NODE_OPTIONS=--max-old-space-size=192, по 3 запуски; VmHWM):
+ * 128MB — пік першого запуску (заповнення) 474–491 МіБ, повторного 392–412 МіБ; 32MB — 333–348 МіБ і 308–311 МіБ.
+ * Час до /healthz 200 не змінився (≈13 с перший запуск, ≈1,3 с повторний). Тека, заповнена зі 128MB, відкривається.
+ */
+export const DEMO_PGLITE_SHARED_BUFFERS = "32MB";
+
+/**
  * Вбудований PostgreSQL (PGlite) — для автономного демо та тестів.
- * dataDir = undefined → у пам'яті; інакше файлове сховище (зберігається між перезапусками).
+ * dataDir = undefined → у пам'яті; інакше файлове сховище (зберігається між перезапусками) з shared_buffers
+ * DEMO_PGLITE_SHARED_BUFFERS.
  */
 export async function openPglite(dataDir?: string): Promise<DatabaseHandle> {
   const { PGlite } = await import("@electric-sql/pglite");
   if (dataDir) fs.mkdirSync(path.dirname(path.resolve(dataDir)), { recursive: true });
-  const client = dataDir ? new PGlite(path.resolve(dataDir)) : new PGlite();
+  const client = dataDir
+    ? new PGlite(path.resolve(dataDir), { startParams: [...PGlite.defaultStartParams, "-c", `shared_buffers=${DEMO_PGLITE_SHARED_BUFFERS}`] })
+    : new PGlite();
   const db = drizzlePglite(client, { schema }) as unknown as Db;
-  await migrateDatabase(db, "pglite");
+  try {
+    await migrateDatabase(db, "pglite");
+  } catch (e) {
+    // Етап 6, S4: без закриття кожна повторна спроба (запит, /healthz) лишала б ще один екземпляр PGlite (сотні МБ).
+    await client.close().catch(() => {});
+    throw e;
+  }
   return { db, driver: "pglite", close: () => client.close() };
+}
+
+/** Затримка повторного запуску середовища після збою: 5 с, далі щоразу вдвічі більша, не більше 5 хв. */
+export const RUNTIME_RETRY_BASE_MS = 5_000;
+export const RUNTIME_RETRY_MAX_MS = 5 * 60_000;
+
+export function runtimeRetryDelayMs(attempt: number): number {
+  return Math.min(RUNTIME_RETRY_MAX_MS, RUNTIME_RETRY_BASE_MS * 2 ** Math.min(Math.max(0, attempt - 1), 16));
+}
+
+/** Крок запуску середовища для журналу збою (лише назва кроку — без тексту помилки). */
+export type RuntimeInitStep = "config" | "prepare" | "open" | "seed" | "setup";
+
+/** Стан запуску середовища (у globalThis — переживає перезавантаження модулів під час розробки). */
+export interface RuntimeInitState<T> {
+  promise?: Promise<T>;
+  failure?: { error: unknown; attempt: number; retryAt: number };
+}
+
+/** Безпечні поля помилки для журналу: лише тип і код (SQLSTATE / системний), без тексту, SQL і рядка підключення. */
+export function runtimeErrorLogFields(error: unknown): { errorType: string; errorCode?: string } {
+  if (!(error instanceof Error)) return { errorType: typeof error };
+  const { code } = redact(error) as { code?: string };
+  const errorType = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/.test(error.name) ? error.name : "Error";
+  return code ? { errorType, errorCode: code } : { errorType };
+}
+
+/**
+ * Спільний запуск середовища (демо / робоче). Паралельні запити чекають одну спробу; після збою до кінця затримки
+ * (runtimeRetryDelayMs) кожен запит одразу отримує ту саму помилку — без нової спроби й нового відкриття бази
+ * (етап 6, S4: інакше кожен запит, зокрема /healthz, відкривав би нову базу, і процес вичерпував пам'ять).
+ * Збій — один рядок журналу `<event>` на спробу (тип/код помилки, крок запуску `step`, номер спроби, затримка);
+ * успіх скидає лічильник спроб. На успішний запуск не впливає.
+ */
+export function initRuntimeWithBackoff<T>(
+  state: RuntimeInitState<T>,
+  init: (step: (name: RuntimeInitStep) => void) => Promise<T>,
+  opts: { event: string; now?: () => number },
+): Promise<T> {
+  if (state.promise) return state.promise;
+  const now = opts.now ?? Date.now;
+  const failure = state.failure;
+  if (failure && now() < failure.retryAt) return Promise.reject(failure.error);
+  const attempt = (failure?.attempt ?? 0) + 1;
+  let step: RuntimeInitStep | undefined;
+  const promise = (async () =>
+    init((name) => {
+      step = name;
+    }))().then(
+    (value) => {
+      state.failure = undefined;
+      return value;
+    },
+    (error: unknown) => {
+      const retryInMs = runtimeRetryDelayMs(attempt);
+      state.failure = { error, attempt, retryAt: now() + retryInMs };
+      state.promise = undefined;
+      try {
+        logger.error(opts.event, { ...runtimeErrorLogFields(error), ...(step ? { step } : {}), attempt, retryInMs });
+      } catch {
+        // журнал не підміняє початкову помилку
+      }
+      throw error;
+    },
+  );
+  state.promise = promise;
+  return promise;
 }

@@ -586,7 +586,8 @@ export default function ProductionPage() {
 
 /**
  * Статистика виробництва за період: отримано якісних і браку, частка браку за моделями й кольорами, вчасність
- * партій; собівартість — лише з finance.view (costs від сервера, інакше null).
+ * партій; собівартість — лише з finance.view (costs від сервера, інакше null): поточна вартість партій, як «Фінанси →
+ * Собівартість → Партії» (stats.server.ts); без жодної суми — «Немає даних».
  */
 function ProductionStatsCard({ stats, periodHref }: { stats: ProductionStats; periodHref: (key: StatsPeriodKey) => string }) {
   const t = useT();
@@ -667,8 +668,9 @@ function ProductionStatsCard({ stats, periodHref }: { stats: ProductionStats; pe
               {t("production.stats.cost")}
             </Text>
             {stats.costs.totals.length === 0 ? (
+              // Відсутня собівартість — «Немає даних», ніколи не 0.
               <Text variant="body-sm" tone="subdued">
-                —
+                {t("common.noData")}
               </Text>
             ) : (
               stats.costs.totals.map((c) => (
@@ -683,6 +685,9 @@ function ProductionStatsCard({ stats, periodHref }: { stats: ProductionStats; pe
                 {t("production.stats.costMissing", { units: n(stats.costs.unitsWithoutCost) })}
               </Text>
             ) : null}
+            <Text variant="caption" tone="subdued">
+              {t("production.stats.costSource")}
+            </Text>
           </Stack>
         ) : null}
         {totals.produced === 0 ? (

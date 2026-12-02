@@ -14,6 +14,7 @@ import { analyticsPeriodOf } from "~/modules/finance-analytics/params";
 import { loadPnlRange } from "~/modules/finance-analytics/pnl.server";
 import { buildReportData } from "~/modules/finance-analytics/report-data.server";
 import { loadSalesDynamics } from "~/modules/finance-analytics/sales.server";
+import { getMonthOverview, listFinanceMonths } from "~/modules/finance/periods/periods.server";
 import type { ServiceContext } from "~/server/types";
 import { OWNER, openTestDatabase } from "../../helpers";
 import { insertProduct } from "../../stage5/helpers";
@@ -147,6 +148,8 @@ describe.skipIf(!PG)("WP8 performance on PostgreSQL (20 000 orders, 200 000+ ent
       await time("sales dynamics (year, by day)", () => loadSalesDynamics(ctx(), { from: "2026-01-01", to: TODAY, granularity: "day", currency: "UAH" })),
       await time("forecast", () => loadFinanceForecast(ctx(), { currency: "UAH", asOf: TODAY })),
       await time("buildReportData (October)", () => buildReportData(ctx(), { kind: "month", period: { from: "2026-10-01", to: "2026-10-31" }, reportingCurrency: "UAH" })),
+      // Сторінка «Місяці» (loader: список місяців + огляд жовтня з чек-листом; S4b — пункти ☐ двома згрупованими запитами).
+      await time("periods page (months + October checklist)", () => Promise.all([listFinanceMonths(ctx(), { count: 12 }), getMonthOverview(ctx(), "2026-10-01")])),
     ];
     const dash = results[1]!.value as Awaited<ReturnType<typeof loadFinanceDashboard>>;
     expect(dash.figures.turnover).not.toBeNull();

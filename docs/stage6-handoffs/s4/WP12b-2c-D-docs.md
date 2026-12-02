@@ -106,3 +106,7 @@ All five are in §21.5 «Відхилення кроку S4 (D …)»:
    - After your full run, fill in the places marked «ще не внесено»: §24.3, ROADMAP «Перевірка» (S4 bullet) and `docs/stage6-testing.md` §0.
    - Update `DEVELOPMENT_CHECKPOINT.md`, which I don't own; it still says S3 is in progress and that the WP12b docs are pending.
 5. **E1:** `docs/stage6-testing.md` §3 and the README row describe `scripts/e2e-stage6.mjs` from its header: BASE_URL, SCREENSHOTS_DIR, E2E_SKIP_PHONES, E2E_SKIP_EN, E2E_TIMEOUT, E2E_ONLY, the demo reset and the CSV recomputation. If the variables or scope change, tell the lead so these two places get updated.
+
+---
+Примітка ведучого (крок S4b): REQUESTS 1–3 (перерахунок тестових замовлень, картка стану синхронізації й «Перечитати
+фінанси з Shopify», назви фонових завдань) виправлено — `s4b/F2.md`; REQUEST 4 — ведучий після повного прогону.

@@ -62,6 +62,8 @@ const messages: MessageModule = {
     "production.stats.noDate": "без планової дати: {count}",
     "production.stats.cost": "Собівартість отриманого (якісні + брак)",
     "production.stats.costMissing": "Без собівартості — одиниць: {units}",
+    "production.stats.costSource":
+      "За поточною собівартістю партій — як у «Фінанси → Собівартість → Партії»: після зміни ціни чи додаткових витрат партії сума теж змінюється.",
     "production.stats.byModel": "Брак за моделями",
     "production.stats.byColor": "Брак за кольорами",
     "production.stats.col.model": "Модель",
@@ -317,6 +319,8 @@ const messages: MessageModule = {
     "production.stats.noDate": "without a planned date: {count}",
     "production.stats.cost": "Cost of units received (good + defective)",
     "production.stats.costMissing": "Without a unit cost — units: {units}",
+    "production.stats.costSource":
+      "At the current batch cost, as in Finance → Unit costs → Batches: when a batch price or extra cost changes, this amount changes too.",
     "production.stats.byModel": "Defects by model",
     "production.stats.byColor": "Defects by colour",
     "production.stats.col.model": "Model",

@@ -28,6 +28,7 @@ import { countryName, formatPercent } from "~/lib/format";
 import { businessDate } from "~/lib/periods";
 import { loadFinanceDashboard } from "~/modules/finance-analytics/dashboard.server";
 import { analyticsPeriodOf, currencyOf } from "~/modules/finance-analytics/params";
+import type { PeriodMarginGap } from "~/modules/finance-analytics/pnl-part";
 import { displayCurrenciesOf } from "~/modules/finance-analytics/pnl.server";
 import { requireFinanceOr403 } from "~/modules/finance/core/access.server";
 import { financeLabelKeys } from "~/modules/finance/core/labels";
@@ -207,7 +208,7 @@ export default function FinanceDashboardPage() {
             note={
               f.periodMargin.fact !== null
                 ? t("financeDashboard.kpi.periodMargin", { value: formatPercent(f.periodMargin.fact, locale) })
-                : t("financeDashboard.kpi.periodMarginNone", { pct: f.periodMargin.factCoveragePct === null ? "—" : String(f.periodMargin.factCoveragePct) })
+                : periodMarginGapText(t, data.periodMarginGap)
             }
           />
           <StatTile
@@ -330,6 +331,13 @@ export default function FinanceDashboardPage() {
   );
 }
 
+/** «Рентабельність періоду: — (…)» — частка 0–89 % або причина без відсотка; ніколи не від'ємний відсоток (§2.6). */
+function periodMarginGapText(t: ReturnType<typeof useT>, gap: PeriodMarginGap | null): string {
+  if (gap?.kind === "share") return t("financeDashboard.kpi.periodMarginNone", { pct: String(gap.pct) });
+  if (gap?.kind === "no_revenue") return t("financeDashboard.kpi.periodMarginNoRevenue");
+  return t("financeDashboard.kpi.periodMarginPartial");
+}
+
 function Attention({ data }: { data: ReturnType<typeof useLoaderData<typeof loader>>["data"] }) {
   const t = useT();
   const locale = useLocale();
@@ -338,7 +346,10 @@ function Attention({ data }: { data: ReturnType<typeof useLoaderData<typeof load
   const items: Array<{ key: string; text: string; to?: string }> = [];
   if (a.discrepancies > 0) items.push({ key: "discrepancies", text: t("financeDashboard.attention.discrepancies", { n: a.discrepancies, critical: a.criticalDiscrepancies }), to: href("finance/shipping") });
   if (a.payoutsPending > 0) items.push({ key: "payouts", text: t("financeDashboard.attention.payouts", { n: a.payoutsPending }), to: href("finance/partners") });
-  for (const m of a.closableMonths) items.push({ key: `close-${m}`, text: t("financeDashboard.attention.closable", { month: formatMonth(m, locale) }), to: href("finance/periods") });
+  // Закриття: «можна закрити» — лише для місяця, перевіреного чек-листом (те саме правило, що сторінка «Місяці»); інші
+  // відкриті минулі місяці — «не закрито — перевірте чек-лист». Посилання — на сторінку саме цього місяця.
+  for (const m of a.closableMonths) items.push({ key: `close-${m}`, text: t("financeDashboard.attention.closable", { month: formatMonth(m, locale) }), to: `${href("finance/periods")}?month=${m}` });
+  for (const m of a.unclosedMonths) items.push({ key: `unclosed-${m}`, text: t("financeDashboard.attention.notClosed", { month: formatMonth(m, locale) }), to: `${href("finance/periods")}?month=${m}` });
   if (a.needsReview > 0) items.push({ key: "review", text: t("financeDashboard.attention.needsReview", { n: a.needsReview }), to: `${href("finance/orders")}?review=1` });
   for (const u of a.unconverted) items.push({ key: `rate-${u.currency}`, text: t("financeDashboard.attention.noRate", { amount: moneyText(u.amount, u.currency, locale), n: u.entries }), to: href("finance/rates") });
   if (a.unknownCostUnits > 0) items.push({ key: "cost", text: t("financeDashboard.attention.unknownCost", { n: a.unknownCostUnits }), to: href("finance/costs") });

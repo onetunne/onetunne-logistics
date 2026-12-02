@@ -256,6 +256,29 @@ export function coversPeriodMargin(part: bigint, all: bigint): boolean {
   return all > 0n && part * 100n >= all * BigInt(PERIOD_MARGIN_MIN_COVERAGE);
 }
 
+/**
+ * Чому «Рентабельність періоду» — «—» (§2.6) — для тексту власнику. `share` — частка NR остаточних замовлень у NR усіх
+ * визнаних, ціле 0–89 (не «90 %» поряд із «потрібно ≥ 90 %»: округлення 89,5–89,99 % показується як 89). Частку не
+ * виразити — без відсотка: NR остаточних < 0 або > NR усіх (`partial`: «прибуток відомий не для всієї виручки»), NR усіх
+ * ≤ 0 (`no_revenue`). Ніколи не від'ємний і не > 100 % відсоток. null — поріг досягнуто. Правило ≥ 90 % і суми не змінює
+ * (factCoveragePct знімків і експорту — як було).
+ */
+export type PeriodMarginGap = { kind: "share"; pct: number } | { kind: "partial" } | { kind: "no_revenue" };
+
+export function periodMarginGap(part: bigint, all: bigint): PeriodMarginGap | null {
+  if (all <= 0n) return { kind: "no_revenue" };
+  if (part < 0n || part > all) return { kind: "partial" };
+  if (coversPeriodMargin(part, all)) return null;
+  return { kind: "share", pct: Math.min(coveragePercent(part, all) ?? 0, PERIOD_MARGIN_MIN_COVERAGE - 1) };
+}
+
+/** Причина «—» рентабельності періоду підсумку (null — показується значення); «—» без причини стає `partial`. */
+export function periodMarginGapOf(sum: Pick<PnlSummary, "periodMargin" | "totals">): PeriodMarginGap | null {
+  if (sum.periodMargin.fact !== null) return null;
+  const t = sum.totals;
+  return periodMarginGap(t.final.NR, t.final.NR + t.preliminary.NR + t.incomplete.NR) ?? { kind: "partial" };
+}
+
 export function summarizePart(p: PnlPart): PnlSummary {
   const totals = {
     final: columnTotals(p.facts.final),

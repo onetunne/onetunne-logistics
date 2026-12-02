@@ -10,34 +10,46 @@
  * форми); вимикач НБУ — setNbuEnabled WP1 (у демо відмова; увімкнення ставить ланцюжок НБУ). Історія змін — нижче.
  * Зміна валюти звітності НЕ переписує знімків закритих місяців: вони лишаються у своїх валютах; для валюти без
  * остаточного знімка звіт закритого місяця — «Живий перерахунок, не знімок».
+ *
+ * Тестові замовлення (§2.5): зміна «Враховувати тестові замовлення» одразу після збереження перераховує їх
+ * (resyncTestOrders WP4: сторно / повторне проведення, F2); збій перерахунку не ховається — налаштування збережено,
+ * банер-попередження з причиною й кнопкою повтору «Перерахувати тестові замовлення» (окрема дія; повтор безпечний —
+ * бажаний стан, записи не задвоюються).
+ * Синхронізація з Shopify (§16.3–§16.4): картка стану getFinanceSyncStatus WP3 (лише лічильники й дати, без грошей) і дія
+ * «Перечитати фінанси з Shopify» (requestFinanceBackfill; у демо — лише пояснення). Без read_all_orders — «Недоступно:
+ * потрібен дозвіл Shopify read_all_orders» з посиланням на інструкцію.
  */
 import { Form, useActionData, useLoaderData, useNavigation, type ActionFunctionArgs, type LoaderFunctionArgs } from "react-router";
 import { ActionBanner, type ActionResult } from "~/components/action-banner";
 import { FinanceTabs } from "~/components/finance/finance-tabs";
 import { FX_RATE_DATE_POLICIES, QUICK_CURRENCIES } from "~/domain/finance";
 import { useLocale, useT, type TFunction } from "~/i18n";
-import { formatDateTime, formatPercent } from "~/lib/format";
+import { formatDateTime, formatNumber, formatPercent } from "~/lib/format";
 import { requireFinanceOr403 } from "~/modules/finance/core/access.server";
 import { listFinanceChanges } from "~/modules/finance/core/change-log.server";
 import { financeLabelKeys } from "~/modules/finance/core/labels";
 import { getFinanceSettings, isValuationCurrencyLocked, saveFinanceSettings } from "~/modules/finance/core/settings.server";
 import { BY_COUNTRY_EXTRA_ROWS, changedSettingKeys, isFinanceSettingsField, parseFinanceSettingsForm, settingsChangeLines, settingsFieldErrors, type SettingsChangeValue } from "~/modules/finance-reports/settings-form";
+import { getFinanceSyncStatus, requestFinanceBackfill } from "~/modules/finance-sync/facts-view.server";
 import { listRateCurrencies } from "~/modules/fx/queries.server";
 import { setNbuEnabled } from "~/modules/fx/nbu-fetch.server";
+import { resyncTestOrders } from "~/modules/order-finance/actions.server";
 import { maskFreeTextNote } from "~/modules/privacy/notes";
 import type { FinanceSettingsField } from "~/modules/settings/schema";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
-import { Badge, Banner, Button, Card, Checkbox, DataTable, EmptyState, FormLayout, Page, Select, Stack, Text, TextField } from "~/ui";
+import { Badge, Banner, Button, Card, Checkbox, DataTable, EmptyState, FormLayout, KeyValueList, Page, Select, Stack, Text, TextField } from "~/ui";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const ctx = await getRequestContext(request);
   requireFinanceOr403(ctx, "view");
-  const [{ value, version }, locked, rateCurrencies, history] = await Promise.all([
+  const [{ value, version }, locked, rateCurrencies, history, sync] = await Promise.all([
     getFinanceSettings(ctx),
     isValuationCurrencyLocked(ctx.db),
     listRateCurrencies(ctx),
     listFinanceChanges(ctx, { entityType: "settings_finance", limit: 50 }),
+    // Стан синхронізації фінансів із Shopify (лише лічильники й дати, без грошей; requireFinance всередині).
+    getFinanceSyncStatus(ctx),
   ]);
   const currencies = [...new Set([...QUICK_CURRENCIES, ...rateCurrencies, value.reportingCurrency, ...value.displayCurrencies, value.valuationCurrency, value.shippingVariance.currency])]
     .filter((c) => /^[A-Z]{3}$/.test(c))
@@ -48,6 +60,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     version,
     valuationLocked: locked,
     currencies,
+    sync,
     history: history.map((h) => ({
       id: h.id,
       createdAt: h.createdAt.toISOString(),
@@ -62,12 +75,26 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
 type SettingsActionResult = ActionResult & { fieldErrors?: Record<string, string> };
 
+/** Тон банера результату «Перечитати фінанси з Shopify» (текст — financeReports.settings.sync.result.<статус>). */
+const BACKFILL_TONE = { queued: "success", already_queued: "info", demo: "info", not_installed: "warning" } as const;
+
+/** Дії: save (форма налаштувань), resyncTestOrders (повтор перерахунку), financeBackfill (перечитування Shopify). */
 export async function action({ request }: ActionFunctionArgs): Promise<SettingsActionResult> {
   const ctx = await getRequestContext(request);
   requireFinanceOr403(ctx, "manage");
   try {
     const form = await request.formData();
-    if (formString(form, "intent") !== "save") return { ok: false, error: "error.generic" };
+    const intent = formString(form, "intent");
+    if (intent === "resyncTestOrders") {
+      // Повтор перерахунку (напр. після збою одразу після збереження): бажаний стан — записи не задвоюються.
+      const r = await resyncTestOrders(ctx);
+      return { ok: true, message: "financeReports.settings.testOrders.done", params: { testOrders: r.orders } };
+    }
+    if (intent === "financeBackfill") {
+      const r = await requestFinanceBackfill(ctx);
+      return { ok: true, tone: BACKFILL_TONE[r.status], message: `financeReports.settings.sync.result.${r.status}` };
+    }
+    if (intent !== "save") return { ok: false, error: "error.generic" };
     const rawVersion = formString(form, "expectedVersion");
     let expectedVersion = /^\d{1,9}$/.test(rawVersion) ? Number(rawVersion) : undefined;
     const { value: current } = await getFinanceSettings(ctx);
@@ -90,7 +117,24 @@ export async function action({ request }: ActionFunctionArgs): Promise<SettingsA
     const result = await saveFinanceSettings(ctx, candidate, { reason, ...(expectedVersion !== undefined ? { expectedVersion } : {}) });
     if (!result.ok) return { ok: false, error: "financeReports.settings.error.fields", fieldErrors: settingsFieldErrors(result.fieldErrors) };
     if (changed.includes("reportingCurrency")) extra.push("financeReports.settings.reportingChanged");
-    return { ok: true, message: "financeReports.settings.saved", params: { n: changed.length }, extra };
+    const params: Record<string, string | number> = { n: changed.length };
+    if (changed.includes("includeTestOrders")) {
+      // §2.5: перемикання перераховує тестові замовлення (сторно / повторне проведення, F2). Налаштування вже збережено,
+      // тож збій перерахунку — попередження з причиною й кнопкою повтору, а не загальна помилка.
+      try {
+        const r = await resyncTestOrders(ctx);
+        params.testOrders = r.orders;
+        extra.push(candidate.includeTestOrders ? "financeReports.settings.testOrders.included" : "financeReports.settings.testOrders.excluded");
+        if (candidate.includeTestOrders && ctx.mode !== "demo") extra.push("financeReports.settings.testOrders.backfillHint");
+      } catch (e) {
+        const failure = toActionError(e);
+        extra.push("financeReports.settings.testOrders.resyncFailed", failure.error);
+        // Параметри причини (напр. month) — у спільні params банера; n (кількість змінених розділів) не перезаписується.
+        for (const [k, v] of Object.entries(failure.params ?? {})) if (!(k in params)) params[k] = v;
+        return { ok: true, tone: "warning", message: "financeReports.settings.saved", params, extra };
+      }
+    }
+    return { ok: true, message: "financeReports.settings.saved", params, extra };
   } catch (e) {
     return toActionError(e);
   }
@@ -130,6 +174,7 @@ export default function FinanceSettingsPage() {
   const currencyOptions = d.currencies.map((c) => ({ value: c, label: c }));
   const extraDisplay = s.displayCurrencies.filter((c) => !(QUICK_CURRENCIES as readonly string[]).includes(c)).join(", ");
   const rows = [...s.shippingForecast.byCountry, ...Array.from({ length: BY_COUNTRY_EXTRA_ROWS }, () => ({ country: "", amount: "", currency: s.reportingCurrency }))];
+  const busyIntent = nav.state === "submitting" ? String(nav.formData?.get("intent") ?? "") : null;
   return (
     <Page title={t(financeLabelKeys.tab("settings"))} subtitle={t("financeReports.settings.subtitle")}>
       <style data-ot-fs="" dangerouslySetInnerHTML={{ __html: CSS }} />
@@ -273,6 +318,8 @@ export default function FinanceSettingsPage() {
             </Card>
           </Stack>
         </Form>
+        <TestOrdersCard included={s.includeTestOrders} busy={busyIntent} t={t} />
+        <SyncStatusCard demo={d.demo} sync={d.sync} busy={busyIntent} t={t} locale={locale} />
         <Card title={t("financeReports.settings.historyTitle")} padded={false}>
           <div data-testid="finance-settings-history">
             <DataTable
@@ -313,6 +360,92 @@ function SettingsChange({ before, after, t }: { before: Record<string, unknown>;
         </li>
       ))}
     </ul>
+  );
+}
+
+/** «Тестові замовлення: перерахунок» — окрема форма повтору (поза формою налаштувань; finance.manage). */
+function TestOrdersCard({ included, busy, t }: { included: boolean; busy: string | null; t: TFunction }) {
+  return (
+    <Card title={t("financeReports.settings.testOrders.title")}>
+      <Form method="post" data-testid="finance-test-orders-resync">
+        <input type="hidden" name="intent" value="resyncTestOrders" />
+        <Stack gap={2}>
+          <Text variant="body-sm">{t(included ? "financeReports.settings.testOrders.stateOn" : "financeReports.settings.testOrders.stateOff")}</Text>
+          <Text variant="body-sm" tone="subdued">
+            {t("financeReports.settings.testOrders.help")}
+          </Text>
+          <div className="ot-fs-actions">
+            <Button type="submit" loading={busy === "resyncTestOrders"} disabled={busy !== null}>
+              {t("financeReports.settings.testOrders.button")}
+            </Button>
+          </div>
+        </Stack>
+      </Form>
+    </Card>
+  );
+}
+
+/**
+ * «Синхронізація фінансів із Shopify» (§16.3–§16.4): лічильники стану (без грошей) і «Перечитати фінанси з Shopify». У демо
+ * — пояснення, що перечитування недоступне; без підключеного магазину — що факти не читаються; без read_all_orders —
+ * «Недоступно: потрібен дозвіл Shopify read_all_orders» з посиланням на інструкцію (docs/shopify-test-server.md, «Етап 6»).
+ */
+function SyncStatusCard({ demo, sync, busy, t, locale }: { demo: boolean; sync: Data["sync"]; busy: string | null; t: TFunction; locale: ReturnType<typeof useLocale> }) {
+  const n = (v: number) => formatNumber(v, locale);
+  const backfill = sync.backfillRunning
+    ? t("financeReports.settings.sync.backfillRunning")
+    : sync.backfilledAt
+      ? t("financeReports.settings.sync.backfillDone", { at: formatDateTime(sync.backfilledAt, locale) })
+      : t("financeReports.settings.sync.backfillNever");
+  return (
+    <Card title={t("financeReports.settings.sync.title")} description={t("financeReports.settings.sync.help")}>
+      <div data-testid="finance-sync-status">
+        <Stack gap={3}>
+          {demo ? (
+            <Banner tone="info">{t("financeReports.settings.sync.demo")}</Banner>
+          ) : !sync.installed ? (
+            <Banner tone="warning">{t("financeReports.settings.sync.notInstalled")}</Banner>
+          ) : !sync.allOrdersScope ? (
+            <Banner tone="warning" title={t("financeReports.settings.sync.scopeMissingTitle", { scope: "read_all_orders" })}>
+              <span data-testid="finance-sync-scope-missing">{t("financeReports.settings.sync.scopeMissing")}</span>
+            </Banner>
+          ) : sync.ordersUnreadable > 0 ? (
+            <Banner tone="info">{t("financeReports.settings.sync.unreadableHint", { n: sync.ordersUnreadable })}</Banner>
+          ) : null}
+          <KeyValueList
+            items={[
+              { key: "withoutFacts", label: t("financeReports.settings.sync.withoutFacts"), value: n(sync.ordersWithoutFacts) },
+              { key: "unreadable", label: t("financeReports.settings.sync.unreadable"), value: n(sync.ordersUnreadable) },
+              { key: "review", label: t("financeReports.settings.sync.needsReview"), value: n(sync.ordersNeedingReview) },
+              {
+                key: "scope",
+                label: t("financeReports.settings.sync.allOrders"),
+                value: <Badge tone={sync.allOrdersScope ? "success" : "neutral"}>{t(sync.allOrdersScope ? "financeReports.settings.sync.granted" : "financeReports.settings.sync.notGranted")}</Badge>,
+              },
+              { key: "backfill", label: t("financeReports.settings.sync.backfill"), value: backfill },
+              {
+                key: "reconcile",
+                label: t("financeReports.settings.sync.reconcile"),
+                value: sync.reconcileWatermark ? formatDateTime(sync.reconcileWatermark, locale) : t("financeReports.settings.sync.reconcileNever"),
+              },
+            ]}
+          />
+          <Form method="post" data-testid="finance-sync-backfill">
+            <input type="hidden" name="intent" value="financeBackfill" />
+            <Stack gap={2}>
+              <Text variant="body-sm" tone="subdued">
+                {t(demo ? "financeReports.settings.sync.backfillDemo" : "financeReports.settings.sync.backfillHelp")}
+              </Text>
+              <div className="ot-fs-actions">
+                <Button type="submit" loading={busy === "financeBackfill"} disabled={demo || busy !== null}>
+                  {t("financeReports.settings.sync.backfillButton")}
+                </Button>
+              </div>
+            </Stack>
+          </Form>
+        </Stack>
+      </div>
+    </Card>
   );
 }
 

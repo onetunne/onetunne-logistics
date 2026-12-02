@@ -248,7 +248,7 @@ export interface FinanceAttentionResult {
   criticalDiscrepancies: number;
   needsReview: number;
   payoutsPending: number;
-  /** Повністю минулі відкриті місяці з даними (закриття — на сторінці «Місяці» після чек-листа). */
+  /** Повністю минулі відкриті місяці з даними, від старших (закриття — на сторінці «Місяці» після чек-листа). */
   openPastMonths: string[];
   unconverted: Array<{ currency: string; amount: string; entries: number }>;
   unknownCostUnits: number;
@@ -498,7 +498,8 @@ const financeAttention = defineFinanceCommand({
       criticalDiscrepancies: d.attention.criticalDiscrepancies,
       needsReview: d.attention.needsReview,
       payoutsPending: d.attention.payoutsPending,
-      openPastMonths: d.attention.closableMonths.filter((m) => m < monthStart(t)),
+      // Усі відкриті повністю минулі місяці з даними: і ті, що «можна закрити», і «не закрито — перевірте чек-лист».
+      openPastMonths: [...d.attention.closableMonths, ...d.attention.unclosedMonths].filter((m) => m < monthStart(t)).sort(),
       unconverted: d.attention.unconverted,
       unknownCostUnits: d.attention.unknownCostUnits,
       lateEntries: d.attention.lateEntries,

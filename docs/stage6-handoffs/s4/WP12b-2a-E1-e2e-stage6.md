@@ -228,3 +228,7 @@ All are in §21.5 «Відхилення кроку S4 (E1 …)».
 1. **`app/db/client.server.ts`** (E2 or lead): in `openPglite`, close the client if `migrateDatabase` throws, e.g. `try { await migrateDatabase(...) } catch (e) { await client.close().catch(() => {}); throw e; }`. This is the leak I actually hit: each `/healthz` retry opened a new PGlite until the kernel killed the process. Add a test like `runtime-init-failure.test.ts`.
 2. **WP8 owner** (`finance-analytics/pnl-part.ts` `coveragePercent`) **or E2** (dashboard i18n): minor UX. Consider clamping the period-margin coverage share at 0, or rewording it, when final orders' net revenue is negative.
 3. **Lead / D:** add the stage 6 E2E command and this result (47/47, 1474 checks, 403 s) to §24 and `docs/stage6-testing.md`. List the §20.6 items above as manual or package-test coverage.
+
+---
+Примітка ведучого (крок S4b): REQUEST 1 (витік PGlite при збої міграцій у `openPglite`) виправлено — `s4b/F1.md`;
+REQUEST 2 (від'ємна частка покриття на панелі) — `s4b/F3.md`; REQUEST 3 — `docs/stage6-testing.md` і §24 оновлено ведучим.

@@ -1,4 +1,12 @@
-import { openPostgres, type DatabaseHandle } from "~/db/client.server";
+import {
+  initRuntimeWithBackoff,
+  openPostgres,
+  runtimeErrorLogFields,
+  runtimeRetryDelayMs,
+  type DatabaseHandle,
+  type RuntimeInitState,
+  type RuntimeInitStep,
+} from "~/db/client.server";
 import { seedReferenceData } from "~/db/seed/seed.server";
 import { createCarrierRegistry, NovaGlobalAdapter } from "~/integrations/carriers";
 import { NovaPostAdapter, NOVA_POST_CODE } from "~/integrations/carriers/nova-post/adapter.server";
@@ -35,31 +43,41 @@ export interface ProductionRuntime {
   shopify: ShopifyGateway;
 }
 
-const g = globalThis as unknown as { __otProdRuntime?: Promise<ProductionRuntime> };
+const g = globalThis as unknown as { __otProdRuntimeInit?: RuntimeInitState<ProductionRuntime> };
 
-async function init(): Promise<ProductionRuntime> {
+async function init(step: (name: RuntimeInitStep) => void): Promise<ProductionRuntime> {
+  step("config");
   const env = getEnv();
-  if (!env.DATABASE_URL) throw new Error("DATABASE_URL is not set");
+  if (!env.DATABASE_URL) throw Object.assign(new Error("DATABASE_URL is not set"), { code: "DATABASE_URL_MISSING" });
+  step("open");
   const handle = await openPostgres(env.DATABASE_URL, { migrate: env.AUTO_MIGRATE !== "false" });
-  await seedReferenceData(handle.db);
-  const db = handle.db;
-  const novaGlobal = new NovaGlobalAdapter();
-  const adapters: CarrierAdapter[] = [novaGlobal];
-  let defaultCode: string = novaGlobal.code;
-  if (env.NOVA_POSHTA_API_KEY) {
-    const client = new NovaPostClient({ apiKey: env.NOVA_POSHTA_API_KEY, baseUrl: env.NOVA_POSHTA_API_BASE ?? NOVA_POST_ENDPOINTS.ua });
-    adapters.push(
-      new NovaPostAdapter({ client, settings: () => getSettings(db), allowShipmentCreation: env.NOVA_POST_SHIPMENTS_ENABLED }),
-    );
-    defaultCode = NOVA_POST_CODE;
+  try {
+    step("seed");
+    await seedReferenceData(handle.db);
+    step("setup");
+    const db = handle.db;
+    const novaGlobal = new NovaGlobalAdapter();
+    const adapters: CarrierAdapter[] = [novaGlobal];
+    let defaultCode: string = novaGlobal.code;
+    if (env.NOVA_POSHTA_API_KEY) {
+      const client = new NovaPostClient({ apiKey: env.NOVA_POSHTA_API_KEY, baseUrl: env.NOVA_POSHTA_API_BASE ?? NOVA_POST_ENDPOINTS.ua });
+      adapters.push(
+        new NovaPostAdapter({ client, settings: () => getSettings(db), allowShipmentCreation: env.NOVA_POST_SHIPMENTS_ENABLED }),
+      );
+      defaultCode = NOVA_POST_CODE;
+    }
+    logger.info("carriers.registered", {
+      carriers: adapters.map((a) => a.code).join(","),
+      default: defaultCode,
+      novaPostShipmentCreation: env.NOVA_POST_SHIPMENTS_ENABLED ? "enabled" : "disabled",
+    });
+    const shopify = new QueueingShopifyGateway(db, async () => (await currentShop(db))?.shop ?? null);
+    return { handle, carriers: createCarrierRegistry(adapters, defaultCode), shopify };
+  } catch (e) {
+    // Невдалий запуск повторюється (після затримки) — пул закривається, інакше спроби вичерпали б з'єднання PostgreSQL.
+    await handle.close().catch(() => {});
+    throw e;
   }
-  logger.info("carriers.registered", {
-    carriers: adapters.map((a) => a.code).join(","),
-    default: defaultCode,
-    novaPostShipmentCreation: env.NOVA_POST_SHIPMENTS_ENABLED ? "enabled" : "disabled",
-  });
-  const shopify = new QueueingShopifyGateway(db, async () => (await currentShop(db))?.shop ?? null);
-  return { handle, carriers: createCarrierRegistry(adapters, defaultCode), shopify };
 }
 
 export function productionServiceContext(runtime: ProductionRuntime): ServiceContext {
@@ -74,23 +92,36 @@ export function productionServiceContext(runtime: ProductionRuntime): ServiceCon
 }
 
 let workerStarted = false;
+let workerLoopStarted = false;
+let workerStartAttempts = 0;
+let workerRetryTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** Запускає фоновий обробник черги (один на процес). Викликається під час старту сервера. */
+/**
+ * Запускає фоновий обробник черги (один на процес). Викликається під час старту сервера.
+ * Збій (напр. база недоступна під час старту) — повтор із затримкою runtimeRetryDelayMs, інакше черга не працювала б
+ * до перезапуску сервера, хоча запити (і /healthz) після відновлення бази вже успішні. Цикл обробника — лише один.
+ */
 export async function ensureJobWorker(): Promise<void> {
   if (workerStarted) return;
   workerStarted = true;
+  // Позачерговий виклик скасовує очікуваний повтор — ланцюжок повторів лише один.
+  if (workerRetryTimer) clearTimeout(workerRetryTimer);
+  workerRetryTimer = undefined;
   try {
     const runtime = await getProductionRuntime();
-    const handlers = createSyncHandlers({
-      db: runtime.handle.db,
-      serviceContext: () => productionServiceContext(runtime),
-      admin: defaultAdmin,
-      webhooks: {
-        configKey: webhookConfigKey(getEnv().SHOPIFY_APP_URL ?? ""),
-        register: async (shop) => (await import("~/shopify.server")).registerShopWebhooks(shop),
-      },
-    });
-    startJobWorker(runtime.handle.db, handlers);
+    if (!workerLoopStarted) {
+      const handlers = createSyncHandlers({
+        db: runtime.handle.db,
+        serviceContext: () => productionServiceContext(runtime),
+        admin: defaultAdmin,
+        webhooks: {
+          configKey: webhookConfigKey(getEnv().SHOPIFY_APP_URL ?? ""),
+          register: async (shop) => (await import("~/shopify.server")).registerShopWebhooks(shop),
+        },
+      });
+      startJobWorker(runtime.handle.db, handlers);
+      workerLoopStarted = true;
+    }
     // Підписки на webhooks наявного встановлення: нові теми після оновлення (етап 5 — collections/*) без повторної
     // авторизації власника (afterAuth для встановленого застосунку не гарантований).
     await enqueueWebhookSubscriptionCheck(runtime.handle.db);
@@ -107,18 +138,19 @@ export async function ensureJobWorker(): Promise<void> {
     // Етап 6 (точка підключення): ланцюжки фінансів (FX — лише з fx.nbuEnabled, звірка, початкове заповнення, знімки,
     // очікувані оцінки) — один виклик статичного реєстру modules/finance/jobs.server.ts.
     await ensureFinanceSchedules(runtime.handle.db);
+    workerStartAttempts = 0;
   } catch (e) {
     workerStarted = false;
-    logger.error("job.worker_start_failed", { error: e });
+    workerStartAttempts += 1;
+    const retryInMs = runtimeRetryDelayMs(workerStartAttempts);
+    logger.error("job.worker_start_failed", { ...runtimeErrorLogFields(e), attempt: workerStartAttempts, retryInMs });
+    workerRetryTimer = setTimeout(() => void ensureJobWorker(), retryInMs);
+    workerRetryTimer.unref();
   }
 }
 
+/** Після невдалого запуску — повтор не частіше, ніж дозволяє затримка (initRuntimeWithBackoff), журнал production.runtime_failed. */
 export function getProductionRuntime(): Promise<ProductionRuntime> {
-  if (!g.__otProdRuntime) {
-    g.__otProdRuntime = init().catch((e) => {
-      g.__otProdRuntime = undefined;
-      throw e;
-    });
-  }
-  return g.__otProdRuntime;
+  g.__otProdRuntimeInit ??= {};
+  return initRuntimeWithBackoff(g.__otProdRuntimeInit, init, { event: "production.runtime_failed" });
 }

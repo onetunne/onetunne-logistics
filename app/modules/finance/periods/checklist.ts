@@ -34,6 +34,39 @@ export const CONFIRM_ITEM_CATEGORIES: Readonly<Record<ConfirmItem, readonly Fina
   packaging_total_accounted: ["packaging_unlinked", "packaging"],
 };
 
+/** Категорії журналу всіх пунктів ☐ (один згрупований запит замість запиту на пункт). */
+export const CONFIRM_ENTRY_CATEGORIES: readonly FinanceCategory[] = [...new Set(CONFIRM_ITEMS.flatMap((i) => CONFIRM_ITEM_CATEGORIES[i]))];
+
+/** Категорії ручних витрат періоду пунктів ☐ (упаковка — лише загальні суми в журналі, витрати не рахуються). */
+export const CONFIRM_EXPENSE_CATEGORIES: readonly FinanceCategory[] = [
+  ...new Set(CONFIRM_ITEMS.filter((i) => i !== "packaging_total_accounted").flatMap((i) => CONFIRM_ITEM_CATEGORIES[i])),
+];
+
+/**
+ * Кількості пунктів ☐ зі згрупованих лічильників місяця (те саме правило, що confirmItemEntries / confirmItemExpenses):
+ * записи — категорії пункту; упаковка — packaging_unlinked + упаковка без замовлення; витрати — категорії пункту (для
+ * упаковки — 0). Категорії пунктів не перетинаються, тож кожен рядок лічиться в одному пункті.
+ */
+export function confirmItemCountsOf(
+  entries: ReadonlyArray<{ category: string; total: number; withoutOrder: number }>,
+  expenses: ReadonlyArray<{ category: string; total: number }>,
+): { entries: Record<ConfirmItem, number>; expenses: Record<ConfirmItem, number> } {
+  const entryBy = new Map(entries.map((r) => [r.category, r]));
+  const expenseBy = new Map(expenses.map((r) => [r.category, r.total]));
+  const out = { entries: {} as Record<ConfirmItem, number>, expenses: {} as Record<ConfirmItem, number> };
+  for (const item of CONFIRM_ITEMS) {
+    if (item === "packaging_total_accounted") {
+      out.entries[item] = (entryBy.get("packaging_unlinked")?.total ?? 0) + (entryBy.get("packaging")?.withoutOrder ?? 0);
+      out.expenses[item] = 0;
+      continue;
+    }
+    const cats = CONFIRM_ITEM_CATEGORIES[item];
+    out.entries[item] = cats.reduce((a, c) => a + (entryBy.get(c)?.total ?? 0), 0);
+    out.expenses[item] = cats.reduce((a, c) => a + (expenseBy.get(c) ?? 0), 0);
+  }
+  return out;
+}
+
 /** Дозволені значення пункту: «внесено» / «за місяць немає»; для упаковки — «обліковано» / «не потрібно». */
 export function allowedConfirmValues(item: ConfirmItem): readonly ConfirmValue[] {
   return item === "packaging_total_accounted" ? ["entered", "not_needed"] : ["entered", "none_this_month"];

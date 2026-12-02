@@ -10,11 +10,13 @@ import { addDays, monthStart, resolvePreset, todayKyiv, type DateRange, type Gra
 import { requireFinance } from "~/modules/finance/core/access.server";
 import type { CompletenessSummary } from "~/modules/finance/core/states";
 import { countOpenDiscrepancies } from "~/modules/finance/core/discrepancies.server";
-import { listFinanceMonths } from "~/modules/finance/periods/periods.server";
+import { evaluateChecklist } from "~/modules/finance/periods/checklist";
+import { computeChecklistFacts, displayCurrenciesOf, listFinanceMonths, loadPeriodRow, storedChecklist, type MonthListItem } from "~/modules/finance/periods/periods.server";
+import { loadFinanceSettings } from "~/modules/finance/core/settings.server";
 import { listPartners } from "~/modules/partners/partners.server";
 import { inventoryValueAt } from "~/modules/costing/queries.server";
 import { loadPeriodOrders, loadProductRanking } from "./orders.server";
-import { summarizePart, type FactRow, type PnlPart } from "./pnl-part";
+import { periodMarginGapOf, summarizePart, type FactRow, type PeriodMarginGap, type PnlPart } from "./pnl-part";
 import { loadPnlRange, type PnlMonthSource, type PnlRange } from "./pnl.server";
 import { loadPaidNotShipped } from "./sales.server";
 import type { AnalyticsCtx } from "./rate-book.server";
@@ -112,6 +114,8 @@ export interface FinanceDashboardData {
   completeness: CompletenessSummary;
   marker: CompletenessMarker;
   figures: PnlFigures;
+  /** Чому «Рентабельність періоду» — «—» (частка 0–89 % або причина без відсотка); null — показується значення. */
+  periodMarginGap: PeriodMarginGap | null;
   compare: PnlFigures | null;
   compareComplete: boolean;
   deltas: { turnover: Delta; refunds: Delta; grossProfit: Delta; profitFact: Delta; profitForecast: Delta } | null;
@@ -138,12 +142,55 @@ export interface FinanceDashboardData {
     discrepancies: number;
     criticalDiscrepancies: number;
     payoutsPending: number;
+    /** Відкриті повністю минулі місяці з даними, які МОЖНА закрити: перевірено чек-листом (те саме правило, що «Місяці»). */
     closableMonths: string[];
+    /**
+     * Інші відкриті повністю минулі місяці з даними — «не закрито — перевірте чек-лист»: чек-лист блокує закриття (■) або
+     * місяць не перевірявся на панелі (перевіряється лише CLOSABILITY_CHECKS найновіших). «Можна закрити» тут не кажемо.
+     */
+    unclosedMonths: string[];
     needsReview: number;
     unconverted: Array<{ currency: string; amount: string; entries: number }>;
     unknownCostUnits: number;
     lateEntries: number;
   };
+}
+
+/**
+ * Скільки найновіших відкритих повністю минулих місяців панель перевіряє повним чек-листом (12 запитів на місяць —
+ * loadPeriodRow + computeChecklistFacts, пункти ☐ двома згрупованими запитами з S4b; + 1 раз — налаштування). perf-pg:
+ * панель «Цей місяць» — 46 без перевірок, 59 з однією, 71 з двома; «Цей рік» — 64 з двома (бюджет < 80, запас ≥ 5;
+ * третя перевірка дала б 83). Решта — «не закрито — перевірте чек-лист» без перевірки: кількість запитів панелі не
+ * росте з кількістю незакритих місяців (tests/stage6/analytics/perf-pg.test.ts).
+ */
+export const CLOSABILITY_CHECKS = 2;
+
+/**
+ * «Потребує уваги» про закриття: відкриті повністю минулі місяці з даними (найновіші першими). «Можна закрити» — ЛИШЕ
+ * для місяця, перевіреного ТИМ САМИМ правилом, що сторінка «Фінанси → Місяці» й closeMonth: факти чек-листа
+ * (computeChecklistFacts зі збереженими підтвердженнями місяця) → evaluateChecklist(...).canClose. Власнику ніколи не
+ * кажемо «можна закрити», коли чек-лист блокує закриття (■); заблоковані й неперевірені місяці — «не закрито — перевірте
+ * чек-лист» (посилання на сторінку місяця, де видно пункти ■).
+ */
+async function monthsToClose(ctx: AnalyticsCtx, months: readonly MonthListItem[], today: string): Promise<{ closable: string[]; unclosed: string[] }> {
+  const candidates = months
+    .filter((m) => m.status === "open" && m.fullyPast && (m.entries > 0 || m.orders > 0))
+    .map((m) => m.month)
+    .sort()
+    .reverse();
+  const out = { closable: [] as string[], unclosed: [] as string[] };
+  if (candidates.length === 0) return out;
+  const displayCurrencies = displayCurrenciesOf(await loadFinanceSettings(ctx.db));
+  for (const [i, month] of candidates.entries()) {
+    if (i >= CLOSABILITY_CHECKS) {
+      out.unclosed.push(month);
+      continue;
+    }
+    const row = await loadPeriodRow(ctx.db, month);
+    const facts = await computeChecklistFacts(ctx.db, month, { mode: ctx.mode, today, displayCurrencies, confirmations: storedChecklist(row?.checklist).confirm });
+    (evaluateChecklist(facts).canClose ? out.closable : out.unclosed).push(month);
+  }
+  return out;
 }
 
 export async function loadFinanceDashboard(ctx: AnalyticsCtx, input: { period: AnalyticsPeriod; currency?: string | null }): Promise<FinanceDashboardData> {
@@ -173,6 +220,7 @@ export async function loadFinanceDashboard(ctx: AnalyticsCtx, input: { period: A
     profitLabel: pnl.profitLabel,
   });
   const sumP = summarizePart(pnl.total);
+  const toClose = await monthsToClose(ctx, months, today);
   return {
     currency,
     displayCurrencies: pnl.displayCurrencies,
@@ -185,6 +233,7 @@ export async function loadFinanceDashboard(ctx: AnalyticsCtx, input: { period: A
     completeness,
     marker: markerOf(completeness),
     figures,
+    periodMarginGap: periodMarginGapOf(sumP),
     compare,
     compareComplete,
     deltas: compare
@@ -235,7 +284,8 @@ export async function loadFinanceDashboard(ctx: AnalyticsCtx, input: { period: A
       discrepancies: disc.total,
       criticalDiscrepancies: disc.critical,
       payoutsPending: partners.partners.filter((p) => p.ledger.some((l) => l.payable !== "0.00" && !l.payable.startsWith("-"))).length,
-      closableMonths: months.filter((m) => m.status === "open" && m.fullyPast && (m.entries > 0 || m.orders > 0)).map((m) => m.month),
+      closableMonths: toClose.closable,
+      unclosedMonths: toClose.unclosed,
       needsReview: pnl.total.needsReview,
       unconverted: completeness.unconverted,
       unknownCostUnits: stock.unitsWithoutCost,
