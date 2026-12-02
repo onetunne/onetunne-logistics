@@ -168,7 +168,10 @@ describe("«Змінено після формування» — recomputation a
   it("a manual rate on a date the snapshot used → the rate change is shown with versions (demo v1 → manual v1)", async () => {
     const saved = await saveManualSnapshot(env.ctx(OWNER), { kind: "month", period: m1(), currency: "UAH" });
     const snap = await getReportSnapshot(env.ctx(OWNER), saved.id);
-    const eur = snap!.ratesUsed.find((r) => r.currency === "EUR" && r.source === "demo")!;
+    // Етап 8 (фінальний прогін): курс — з ВІДКРИТОГО місяця m1. Демо-замовлення датовані відносно «сьогодні», тож серед
+    // курсів знімка m1 буває й курс закритого m2 (пізні записи за датою оплати); ручний курс на дату закритого місяця, де
+    // курс уже є, — відмова за правилом S5 (financeFx.error.closedMonthRateExists), і тест залежав від дати запуску.
+    const eur = snap!.ratesUsed.find((r) => r.currency === "EUR" && r.source === "demo" && r.effectiveDate >= cal.m1)!;
     expect(eur).toBeTruthy();
     await saveManualRate(env.ctx(OWNER), { currency: "EUR", effectiveDate: eur.effectiveDate, rate: "60.0000", reason: "(тест) ручний курс" });
     const c = await compareSnapshotWithLive(env.ctx(OWNER), saved.id);
