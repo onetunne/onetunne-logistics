@@ -14,6 +14,7 @@ import { financeEntries, fxRates, orderFinance, orderFinanceForecasts, orderTran
 import { businessDate } from "~/lib/periods";
 import { fromMinor } from "~/lib/decimal";
 import { summarizePart } from "~/modules/finance-analytics/pnl-part";
+import { testTransactionsCounted, transactionCounts } from "~/modules/order-finance/counted-transactions";
 import type { PnlRange } from "~/modules/finance-analytics/pnl.server";
 import type { RefEntry, RefForecast, RefJournal, RefOrderMeta, RefRate } from "../reference/model";
 
@@ -54,8 +55,14 @@ export function pnlNumbers(r: Pick<PnlRange, "total">) {
  * Журнал застосунку у формі моделі (RefJournal). Записи — УСІ (зі сторно: reversesKey — ключ сторнованого запису);
  * замовлення — order_finance (state = profit_state для recognized, інакше state); прогнози — лише ті, що рахуються
  * (§4: попереднє замовлення, складник не остаточний і має прогноз; «Оцінка» виручки order_snapshot — окремо).
+ * `includeTestOrders` — налаштування «Враховувати тестові замовлення», з яким звіти застосунку рахують дату оплати
+ * прогнозу (S5c K1: спільне правило order-finance/counted-transactions.ts, як sqlPaymentDate звітів). Типово false —
+ * тестові транзакції не рахуються (поведінка до S5c; для звичайних замовлень те саме за будь-якого налаштування).
  */
-export async function appJournal(db: Db, opts: { orderIds?: readonly string[]; rateDatePolicy?: "payment_date" | "recognition_date" } = {}): Promise<RefJournal> {
+export async function appJournal(
+  db: Db,
+  opts: { orderIds?: readonly string[]; rateDatePolicy?: "payment_date" | "recognition_date"; includeTestOrders?: boolean } = {},
+): Promise<RefJournal> {
   const rev = alias(financeEntries, "gj_rev");
   const where = opts.orderIds ? inArray(financeEntries.orderId, [...opts.orderIds]) : undefined;
   const rows = await db
@@ -116,16 +123,26 @@ export async function appJournal(db: Db, opts: { orderIds?: readonly string[]; r
     });
   }
   const stateOf = new Map(metas.map((m) => [m.orderId, m]));
-  // Дата курсу прогнозу виручки й комісій (D-25): «дата оплати» — перша успішна SALE / CAPTURE (не тестова), інакше
-  // дата оформлення; «дата визнання» — recognized_on.
+  // Дата курсу прогнозу виручки й комісій (D-25): «дата оплати» — перша SALE / CAPTURE, що РАХУЄТЬСЯ (спільне правило
+  // транзакцій: SUCCESS і не тестова, або тестова в тестовому замовленні з includeTestOrders), інакше дата оформлення;
+  // «дата визнання» — recognized_on.
   const paymentDate = new Map<string, string>();
   if ((opts.rateDatePolicy ?? "payment_date") === "payment_date") {
     const tx = await db
-      .select({ orderId: orderTransactions.orderId, at: orderTransactions.processedAt, kind: orderTransactions.kind, status: orderTransactions.status, test: orderTransactions.test })
+      .select({
+        orderId: orderTransactions.orderId,
+        at: orderTransactions.processedAt,
+        kind: orderTransactions.kind,
+        status: orderTransactions.status,
+        test: orderTransactions.test,
+        orderTest: orders.shopifyTest,
+      })
       .from(orderTransactions)
+      .innerJoin(orders, eq(orders.id, orderTransactions.orderId))
       .orderBy(asc(orderTransactions.processedAt));
     for (const t of tx) {
-      if (paymentDate.has(t.orderId) || t.test || t.status !== "SUCCESS" || (t.kind !== "SALE" && t.kind !== "CAPTURE") || !t.at) continue;
+      if (paymentDate.has(t.orderId) || (t.kind !== "SALE" && t.kind !== "CAPTURE") || !t.at) continue;
+      if (!transactionCounts(t, testTransactionsCounted(t.orderTest, opts.includeTestOrders ?? false))) continue;
       paymentDate.set(t.orderId, businessDate(t.at));
     }
     const placed = await db.select({ id: orders.id, placedAt: orders.placedAt }).from(orders);

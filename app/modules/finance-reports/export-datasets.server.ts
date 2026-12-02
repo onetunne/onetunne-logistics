@@ -50,11 +50,14 @@ import { loadSalesDynamics } from "~/modules/finance-analytics/sales.server";
 import { deltaOf } from "~/modules/finance-analytics/views";
 import { createRateResolver, rateWindowOf, type RateFound, type RateForResult } from "~/modules/fx/rate-for.server";
 import { sqlConvertAmount } from "~/modules/fx/sql";
+import { parseOrderOverrides, shippingOverrideOf } from "~/modules/order-finance/overrides";
+import { isRecipientPayer } from "~/modules/order-finance/waybill-coverage";
 import { listPartners } from "~/modules/partners/partners.server";
 import { getPartnerPerformance } from "~/modules/partners/performance.server";
 import { maskFreeTextNote } from "~/modules/privacy/notes";
 import { loadReturnAmounts } from "~/modules/returns/amounts.server";
 import { returnExportRows } from "~/modules/returns/export.server";
+import { CHARGE_TYPES_OF_COST, COST_TYPES } from "~/modules/shipping-costs/stats";
 import type { ServiceContext } from "~/server/types";
 import { FINANCE_EXPORT_MAX_ROWS, type CompareBase, type FinanceExportDataset } from "./export-contract";
 import type { ExportColumn, ExportTable } from "./export-file.server";
@@ -594,7 +597,19 @@ async function ordersTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable<O
 // Доставка (накладні) і рядки рахунків
 // ---------------------------------------------------------------------------------------------------------------
 
-const COST_TYPES = new Set(["delivery", "additional_service", "insurance", "other", "credit"]);
+/**
+ * Стан накладної в наборі `shipping` (S5c; ті самі правила, що статистика доставки §7.7, `shipping-costs/stats.ts`):
+ * - `no_rate` — є рядок рахунку без курсу (накладна не входить у суми);
+ * - `actual` — ≥ 1 додатне нарахування delivery / additional_service / insurance / other (кредити — віднімаються);
+ *   лише ці накладні мають `actual_cost` (Σ = «загальна вартість» статистики, R4-17);
+ * - `credit_only` — рядки вартості є, але лише кредити: це НЕ вартість відправлення, сума — у `credit_only_amount`
+ *   (= лічильник «Накладні лише з кредитом» статистики);
+ * - `not_applicable` — магазин не платить за доставку (платник Recipient у розрахунку перевізника або позначка власника
+ *   «Платить отримувач» / «Без витрат на доставку» — причина в `forecast_excluded_reason`): прогнозу й різниці немає (R4-10);
+ * - `forecast` — є прогноз або розрахунок перевізника; `missing` — нічого.
+ */
+export const SHIPPING_EXPORT_STATES = ["actual", "credit_only", "not_applicable", "forecast", "missing", "no_rate"] as const;
+export type ShippingExportState = (typeof SHIPPING_EXPORT_STATES)[number];
 
 interface WaybillExportRow {
   key: string;
@@ -605,6 +620,8 @@ interface WaybillExportRow {
   recognizedOn: string;
   country: string | null;
   weight: number | null;
+  /** Чому прогнозу магазину немає (NOT_APPLICABLE_REASONS): позначка власника, інакше платник Recipient; null — платить магазин. */
+  forecastExcluded: "recipient_pays" | "no_shipping_cost" | null;
   forecastBasis: string | null;
   forecastAmount: string | null;
   forecastCurrency: string | null;
@@ -613,7 +630,10 @@ interface WaybillExportRow {
   estimateCurrency: string | null;
   estimateConverted: string | null;
   cost: bigint;
-  hasCost: boolean;
+  /** Є рядок типів вартості (delivery / additional_service / insurance / other / credit). */
+  hasCostLine: boolean;
+  /** Є ДОДАТНЕ нарахування delivery / additional_service / insurance / other (як `stats.ts`). */
+  hasCharge: boolean;
   returns: bigint;
   storage: bigint;
   customs: bigint;
@@ -625,18 +645,20 @@ interface WaybillExportRow {
 async function shippingTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable<WaybillExportRow>> {
   const db = ctx.db;
   const recognized = await db
-    .select({ orderId: orderFinance.orderId, recognizedOn: orderFinance.recognizedOn, orderNumber: orders.orderNumber, country: orders.shipCountryCode })
+    .select({ orderId: orderFinance.orderId, recognizedOn: orderFinance.recognizedOn, orderNumber: orders.orderNumber, country: orders.shipCountryCode, overrides: orderFinance.overrides })
     .from(orderFinance)
     .innerJoin(orders, eq(orders.id, orderFinance.orderId))
     .where(and(eq(orderFinance.storeId, DEFAULT_STORE_ID), eq(orderFinance.state, "recognized"), gte(orderFinance.recognizedOn, req.period.from), lte(orderFinance.recognizedOn, req.period.to)))
     .orderBy(asc(orderFinance.recognizedOn), asc(orderFinance.orderId));
   const byOrder = new Map(recognized.map((r) => [r.orderId, r]));
+  /** Позначка власника «Платить отримувач» / «Без витрат на доставку» (як `stats.server.ts`). */
+  const ownerMark = new Map(recognized.map((r) => [r.orderId, shippingOverrideOf(parseOrderOverrides(r.overrides))]));
   const ids = recognized.map((r) => r.orderId);
   const chunks = <T>(xs: readonly T[], n = 500) => Array.from({ length: Math.ceil(xs.length / n) }, (_v, i) => xs.slice(i * n, i * n + n));
   const ship: Array<{ id: string; orderId: string; status: string; number: string | null; carrier: string; weight: number | null; country: string | null }> = [];
   const ext: Array<{ id: string; orderId: string; number: string; carrier: string | null }> = [];
   const snaps: Array<{ orderId: string; key: string; basis: string; amount: string | null; currency: string | null }> = [];
-  const ests: Array<{ shipmentId: string; amount: string; currency: string; capturedAt: Date }> = [];
+  const ests: Array<{ shipmentId: string; kind: string; payer: string | null; amount: string; currency: string; capturedAt: Date }> = [];
   const entries: Array<{ orderId: string | null; category: string; amount: string; currency: string; fxOn: string; waybillKey: string | null; chargeType: string | null }> = [];
   const discs: Array<{ shipmentId: string | null; orderId: string | null }> = [];
   for (const part of chunks(ids)) {
@@ -699,7 +721,14 @@ async function shippingTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable
   for (const part of chunks(shipIds)) {
     ests.push(
       ...(await db
-        .select({ shipmentId: shipmentCostEstimates.shipmentId, amount: shipmentCostEstimates.amount, currency: shipmentCostEstimates.currency, capturedAt: shipmentCostEstimates.capturedAt })
+        .select({
+          shipmentId: shipmentCostEstimates.shipmentId,
+          kind: shipmentCostEstimates.kind,
+          payer: shipmentCostEstimates.payer,
+          amount: shipmentCostEstimates.amount,
+          currency: shipmentCostEstimates.currency,
+          capturedAt: shipmentCostEstimates.capturedAt,
+        })
         .from(shipmentCostEstimates)
         .where(inArray(shipmentCostEstimates.shipmentId, part))
         .orderBy(asc(shipmentCostEstimates.capturedAt))),
@@ -719,9 +748,13 @@ async function shippingTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable
   const waybills = new Map<string, WaybillExportRow>();
   const add = (key: string, orderId: string, source: "app" | "external", number: string | null, carrierCode: string | null, weight: number | null, country: string | null) => {
     const o = byOrder.get(orderId)!;
-    const snap = snaps.find((s) => s.orderId === orderId && s.key === key);
-    const fc = snap && snap.basis !== "none" && snap.amount && snap.currency ? book.convert(snap.amount, snap.currency.trim(), o.recognizedOn!) : null;
     const shipmentId = key.startsWith("shipment:") ? key.slice("shipment:".length) : null;
+    // Платить отримувач (позначка власника або платник Recipient у розрахунку перевізника) — прогнозу магазину немає
+    // (рахунку магазину за накладну не буде), як у статистиці доставки (S5 R4-10).
+    const payerRecipient = shipmentId ? isRecipientPayer(ests.find((e) => e.shipmentId === shipmentId && e.kind === "carrier_reported")?.payer) : false;
+    const forecastExcluded = ownerMark.get(orderId) ?? (payerRecipient ? "recipient_pays" : null);
+    const snap = forecastExcluded === null ? snaps.find((s) => s.orderId === orderId && s.key === key) : undefined;
+    const fc = snap && snap.basis !== "none" && snap.amount && snap.currency ? book.convert(snap.amount, snap.currency.trim(), o.recognizedOn!) : null;
     const est = shipmentId ? ests.filter((e) => e.shipmentId === shipmentId).at(-1) ?? null : null;
     const ec = est ? book.convert(est.amount, est.currency.trim(), o.recognizedOn!) : null;
     waybills.set(key, {
@@ -733,6 +766,7 @@ async function shippingTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable
       recognizedOn: o.recognizedOn!,
       country: (country ?? o.country ?? null)?.trim().toUpperCase() || null,
       weight,
+      forecastExcluded,
       forecastBasis: snap?.basis ?? null,
       forecastAmount: snap && snap.basis !== "none" ? snap.amount : null,
       forecastCurrency: snap && snap.basis !== "none" ? (snap.currency?.trim() ?? null) : null,
@@ -741,7 +775,8 @@ async function shippingTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable
       estimateCurrency: est?.currency.trim() ?? null,
       estimateConverted: ec?.converted ?? null,
       cost: 0n,
-      hasCost: false,
+      hasCostLine: false,
+      hasCharge: false,
       returns: 0n,
       storage: 0n,
       customs: 0n,
@@ -770,9 +805,10 @@ async function shippingTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable
     }
     const v = toMinorForCurrency(c.converted, req.currency);
     const type = e.chargeType ?? "other";
-    if (COST_TYPES.has(type)) {
+    if ((COST_TYPES as ReadonlySet<string>).has(type)) {
       w.cost += v;
-      w.hasCost = true;
+      w.hasCostLine = true;
+      if ((CHARGE_TYPES_OF_COST as ReadonlySet<string>).has(type) && v > 0n) w.hasCharge = true;
     } else if (type === "return_delivery" || type === "redirect") w.returns += v;
     else if (type === "storage") w.storage += v;
     else if (type === "customs_duty") w.customs += v;
@@ -782,7 +818,20 @@ async function shippingTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable
   const minVar = book.convert(variance.minAmount, variance.currency, req.period.to).converted;
   const all = [...waybills.values()].sort((a, b) => a.recognizedOn.localeCompare(b.recognizedOn) || a.key.localeCompare(b.key));
   const { rows, truncated } = truncate(all, lim(req));
-  const actualOf = (r: WaybillExportRow) => (r.hasCost && r.unconverted === 0 ? fromMinor(r.cost) : null);
+  const stateOf = (r: WaybillExportRow): ShippingExportState =>
+    r.unconverted > 0
+      ? "no_rate"
+      : r.hasCharge
+        ? "actual"
+        : r.hasCostLine
+          ? "credit_only"
+          : r.forecastExcluded !== null
+            ? "not_applicable"
+            : r.forecastConverted !== null || r.estimateConverted !== null
+              ? "forecast"
+              : "missing";
+  // Фактична вартість — лише фактичної накладної; кредит без нарахування — окремим стовпцем, не від'ємною вартістю (R4-17).
+  const actualOf = (r: WaybillExportRow) => (stateOf(r) === "actual" ? fromMinor(r.cost) : null);
   const deltaOfRow = (r: WaybillExportRow) => {
     const a = actualOf(r);
     return a !== null && r.forecastConverted !== null ? fromMinor(toMinorForCurrency(a, req.currency) - toMinorForCurrency(r.forecastConverted, req.currency)) : null;
@@ -801,6 +850,7 @@ async function shippingTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable
       col("country", "code", (r) => r.country),
       col("chargeable_weight_g", "int", (r) => r.weight),
       col("currency", "code", () => req.currency),
+      col("forecast_excluded_reason", "code", (r) => r.forecastExcluded),
       col("forecast_basis", "code", (r) => r.forecastBasis),
       col("forecast_amount", "money", (r) => r.forecastAmount),
       col("forecast_currency", "code", (r) => r.forecastCurrency),
@@ -809,6 +859,7 @@ async function shippingTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable
       col("carrier_estimate_currency", "code", (r) => r.estimateCurrency),
       col("carrier_estimate_converted", "money", (r) => r.estimateConverted),
       col("actual_cost", "money", actualOf),
+      col("credit_only_amount", "money", (r) => (stateOf(r) === "credit_only" ? fromMinor(r.cost) : null)),
       col("actual_return_delivery", "money", (r) => (r.unconverted === 0 && r.returns !== 0n ? fromMinor(r.returns) : null)),
       col("actual_storage", "money", (r) => (r.unconverted === 0 && r.storage !== 0n ? fromMinor(r.storage) : null)),
       col("actual_customs_duty", "money", (r) => (r.unconverted === 0 && r.customs !== 0n ? fromMinor(r.customs) : null)),
@@ -826,7 +877,7 @@ async function shippingTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable
       col("invoice_lines", "int", (r) => r.lines),
       col("unconverted_lines", "int", (r) => r.unconverted),
       col("open_discrepancies", "int", (r) => r.discrepancies),
-      col("state", "code", (r) => (r.unconverted > 0 ? "no_rate" : r.hasCost ? "actual" : r.forecastConverted !== null || r.estimateConverted !== null ? "forecast" : "missing")),
+      col("state", "code", stateOf),
     ],
   };
 }

@@ -598,18 +598,22 @@ export function postOrder(o: RefOrderFacts, asOf: string, s: RefPostingSettings 
 
   const needsShipping = o.lines.length === 0 || o.lines.some((l) => l.requiresShipping !== false);
   const activeWaybills = o.waybills.filter((w) => !w.cancelled);
+  // Накладна — витрата магазину (незалежна реалізація моделі, S5c K1 / огляд R4-13): платник не Recipient, або їй
+  // зіставлено фактичний рядок рахунку (проведений вище — гроші в журналі). Recipient без рахунку — не витрата магазину.
+  const shopCost = (w: RefWaybillFact) => !w.payerRecipient || actualWaybills.has(w.id);
   if (!needsShipping) comps.shipping_cost = cv("not_applicable", { reason: "no_shipping_required" });
   else if (o.shippingOwnerMark) comps.shipping_cost = cv("not_applicable", { reason: o.shippingOwnerMark, basis: "manual" });
-  else if (activeWaybills.length > 0 && activeWaybills.every((w) => w.payerRecipient)) comps.shipping_cost = cv("not_applicable", { reason: "recipient_pays", basis: "carrier_reported" });
+  else if (activeWaybills.length > 0 && !activeWaybills.some(shopCost)) comps.shipping_cost = cv("not_applicable", { reason: "recipient_pays", basis: "carrier_reported" });
   else if (activeWaybills.length === 0) {
     const f = o.noWaybillForecast;
     const has = Boolean(f && f.amount !== null && f.basis !== "none");
     comps.shipping_cost = cv("missing", { reason: "no_waybill", hasForecast: has, basis: has ? f!.basis : null });
     if (has) forecasts.push({ orderId: o.id, component: "shipping_cost", amount: str(-cents(f!.amount!)), currency: f!.currency, fxOn: recognizedOn, recognizedOn, basis: f!.basis, waybillId: null });
   } else {
-    // Правило 10 (§7.1, огляд S5 R4-13): накладна отримувача (Recipient) — не витрата магазину: її прогноз не рахується,
-    // і вона не робить складник «частково»; стан — лише за накладними, за які платить магазин.
-    const shopPaid = activeWaybills.filter((w) => !w.payerRecipient);
+    // Правило 10 (§7.1, огляд S5 R4-13): накладна отримувача (Recipient) без рахунку — не витрата магазину: її прогноз не
+    // рахується, і вона не робить складник «частково»; стан — лише за накладними, за які платить магазин. З рахунком
+    // (S5c K1) — фактична накладна магазину: «actual» або «частково» разом із неоплаченою накладною Sender.
+    const shopPaid = activeWaybills.filter(shopCost);
     const pending = shopPaid.filter((w) => !actualWaybills.has(w.id));
     const has = pending.every((w) => w.frozenForecast.amount !== null && w.frozenForecast.basis !== "none");
     if (pending.length === 0) comps.shipping_cost = cv("actual", { basis: "invoice" });

@@ -10,8 +10,10 @@
  * таблиці як вага розподілу (§10.3: «пропорційно їхнім прогнозам»), але `hasForecast = false` / стан фактичний.
  * Комісії (огляд CI2) — за частинами (шлюз × вид, fee-coverage.ts): вага суми комісій — прогноз правила її частини, не
  * рядок складника; рядок «Комісії» — лише прогноз частин без джерела (довідково — покритих).
- * `not_applicable` — лише за §2.6: платник Recipient (оцінка відправлення), позначки власника «Платить отримувач» /
- * «Без витрат на доставку», жодна позиція не потребує доставки; упаковка «обліковано загальною сумою».
+ * `not_applicable` — лише за §2.6: платник Recipient (оцінка відправлення) — поки накладна отримувача не має рахунку
+ * (S5c K1, R4-13: проведений рядок рахунку — витрата магазину, складник не «не застосовується»), позначки власника
+ * «Платить отримувач» / «Без витрат на доставку», жодна позиція не потребує доставки; упаковка «обліковано загальною
+ * сумою».
  */
 import type { ComponentReason, ComponentState, FinanceBasis, OrderComponent, OrderFinanceState, ShippingForecastBasis } from "~/domain/finance";
 import { fromMinor, toMinorForCurrency } from "~/lib/decimal";
@@ -321,6 +323,15 @@ export function shippingComponent(i: ShippingInput): ComponentResult {
 }
 
 const amountOf = (w: WaybillForecastInput): Money => ({ amount: w.forecast!.amount!, currency: w.forecast!.currency! });
+
+/**
+ * Накладна — витрата МАГАЗИНУ: платник не Recipient, АБО накладній зіставлено рядок рахунку, що проводить (`hasActual`).
+ * Платник Recipient з оцінки перевізника — лише очікування (§7.1); рахунок перевізника на накладну отримувача WP4
+ * проводить (гроші вже в журналі), тож складник «Доставка» не може бути «не застосовується» (S5c K1, огляд R4-13): така
+ * накладна — фактична (`actual` / `partial` за правилом накладних магазину). Без рахунку накладна отримувача, як і
+ * раніше (S5 R4-13), не рахується: ні прогнозу, ні «частково».
+ */
+const shopCost = (w: WaybillForecastInput): boolean => !w.payerRecipient || w.hasActual;
 const weightsOf = (list: readonly WaybillForecastInput[]): Money[] => list.filter((w) => hasAmount(w.forecast)).map(amountOf);
 
 /** Довідкові рядки прогнозу накладних (основа — першої накладної з сумою). */
@@ -358,7 +369,7 @@ function shippingComponentRaw(i: ShippingInput): ComponentResult {
   if (i.manual) return i.state === "open" ? pendingManualForecast("shipping_cost", i.pendingManual, "no_invoice") : { value: draft("actual", { basis: "manual" }), forecasts: [] };
   const active = i.waybills;
   if (active.length === 0) return noWaybillShipping(i);
-  if (active.every((w) => w.payerRecipient)) return { value: draft("not_applicable", { reason: "recipient_pays", basis: "carrier_reported" }), forecasts: [] };
+  if (!active.some(shopCost)) return { value: draft("not_applicable", { reason: "recipient_pays", basis: "carrier_reported" }), forecasts: [] };
   const coverOf = (w: WaybillForecastInput) => (w.covering !== undefined ? w.covering : i.covering) ?? null;
   const uninvoiced = active.filter((w) => !w.payerRecipient && !w.hasActual);
   const shared = uninvoiced.filter((w) => coverOf(w) === "allocated");
@@ -369,7 +380,7 @@ function shippingComponentRaw(i: ShippingInput): ComponentResult {
   if (i.state === "open") {
     // До визнання записів немає (§3.3): рахунок і частка проводяться при визнанні. Рахунок — прогноз з основою `invoice`,
     // частка — не рахується (основа allocated), непокриті накладні — власний прогноз.
-    const known = active.filter((w) => !w.payerRecipient && !shared.includes(w));
+    const known = active.filter((w) => shopCost(w) && !shared.includes(w));
     if (known.length === 0) return pendingAllocation(waybillForecastRows(shared));
     if (known.some((w) => w.hasActual && (w.invoiced?.length ?? 0) > 0)) {
       const rows: Money[] = [];
@@ -393,8 +404,8 @@ function shippingComponentRaw(i: ShippingInput): ComponentResult {
   // Непокриті накладні — їхній прогноз (лише вони: прогноз накладної з часткою не додається — I16).
   const has = pending.every((w) => hasAmount(w.forecast));
   // «Частково» — лише коли частина накладних, за які платить МАГАЗИН, уже має факт / частку; накладна отримувача
-  // (Recipient, правило 10) не робить складник частковим (огляд S5 R4-13).
-  const shopPaid = active.filter((w) => !w.payerRecipient);
+  // (Recipient, правило 10) без рахунку не робить складник частковим (огляд S5 R4-13), з рахунком — це факт (S5c K1).
+  const shopPaid = active.filter(shopCost);
   const st: ComponentState = pending.length < shopPaid.length ? "partial" : has ? "forecast" : "missing";
   const basis = has ? (pending[0]!.forecast!.basis as FinanceBasis) : null;
   const forecasts = has ? rowsOf("shipping_cost", weightsOf(pending), basis!, -1) : [];

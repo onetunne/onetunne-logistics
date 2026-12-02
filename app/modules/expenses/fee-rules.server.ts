@@ -24,6 +24,7 @@ import { lockFinanceOperation, lockFinanceOrders } from "~/modules/finance/core/
 import { loadFinanceSettings } from "~/modules/finance/core/settings.server";
 import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
 import { createRateResolver, rateWindowOf } from "~/modules/fx/rate-for.server";
+import { testTransactionsCounted, transactionCounts } from "~/modules/order-finance/counted-transactions";
 import { syncOrderFinance } from "~/modules/order-finance/sync.server";
 import { maskFreeTextNote } from "~/modules/privacy/notes";
 import { businessDayEnd, businessDayStart } from "~/modules/warehouse/dates";
@@ -286,16 +287,30 @@ export interface GatewayMonthComparison {
 
 const reversalsCmp = alias(financeEntries, "fe_fee_cmp_rev");
 
-/** Дата оплати й база відсотка замовлень (§4 «Комісії», D-25): перша SUCCESS SALE/CAPTURE; у демо без угод — сума замовлення. */
+/**
+ * Дата оплати й база відсотка замовлень (§4 «Комісії», D-25): перша SUCCESS SALE/CAPTURE; у демо без угод — сума замовлення.
+ * S5c (K1, огляд R2-01 — повнота, запит I1 2): і дата, і база — лише транзакції, що РАХУЮТЬСЯ за спільним правилом
+ * (order-finance/counted-transactions.ts): тестова транзакція — лише в тестовому замовленні з увімкненим «Враховувати
+ * тестові замовлення» (`includeTestOrders`, уже прочитане сервісом), у звичайному — ніколи; як WP4 (paymentDateOf,
+ * покриття комісій) — щоб прогноз таблиці збігався з прогнозом картки.
+ */
 async function paymentBases(
   db: DbOrTx,
-  orderRows: ReadonlyArray<{ id: string; placedAt: Date; total: string; currency: string }>,
+  orderRows: ReadonlyArray<{ id: string; placedAt: Date; total: string; currency: string; shopifyTest: boolean }>,
   mode: ServiceContext["mode"],
+  includeTestOrders: boolean,
 ): Promise<Map<string, { date: string; base: { amount: string; currency: string } | null }>> {
   const ids = orderRows.map((o) => o.id);
   const txs = ids.length
     ? await db
-        .select({ orderId: orderTransactions.orderId, amount: orderTransactions.amount, currency: orderTransactions.currency, processedAt: orderTransactions.processedAt })
+        .select({
+          orderId: orderTransactions.orderId,
+          amount: orderTransactions.amount,
+          currency: orderTransactions.currency,
+          processedAt: orderTransactions.processedAt,
+          status: orderTransactions.status,
+          test: orderTransactions.test,
+        })
         .from(orderTransactions)
         .where(and(inArray(orderTransactions.orderId, ids), eq(orderTransactions.status, "SUCCESS"), inArray(orderTransactions.kind, ["SALE", "CAPTURE"])))
     : [];
@@ -303,7 +318,8 @@ async function paymentBases(
   for (const t of txs) byOrder.set(t.orderId, [...(byOrder.get(t.orderId) ?? []), t]);
   const out = new Map<string, { date: string; base: { amount: string; currency: string } | null }>();
   for (const o of orderRows) {
-    const own = byOrder.get(o.id) ?? [];
+    const includeTest = testTransactionsCounted(o.shopifyTest, includeTestOrders);
+    const own = (byOrder.get(o.id) ?? []).filter((t) => transactionCounts(t, includeTest));
     const times = own.map((t) => t.processedAt).filter((d): d is Date => d !== null).sort((a, b) => a.getTime() - b.getTime());
     const date = businessDate(times[0] ?? o.placedAt);
     const currencies = new Set(own.map((t) => t.currency.trim()));
@@ -323,7 +339,7 @@ async function paymentBases(
  * Прогноз vs факт комісій за шлюзом за останні `months` місяців (finance.view, §8.1 — точність правил): для кожного
  * замовлення ЛИШЕ з цим шлюзом, що має діючий факт комісії (записи payment_fees / platform_fees, не сторно й не
  * сторновані: Shopify, частка суми періоду, ручна), прогноз рахується чинним правилом шлюзу на дату оплати
- * (feeForecast: відсоток від бази SUCCESS SALE/CAPTURE, у демо — від суми замовлення, + фіксована частина). Обидва
+ * (feeForecast: відсоток від бази SUCCESS SALE/CAPTURE, що рахуються (counted-transactions.ts), у демо — від суми замовлення, + фіксована частина). Обидва
  * стовпці — ОДНІ Й ТІ САМІ замовлення (compared). Конвертація — rateFor (резолвер вікна): прогноз — за датою оплати,
  * факт — за fx_on запису; одне округлення на значення, потім сума. Значення без курсу — поза сумами (unconverted), а
  * замовлення — поза compared.
@@ -346,6 +362,7 @@ export async function feeForecastVsActual(
       placedAt: orders.placedAt,
       total: orders.total,
       currency: orders.currency,
+      shopifyTest: orders.shopifyTest,
       names: sql<string[]>`coalesce(${orderShopifyFinance.paymentGatewayNames}, '{}'::text[])`,
       txGateways: sql<string[]>`coalesce(array(select distinct ${orderTransactions.gateway} from ${orderTransactions} where ${orderTransactions.orderId} = ${orders.id} and ${orderTransactions.gateway} is not null), '{}'::text[])`,
     })
@@ -391,7 +408,7 @@ export async function feeForecastVsActual(
   const actualOf = new Map<string, Array<{ amount: string; currency: string; fxOn: string }>>();
   for (const r of actualRows) actualOf.set(r.orderId!, [...(actualOf.get(r.orderId!) ?? []), { amount: r.amount, currency: r.currency.trim(), fxOn: r.fxOn }]);
   const withActual = single.filter((o) => actualOf.has(o.id));
-  const bases = await paymentBases(ctx.db, withActual, ctx.mode);
+  const bases = await paymentBases(ctx.db, withActual, ctx.mode, settings.includeTestOrders);
   const rules = await loadFeeRules(ctx.db, { gateways: [...new Set(withActual.map((o) => gatewaysOf.get(o.id)![0]!))] });
   type Point = { kind: UnconvertedValue["kind"]; currency: string; fxOn: string; minor: bigint };
   const plans: Array<{ orderId: string; gateway: string; points: Point[] }> = [];

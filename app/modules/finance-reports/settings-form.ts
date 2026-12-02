@@ -5,6 +5,7 @@
  * Вимикач НБУ (`fx.nbuEnabled`) змінюється окремо сервісом WP1 setNbuEnabled (відмова в демо, запуск ланцюжка НБУ) —
  * розбір повертає його окремо, а кандидат лишає збережене значення.
  */
+import type { Locale } from "~/i18n";
 import { FINANCE_SETTINGS_FIELDS, type FinanceSettings, type FinanceSettingsField } from "~/modules/settings/schema";
 
 export interface FormLike {
@@ -28,6 +29,15 @@ function intOf(form: FormLike, name: string, fallback: number): number {
   if (!form.has(name)) return fallback;
   const v = s(form, name);
   return /^\d{1,9}$/.test(v) ? Number(v) : Number.NaN;
+}
+
+/**
+ * Збережена сума → значення поля форми (S5c, R9-40): десятковий роздільник мови — uk «610,00», en «610.00»; без
+ * групування розрядів і без округлення (рядок як є; суми без сотих, напр. JPY «1500», — без змін). Розбір форми
+ * (`amountOf`, рядки прогнозу доставки) приймає і кому, і крапку, тож незмінена форма зберігається без змін.
+ */
+export function amountInputValue(amount: string, locale: Locale): string {
+  return locale === "uk" ? amount.replace(".", ",") : amount;
 }
 
 /** Сума з поля: десяткова кома → крапка; порожнє → збережене значення не підставляється — порожній рядок (помилка схеми). */

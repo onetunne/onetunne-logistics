@@ -99,9 +99,10 @@ export interface ShippingStatistics {
   unconverted: number;
 }
 
-const COST_TYPES: ReadonlySet<ChargeType> = new Set(["delivery", "additional_service", "insurance", "other", "credit"]);
+/** Типи рядків, що входять у вартість відправлення (експорт `shipping` бере ті самі — S5c). */
+export const COST_TYPES: ReadonlySet<ChargeType> = new Set(["delivery", "additional_service", "insurance", "other", "credit"]);
 /** Нарахування, що робить накладну фактичною (додатна сума одного з цих типів). */
-const CHARGE_TYPES_OF_COST: ReadonlySet<ChargeType> = new Set(["delivery", "additional_service", "insurance", "other"]);
+export const CHARGE_TYPES_OF_COST: ReadonlySet<ChargeType> = new Set(["delivery", "additional_service", "insurance", "other"]);
 
 const abs = (v: bigint) => (v < 0n ? -v : v);
 

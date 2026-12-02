@@ -32,6 +32,7 @@ import { getFinanceSettings, isValuationCurrencyLocked, saveFinanceSettings } fr
 import { isIsoCountryCode } from "~/modules/finance-reports/countries.server";
 import {
   BY_COUNTRY_EXTRA_ROWS,
+  amountInputValue,
   changedSettingKeys,
   isFinanceSettingsField,
   parseFinanceSettingsForm,
@@ -269,11 +270,11 @@ export default function FinanceSettingsPage() {
             <Card title={t("financeReports.settings.section.shippingVariance")}>
               <div className="ot-fs-grid ot-fs-grid--3">
                 <TextField id="fs-sv-pct" name="shippingVariance.percent" type="number" min={0} max={1000} label={label("shippingVariance.percent")} helpText={help("shippingVariance.percent")} defaultValue={s.shippingVariance.percent} error={err("shippingVariance.percent")} />
-                <TextField id="fs-sv-min" name="shippingVariance.minAmount" inputMode="decimal" label={label("shippingVariance.minAmount")} helpText={help("shippingVariance.minAmount")} defaultValue={s.shippingVariance.minAmount} error={err("shippingVariance.minAmount")} />
+                <TextField id="fs-sv-min" name="shippingVariance.minAmount" inputMode="decimal" label={label("shippingVariance.minAmount")} helpText={help("shippingVariance.minAmount")} defaultValue={amountInputValue(s.shippingVariance.minAmount, locale)} error={err("shippingVariance.minAmount")} />
                 <Select id="fs-sv-cur" name="shippingVariance.currency" label={label("shippingVariance.currency")} helpText={help("shippingVariance.currency")} defaultValue={s.shippingVariance.currency} options={currencyOptions} error={err("shippingVariance.currency")} />
                 <TextField id="fs-sv-wpct" name="shippingVariance.weightPercent" type="number" min={0} max={1000} label={label("shippingVariance.weightPercent")} helpText={help("shippingVariance.weightPercent")} defaultValue={s.shippingVariance.weightPercent} error={err("shippingVariance.weightPercent")} />
                 <TextField id="fs-sv-wg" name="shippingVariance.weightMinGrams" type="number" min={0} max={100000} label={label("shippingVariance.weightMinGrams")} helpText={help("shippingVariance.weightMinGrams")} defaultValue={s.shippingVariance.weightMinGrams} error={err("shippingVariance.weightMinGrams")} />
-                <TextField id="fs-sv-loss" name="shippingVariance.lossMinAmount" inputMode="decimal" label={label("shippingVariance.lossMinAmount")} helpText={help("shippingVariance.lossMinAmount")} defaultValue={s.shippingVariance.lossMinAmount} error={err("shippingVariance.lossMinAmount")} />
+                <TextField id="fs-sv-loss" name="shippingVariance.lossMinAmount" inputMode="decimal" label={label("shippingVariance.lossMinAmount")} helpText={help("shippingVariance.lossMinAmount")} defaultValue={amountInputValue(s.shippingVariance.lossMinAmount, locale)} error={err("shippingVariance.lossMinAmount")} />
               </div>
             </Card>
             <Card title={t("financeReports.settings.section.shippingForecast")}>
@@ -294,7 +295,7 @@ export default function FinanceSettingsPage() {
                     {rows.map((r, i) => (
                       <div className="ot-fs-row" key={i}>
                         <TextField id={`fs-bc-${i}-c`} name={`byCountry.${i}.country`} label={t("financeReports.settings.country")} defaultValue={r.country} maxLength={2} placeholder="DE" error={err(`byCountry.${i}.country`)} />
-                        <TextField id={`fs-bc-${i}-a`} name={`byCountry.${i}.amount`} inputMode="decimal" label={t("financeReports.settings.amount")} defaultValue={r.amount} error={err(`byCountry.${i}.amount`)} />
+                        <TextField id={`fs-bc-${i}-a`} name={`byCountry.${i}.amount`} inputMode="decimal" label={t("financeReports.settings.amount")} defaultValue={amountInputValue(r.amount, locale)} error={err(`byCountry.${i}.amount`)} />
                         <Select id={`fs-bc-${i}-cur`} name={`byCountry.${i}.currency`} label={t("financeReports.settings.currency")} defaultValue={r.currency} options={currencyOptions} />
                       </div>
                     ))}

@@ -6,8 +6,10 @@
  * (`page`, `cursor`) скидається. Перевіряє й обмежує період сервер сторінки (lib/periods: ≤ 366 днів / ≤ 5 років).
  *
  * Пропси — `PeriodBarProps` з contracts.ts; додаткові необов'язкові (`PeriodBarExtraProps`): які елементи показувати
- * (`showGranularity`, `showCompare`, типово — ні: сторінка без відрізків і порівняння не показує зайвих полів) і
- * `extra` (напр. `CurrencySwitch`) у розгортанні «Ще».
+ * (`showGranularity`, `showCompare`, типово — ні: сторінка без відрізків і порівняння не показує зайвих полів),
+ * `compareModes` (S5c: які режими пропонує «Порівняти з», типово всі COMPARE_MODES; застосований режим поза переліком —
+ * напр. застаріле посилання з compare=none — лишається в списку, як шаблон періоду, щоб панель називала саме те, що
+ * показано) і `extra` (напр. `CurrencySwitch`) у розгортанні «Ще».
  *
  * Поля — КЕРОВАНІ чернеткою (`PeriodDraft`), що скидається до пропсів, щойно змінився застосований період
  * (`syncPeriodDraft`: «Назад» у браузері, посилання з ?period=…, нормалізація періоду сервером). Інакше після
@@ -32,8 +34,22 @@ import { Button, Disclosure, Select, TextField } from "~/ui";
 import type { PeriodBarProps } from "./contracts";
 import { formatDateRange } from "./format-ui";
 
-/** Додаткові пропси WP0-UI — тепер частина контракту (PeriodBarProps); псевдонім для сумісності. */
-export type PeriodBarExtraProps = Pick<PeriodBarProps, "showGranularity" | "showCompare" | "granularities" | "extra">;
+/**
+ * Додаткові пропси WP0-UI — тепер частина контракту (PeriodBarProps); псевдонім для сумісності. `compareModes` (S5c,
+ * R9-33 / P4b запит 3) — режими «Порівняти з» (типово всі COMPARE_MODES; напр. вкладка «Порівняння» — без «Без порівняння»).
+ */
+export type PeriodBarExtraProps = Pick<PeriodBarProps, "showGranularity" | "showCompare" | "granularities" | "extra"> & {
+  compareModes?: readonly CompareMode[];
+};
+
+/**
+ * Варіанти «Порівняти з» (чиста функція): дозволені режими в їхньому порядку; застосований режим поза переліком
+ * (застаріле посилання) — першим, щоб вибір збігався з показаним станом (як шаблон періоду поза `presets`).
+ */
+export function compareModeOptions(applied: CompareMode, modes: readonly CompareMode[] = COMPARE_MODES): CompareMode[] {
+  const allowed = COMPARE_MODES.filter((m) => modes.includes(m));
+  return allowed.includes(applied) ? allowed : [applied, ...allowed];
+}
 
 /** Параметри запиту PeriodBar з префіксом. */
 export function periodParamNames(prefix = "") {
@@ -93,6 +109,7 @@ export function PeriodBar({
   showGranularity = false,
   showCompare = false,
   granularities = GRANULARITIES,
+  compareModes = COMPARE_MODES,
   extra,
 }: PeriodBarProps & PeriodBarExtraProps) {
   const ft = useT();
@@ -187,7 +204,7 @@ export function PeriodBar({
                 name={names.compare}
                 value={draft.compare}
                 onChange={(e) => edit({ compare: e.currentTarget.value as CompareMode })}
-                options={COMPARE_MODES.map((m) => ({ value: m, label: ft(financeLabelKeys.compare(m)) }))}
+                options={compareModeOptions(compare, compareModes).map((m) => ({ value: m, label: ft(financeLabelKeys.compare(m)) }))}
                 helpText={
                   compare !== "none" ? ft("financeUi.period.compareRange", { range: formatDateRange(comparisonRange(range, compare), locale) }) : undefined
                 }

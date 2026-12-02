@@ -18,7 +18,7 @@
  *   закритого місяця не перераховуються (обмін потребує точного курсу, тож на дату без курсу обміну бути не може —
  *   перевірено ще раз). Перевірка — під спільним блокуванням місяця (FIPE) і блокуванням валюти lockClosedMonthRates.
  * - Кожна зміна → finance_change_log (fx_rate) з кількістю зачеплених записів і Δ прибутку у валюті звітності (у тій
- *   самій транзакції), audit_log — лише id і кількості. Δ і кількість ураховують і перерахунок курсової різниці обмінів
+ *   самій транзакції; курс, доданий у закритому місяці, — з `closedMonth: true`, S5c), audit_log — лише id і кількості. Δ і кількість ураховують і перерахунок курсової різниці обмінів
  *   цієї дати (repriceConversions: сторно попередніх і нові записи), який виконується ДО підрахунку.
  * - Після збереження — завершення шарів оцінки складу, що чекали курсу (completeFxPendingLayers, WP2), усе в тій самій
  *   транзакції.
@@ -258,6 +258,8 @@ export async function saveManualRate(ctx: Ctx, input: SaveManualRateInput): Prom
         affectedEntries: impact.affectedEntries,
         deltaReporting: impact.deltaReporting,
         reportingCurrency: impact.reportingCurrency,
+        // S5c (запит P3b 2): додавання в закритому місяці позначене в самій історії змін (як і в audit_log).
+        ...(closed ? { closedMonth: true } : {}),
       },
       reason,
     });

@@ -111,14 +111,14 @@ describe("periods checklist: «Фінанси → Курси» link for the bloc
     expect(data.canManageRates).toBe(true);
 
     const uk = await render(OWNER, "demo", "uk", "?month=2026-09-01");
-    expect(ratesLinks(uk)).toEqual([{ href: "/demo/finance/rates", text: "Фінанси → Курси" }]);
+    expect(ratesLinks(uk)).toEqual([{ href: "/demo/finance/rates#needed-rates", text: "Фінанси → Курси" }]);
     const li = itemOf(uk, 'data-checklist-link="rates"');
     expect(li).toContain("Є курси для всіх валют показу");
     expect(li).toContain("Дати й валюти без курсу — у розділі «Курси, потрібні записам відкритих місяців»:");
     expect(uk).not.toMatch(/financeExpenses\.checklistLink/);
 
     const en = await render(OWNER, "demo", "en", "?month=2026-09-01");
-    expect(ratesLinks(en)).toEqual([{ href: "/demo/finance/rates", text: "Finance → Rates" }]);
+    expect(ratesLinks(en)).toEqual([{ href: "/demo/finance/rates#needed-rates", text: "Finance → Rates" }]);
     expect(itemOf(en, 'data-checklist-link="rates"')).toContain("Dates and currencies without a rate are listed under «Rates needed by entries of open months»:");
     expect(en).not.toMatch(/financeExpenses\.checklistLink/);
     expect(en.replace(/<[^>]+>/g, " ")).not.toMatch(/[А-Яа-яІіЇїЄєҐґ]/);
@@ -126,7 +126,7 @@ describe("periods checklist: «Фінанси → Курси» link for the bloc
 
   it("embedded app mount: the link goes to /app/finance/rates", async () => {
     const html = await render(OWNER, "app", "uk", "?month=2026-09-01");
-    expect(ratesLinks(html)).toEqual([{ href: "/app/finance/rates", text: "Фінанси → Курси" }]);
+    expect(ratesLinks(html)).toEqual([{ href: "/app/finance/rates#needed-rates", text: "Фінанси → Курси" }]);
   });
 
   it("no link when the item is not blocked: a month without entries (the item is ok)", async () => {

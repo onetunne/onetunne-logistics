@@ -6,22 +6,71 @@
  * ≈ Y» — ніколи «—» поряд із підписом «показано чистий прибуток». ПК і планшет — таблиця; телефон
  * — список «Факт» / «≈ Прогноз» (решта стовпців — у розгортанні). Довідкові рядки — окремо, не в прибутку.
  * Назва підсумку — за §2.7 (profitLabel). Порівняння — стовпці «Порівняння», «Δ», «Δ %» (за потреби).
+ * «Разом» рядка витрати без факту (S5c, R9-37 / §8.6; відхилення §21.5): число лишається сумою фактів (0,00 — рядки
+ * складаються в GP і PR, E2E перераховує стовпці), але якщо факт 0,00, а рядок має ≈ прогноз (стовпець «Попередні») або
+ * «Немає даних» (`completeness.missingByComponent` складника рядка), поруч — той самий маркер, що на панелі: значок
+ * «Немає даних» і «немає факту (N замовлень …)» (N — з `completeness`, як на панелі; без нього — без числа). Так 0,00
+ * ніколи не подається як відомий нуль. Те саме — у списку телефона.
  */
 import { Link } from "react-router";
-import type { PnlMemoLine, PnlSubline, ProfitLabel } from "~/domain/finance";
+import type { OrderComponent, PnlMemoLine, PnlSubline, ProfitLabel } from "~/domain/finance";
 import { PNL_MEMO_LINES } from "~/domain/finance";
 import { type Locale, type TFunction } from "~/i18n";
 import { formatPercent } from "~/lib/format";
+import { COMPONENT_LINE } from "~/modules/finance-analytics/pnl-part";
 import type { ReportPnlRow } from "~/modules/finance/core/contracts";
 import { financeLabelKeys } from "~/modules/finance/core/labels";
+import type { CompletenessSummary } from "~/modules/finance/core/states";
 import { fromMinor, toMinor } from "~/lib/money";
-import { Disclosure, VisuallyHidden, cx } from "~/ui";
+import { Badge, Disclosure, VisuallyHidden, cx } from "~/ui";
 import { DASH, moneyText } from "~/components/finance/format-ui";
+import { FinanceIcon, STATE_PRESENTATION } from "~/components/finance/icons";
 import { forecastText } from "./ui";
 
 const TOTALS = new Set(["T", "NR", "GP"]);
 const SUBS = new Set<string>(["discounts_product", "gross_product_sales", "discounts_shipping", "gross_shipping", "batch_cost_adjustments", "return_handling", "profit_from_orders", "period_items"]);
 const MEMO = new Set<string>(PNL_MEMO_LINES);
+/** Рядок P&L → складник замовлення (обернене COMPONENT_LINE: F cogs, G shipping_cost, H duties_paid, I packaging, J fees, L partner). */
+const LINE_COMPONENT: ReadonlyMap<string, Exclude<OrderComponent, "revenue">> = new Map(
+  (Object.entries(COMPONENT_LINE) as Array<[Exclude<OrderComponent, "revenue">, string]>).map(([component, line]) => [line, component]),
+);
+
+/** Лічильники повноти, з яких PnlTable бере «Немає даних» / ≈ прогноз за складником (CompletenessSummary сторінки). */
+export type PnlNoFactCounts = Pick<CompletenessSummary, "missingByComponent" | "forecastByComponent">;
+
+/**
+ * Рядок витрати без факту (чиста функція; правило панелі, R9-37): «Разом» = 0,00, а є ≈ прогноз (не 0) або замовлення з
+ * «Немає даних» за складником рядка. `orders` — N для «немає факту (N …)» (прогноз + немає даних, як на панелі) або null,
+ * коли лічильників немає. Підсумки, підрядки й довідкові рядки — ніколи (прогнозу й складника в них немає).
+ */
+export function noFactOf(r: ReportPnlRow, completeness?: PnlNoFactCounts | null): { orders: number | null; shipping: boolean } | null {
+  if (r.line === "PR" || !r.columns || r.columns.total !== "0.00") return null;
+  const component = LINE_COMPONENT.get(r.line);
+  const missing = component ? (completeness?.missingByComponent[component] ?? 0) : 0;
+  const forecastOrders = component ? (completeness?.forecastByComponent[component] ?? 0) : 0;
+  const hasForecast = r.forecast !== null && r.forecast !== undefined && toMinor(r.forecast) !== 0n;
+  if (!hasForecast && missing === 0) return null;
+  return { orders: completeness ? forecastOrders + missing : null, shipping: component === "shipping_cost" };
+}
+
+/** Маркер «немає факту»: значок стану «Немає даних» (як StateBadge на панелі; без хуків — `t` з пропсів) і пояснення. */
+function NoFactMarker({ noFact, t }: { noFact: { orders: number | null; shipping: boolean }; t: TFunction }) {
+  const p = STATE_PRESENTATION.missing;
+  const label = t(financeLabelKeys.state("missing"));
+  const note =
+    noFact.orders === null || noFact.orders === 0
+      ? t("financeDashboard.pnl.noFact")
+      : t(noFact.shipping ? "financeDashboard.pnl.noFactShippingCount" : "financeDashboard.pnl.noFactCount", { n: noFact.orders });
+  return (
+    <span className="ot-state ot-state--sm ot-fa-nofact" data-state="missing" data-nofact="">
+      <Badge tone={p.tone} size="sm" title={`${label} · ${note}`}>
+        <FinanceIcon name={p.icon} />
+        <span className="ot-state__label">{label}</span>
+      </Badge>
+      <span className="ot-state__detail">{note}</span>
+    </span>
+  );
+}
 
 export interface PnlTableProps {
   rows: readonly ReportPnlRow[];
@@ -35,6 +84,8 @@ export interface PnlTableProps {
   lineHref?: (line: string) => string | null;
   /** Стисло: без довідкових і підрядків (панель). */
   compact?: boolean;
+  /** Лічильники повноти сторінки (S5c): «Немає даних» і N у маркері «немає факту»; без них — маркер лише за ≈ прогнозом. */
+  completeness?: PnlNoFactCounts | null;
 }
 
 function labelOf(line: string, profitLabel: ProfitLabel, t: TFunction): string {
@@ -42,7 +93,7 @@ function labelOf(line: string, profitLabel: ProfitLabel, t: TFunction): string {
   return t(financeLabelKeys.pnl(line as PnlMemoLine | PnlSubline));
 }
 
-export function PnlTable({ rows, currency, profitLabel, t, locale, compare, lineHref, compact }: PnlTableProps) {
+export function PnlTable({ rows, currency, profitLabel, t, locale, compare, lineHref, compact, completeness }: PnlTableProps) {
   const m = (v: string | null | undefined) => moneyText(v ?? null, currency, locale);
   const main = rows.filter((r) => !MEMO.has(r.line) && (!compact || !SUBS.has(r.line)));
   const memo = compact ? [] : rows.filter((r) => MEMO.has(r.line));
@@ -89,6 +140,7 @@ export function PnlTable({ rows, currency, profitLabel, t, locale, compare, line
             const c = r.columns;
             const href = lineHref?.(r.line) ?? null;
             const cmp = compare?.[r.line];
+            const noFact = noFactOf(r, completeness);
             return (
               <tr key={r.line} className={cx(kind(r.line))} data-line={r.line}>
                 <td>{href ? <Link to={href} preventScrollReset>{labelOf(r.line, profitLabel, t)}</Link> : labelOf(r.line, profitLabel, t)}</td>
@@ -96,7 +148,15 @@ export function PnlTable({ rows, currency, profitLabel, t, locale, compare, line
                 <td>{prelimCell(r)}</td>
                 <td>{c && c.incomplete !== null ? m(c.incomplete) : DASH}</td>
                 <td>{m(c?.period)}</td>
-                <td data-col="total">{r.line === "PR" ? profitTotalCell(r) : c && c.total !== null ? m(c.total) : DASH}</td>
+                <td data-col="total">
+                  {r.line === "PR" ? profitTotalCell(r) : c && c.total !== null ? m(c.total) : DASH}
+                  {noFact ? (
+                    <>
+                      {" "}
+                      <NoFactMarker noFact={noFact} t={t} />
+                    </>
+                  ) : null}
+                </td>
                 {compare ? (
                   <>
                     <td>{m(cmp?.actual)}</td>
@@ -114,15 +174,23 @@ export function PnlTable({ rows, currency, profitLabel, t, locale, compare, line
   const mobile = (
     <div className="ot-fa-mobile">
       <ul className="ot-fa-pnl-list" data-testid="pnl-list">
-        {main.map((r) => (
-          <li key={r.line} className={cx(TOTALS.has(r.line) || r.line === "PR" ? "is-total" : SUBS.has(r.line) ? "is-sub" : "")} data-line={r.line}>
-            <span>{labelOf(r.line, profitLabel, t)}</span>
-            <span className="ot-fa-pnl-list__value">{m(r.actual)}</span>
-            {r.forecast !== null && r.forecast !== undefined && (r.line === "PR" || r.forecast !== "0.00") ? (
-              <span className="ot-fa-pnl-list__forecast">{r.line === "PR" ? forecastText(r.forecast, currency, locale) : `${t("financeDashboard.pnl.forecastPart")}: ${forecastText(r.forecast, currency, locale)}`}</span>
-            ) : null}
-          </li>
-        ))}
+        {main.map((r) => {
+          const noFact = noFactOf(r, completeness);
+          return (
+            <li key={r.line} className={cx(TOTALS.has(r.line) || r.line === "PR" ? "is-total" : SUBS.has(r.line) ? "is-sub" : "")} data-line={r.line}>
+              <span>{labelOf(r.line, profitLabel, t)}</span>
+              <span className="ot-fa-pnl-list__value">{m(r.actual)}</span>
+              {noFact ? (
+                <span className="ot-fa-pnl-list__forecast">
+                  <NoFactMarker noFact={noFact} t={t} />
+                </span>
+              ) : null}
+              {r.forecast !== null && r.forecast !== undefined && (r.line === "PR" || r.forecast !== "0.00") ? (
+                <span className="ot-fa-pnl-list__forecast">{r.line === "PR" ? forecastText(r.forecast, currency, locale) : `${t("financeDashboard.pnl.forecastPart")}: ${forecastText(r.forecast, currency, locale)}`}</span>
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
       {memo.length > 0 ? (
         <Disclosure summary={t("financeDashboard.pnl.memo")}>

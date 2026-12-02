@@ -19,7 +19,7 @@ import { useHref } from "~/components/shell";
 import { can } from "~/domain/permissions";
 import { useLocale, useT } from "~/i18n";
 import { countryName, formatIsoDate, formatPercent } from "~/lib/format";
-import { businessDate, type DateRange } from "~/lib/periods";
+import { COMPARE_MODES, businessDate, type CompareMode, type DateRange } from "~/lib/periods";
 import { completenessOf, deltaOf, markerOf, pnlFigures, str } from "~/modules/finance-analytics/views";
 import { loadFinanceForecast } from "~/modules/finance-analytics/forecast.server";
 import { FIXED_GROUPS, VARIABLE_GROUPS, comparePercentPoints } from "~/modules/finance-analytics/metrics";
@@ -404,6 +404,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
 type Data = ReturnType<typeof useLoaderData<typeof loader>>;
 
+/** Режими «Порівняти з» на вкладці «Порівняння» (S5c): лише ті, що дають базу (§12.2, R9-33). */
+const COMPARE_TAB_MODES: readonly CompareMode[] = COMPARE_MODES.filter((m) => m !== "none");
+
 export default function AnalyticsPage() {
   const d = useLoaderData<typeof loader>();
   const t = useT();
@@ -441,6 +444,9 @@ export default function AnalyticsPage() {
                 allowCustom
                 showGranularity={d.tab === "profit" || d.tab === "sales"}
                 showCompare={d.tab === "profit" || d.tab === "sales" || d.tab === "compare"}
+                // «Порівняння» без бази не має сенсу — «Без порівняння» тут не пропонується (S5c, P4b запит 3); застаріле
+                // compare=none лишається вибраним і показує порожній стан «Немає періоду порівняння».
+                compareModes={d.tab === "compare" ? COMPARE_TAB_MODES : COMPARE_MODES}
                 extra={<CurrencySwitch current={d.currency} options={d.displayCurrencies} showLabel />}
               />
               <Text variant="body-sm" tone="subdued">

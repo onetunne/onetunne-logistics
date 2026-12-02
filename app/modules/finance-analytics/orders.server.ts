@@ -46,7 +46,7 @@ interface Scope {
 /** Визнані замовлення періоду (CTE `sel`) з країною призначення (знімок відправлення → адреса замовлення). */
 function selCte(scope: Scope): SQL {
   return sql`sel as (
-    select f.order_id, f.profit_state, f.components, f.recognized_on, o.placed_at,
+    select f.order_id, f.profit_state, f.components, f.recognized_on, o.placed_at, o.shopify_test,
       upper(coalesce(
         (select s.request_snapshot ->> 'destinationCountry' from shipments s
           where s.order_id = f.order_id and s.request_snapshot ->> 'destinationCountry' is not null order by s.created_at desc limit 1),
@@ -57,9 +57,27 @@ function selCte(scope: Scope): SQL {
   )`;
 }
 
+/**
+ * Політика дати курсу й правило тестових транзакцій (налаштування фінансів, уже прочитані сервісом — без нового запиту).
+ * S5c (K1, огляд R2-01 — повнота): дата оплати рахується за спільним правилом (order-finance/counted-transactions.ts),
+ * як у P&L / WP4 / списку фінансів замовлень: тестова транзакція — лише в тестовому замовленні з includeTestOrders.
+ */
+interface ForecastFx {
+  policy: string;
+  includeTestOrders: boolean;
+}
+
+const forecastFxOf = (settings: { fx: { rateDatePolicy: string }; includeTestOrders: boolean }): ForecastFx => ({
+  policy: settings.fx.rateDatePolicy,
+  includeTestOrders: settings.includeTestOrders,
+});
+
 /** Дата курсу прогнозу (виручка й комісії — дата курсу виручки за D-25; інше — дата визнання). */
-function forecastFx(policy: string): SQL {
-  const revenueFx = policy === "recognition_date" ? sql`sel.recognized_on` : sqlPaymentDate(sql`sel.order_id`, sql`sel.placed_at`);
+function forecastFx(fx: ForecastFx): SQL {
+  const revenueFx =
+    fx.policy === "recognition_date"
+      ? sql`sel.recognized_on`
+      : sqlPaymentDate(sql`sel.order_id`, sql`sel.placed_at`, { orderTest: sql`sel.shopify_test`, includeTestOrders: fx.includeTestOrders });
   return sql`(case when fc.component in ('fees', 'revenue') then ${revenueFx} else sel.recognized_on end)`;
 }
 
@@ -69,12 +87,12 @@ const COUNTED_FORECAST = sql`(fc.component <> 'revenue'
   and coalesce(sel.components -> fc.component ->> 'state', 'missing') not in (${list(SETTLED)}))`;
 const ESTIMATE_FORECAST = sql`(fc.component = 'revenue' and fc.basis = 'order_snapshot')`;
 
-async function rateBookFor(ctx: AnalyticsCtx, scope: Scope, policy: string): Promise<RateBook | null> {
+async function rateBookFor(ctx: AnalyticsCtx, scope: Scope, fx: ForecastFx): Promise<RateBook | null> {
   const rows = rowsOf(
     await ctx.db.execute(sql`with ${selCte(scope)}
       select distinct trim(fe.currency) as c, fe.fx_on::text as d from finance_entries fe join sel on sel.order_id = fe.order_id
       union
-      select distinct trim(fc.currency) as c, ${forecastFx(policy)}::text as d from order_finance_forecasts fc join sel on sel.order_id = fc.order_id
+      select distinct trim(fc.currency) as c, ${forecastFx(fx)}::text as d from order_finance_forecasts fc join sel on sel.order_id = fc.order_id
         where ${COUNTED_FORECAST} or ${ESTIMATE_FORECAST}`),
   );
   if (rows.length === 0) return null;
@@ -106,8 +124,8 @@ export async function loadPeriodOrders(ctx: AnalyticsCtx, input: Scope): Promise
   const settings = await loadFinanceSettings(ctx.db);
   const currency = displayCurrenciesOf(settings).includes(input.currency) ? input.currency : settings.reportingCurrency;
   const scope = { ...input, currency };
-  const policy = settings.fx.rateDatePolicy;
-  const book = await rateBookFor(ctx, scope, policy);
+  const fx = forecastFxOf(settings);
+  const book = await rateBookFor(ctx, scope, fx);
   const q = quantumOf(currency);
   if (!book) {
     return { currency, orders: 0, groups: [], averageCheck: averageCheck([], q), averageOrderProfit: averageOrderProfit([], q), countries: [], ratesUsed: [] };
@@ -137,7 +155,7 @@ export async function loadPeriodOrders(ctx: AnalyticsCtx, input: Scope): Promise
           sum(${fv}) filter (where ${ESTIMATE_FORECAST}) as est,
           count(*) filter (where ${fv} is null) as fu
         from order_finance_forecasts fc join sel on sel.order_id = fc.order_id
-        left join ${sqlRatesTable(book, "rf")} on rf.c = trim(fc.currency) and rf.d = ${forecastFx(policy)}
+        left join ${sqlRatesTable(book, "rf")} on rf.c = trim(fc.currency) and rf.d = ${forecastFx(fx)}
         where ${COUNTED_FORECAST} or ${ESTIMATE_FORECAST}
         group by fc.order_id
       )
@@ -239,7 +257,7 @@ export async function loadProductRanking(
   const scope = { from: input.from, to: input.to, currency };
   const by = input.by ?? "variant";
   const empty: ProductRankingResult = { currency, by, rows: [], others: null, hidden: [], unallocatedCosts: 0n, unconvertedOrders: 0, labels: {}, models: [], colors: [], collections: [], ratesUsed: [] };
-  const book = await rateBookFor(ctx, scope, settings.fx.rateDatePolicy);
+  const book = await rateBookFor(ctx, scope, forecastFxOf(settings));
   if (!book) return empty;
   const v = sqlConvertedCents(book, sql`fe.amount`, sql`fe.currency`, "rt");
   const base = sql`with ${selCte(scope)},
@@ -386,7 +404,7 @@ export async function loadPartnerSummary(ctx: AnalyticsCtx, input: Scope): Promi
   const settings = await loadFinanceSettings(ctx.db);
   const currency = displayCurrenciesOf(settings).includes(input.currency) ? input.currency : settings.reportingCurrency;
   const scope = { ...input, currency };
-  const book = await rateBookFor(ctx, scope, settings.fx.rateDatePolicy);
+  const book = await rateBookFor(ctx, scope, forecastFxOf(settings));
   const v = book ? sqlConvertedCents(book, sql`fe.amount`, sql`fe.currency`, "rt") : sql`(case when trim(fe.currency) = ${currency} then round(fe.amount * 100) end)`;
   const join = book ? sql`left join ${sqlRatesTable(book, "rt")} on rt.c = trim(fe.currency) and rt.d = fe.fx_on` : sql``;
   const rows = rowsOf(

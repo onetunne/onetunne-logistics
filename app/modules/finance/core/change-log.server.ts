@@ -90,6 +90,8 @@ const F = {
   affectedEntries: count,
   deltaReporting: nullable(decimal),
   reportingCurrency: currency,
+  /** Курс додано на дату ЗАКРИТОГО місяця (S5 R1-00; S5c — позначка в самій історії, не лише в audit_log). */
+  closedMonth: bool,
   // обмін
   occurredOn: isoDate,
   soldAmount: decimal,
@@ -186,7 +188,7 @@ export const CHANGE_LOG_FIELDS: Readonly<Record<FinanceChangeEntityType, readonl
   material_cost: ["materialId", "unitCost", "currency"],
   fx_rate: [
     "currency", "quoteCurrency", "effectiveDate", "rate", "units", "ratePerUnit", "source", "rateVersion", "affectedEntries",
-    "deltaReporting", "reportingCurrency",
+    "deltaReporting", "reportingCurrency", "closedMonth",
   ],
   fx_conversion: [
     "occurredOn", "soldAmount", "soldCurrency", "boughtAmount", "boughtCurrency", "counterparty", "status", "difference",

@@ -40,11 +40,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 /**
- * Куди веде пункт ■ «Є курси для всіх валют показу», коли він блокує закриття (S5, запит P3b R1-00): сторінка
- * «Фінанси → Курси» — там картка «Курси, потрібні записам відкритих місяців» (дата, валюта, «Ввести вручну»). Картка
- * поки без id — посилання веде на сторінку (див. REQUESTS I1); шлях монтується через useHref (/demo/* або /app/*).
+ * Куди веде пункт ■ «Є курси для всіх валют показу», коли він блокує закриття (S5, запит P3b R1-00): картка
+ * «Курси, потрібні записам відкритих місяців» (дата, валюта, «Ввести вручну») на сторінці «Фінанси → Курси» —
+ * `id="needed-rates"` (S5c, запит I1 4); шлях монтується через useHref (/demo/* або /app/*).
  */
-const RATES_NEEDED_PATH = "/finance/rates";
+const RATES_NEEDED_PATH = "/finance/rates#needed-rates";
 
 type PeriodsActionResult = ActionResult & { intent?: string };
 

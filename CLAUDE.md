@@ -222,6 +222,8 @@ tests/            unit + інтеграційні тести (PGlite)
   що застаріла (`stale_share`), показується «немає даних — очікує перерозподілу» раніше за будь-який факт; факт доставки
   — рядок діючого документа, що проводить (WP4 `active`+`hasActual` = WP6 `sourceFactExists`). Правила для WP5 і далі —
   `docs/stage6-handoffs/ci2/CI2-fix2.md`, розділ B.
+- Оплата й дата оплати — лише за `order-finance/counted-transactions.ts` / `sqlPaymentDate(…, {orderTest, includeTestOrders})`
+  (крім RC2); накладна Recipient з рядком рахунку — факт магазину, не `not_applicable` (`shopCost`, S5c, R4-13).
 - Тести, що запускають справжній WP4, не вставляють `order_finance`/прогнози вручну — шаблон `realOrder`/`ensureFeeRule`
   (`tests/stage6/expenses/helpers.ts`), золоті випадки — проти еталонної моделі `tests/stage6/reference/model`.
 - Збірка паралельно з іншими виконавцями — `flock /tmp/stage6-build.lock npm run build`. Тести PostgreSQL —

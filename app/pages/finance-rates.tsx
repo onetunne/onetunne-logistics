@@ -631,7 +631,7 @@ function NeededRatesCard({ data, t, locale }: SectionProps) {
   const { rows, total } = data.needed;
   if (rows.length === 0) return null;
   return (
-    <Card title={t("financeFx.needed.title")} description={t("financeFx.needed.description")} padded={false}>
+    <Card id="needed-rates" title={t("financeFx.needed.title")} description={t("financeFx.needed.description")} padded={false}>
       <Stack gap={0}>
         <DataTable
           caption={t("financeFx.needed.title")}
