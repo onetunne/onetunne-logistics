@@ -11,9 +11,10 @@ import { formatNumber } from "~/lib/format";
 import { getStockItemCard } from "~/modules/warehouse/stock.server";
 import type { StockRow } from "~/modules/warehouse/stock.server";
 import { MESSENGER_LIMITS, type MessengerOutcome } from "../constants";
-import { describeTerms } from "../interpreter/products";
+import { splitWords } from "../interpreter/normalize";
+import { describeTerms, extractProductTerms } from "../interpreter/products";
 import { encodeRoute, NS, VERBS } from "../callbacks";
-import { button, card, esc, fitButtonRows, kv, layoutButtons, note, respond } from "../render";
+import { button, card, esc, fitButtonRows, kv, layoutButtons, note, respond, truncate } from "../render";
 import { clearStateFor, setStateFor } from "../state.server";
 import type { BotReply, BotRequest, OutButton } from "../types";
 import { STOCK_NS, SV, buttonLabel, stockRoute, variantLabel, type StockStep } from "./common";
@@ -50,8 +51,14 @@ export function notFoundReply(req: BotRequest, action: string): BotReply {
 }
 
 export interface SearchFlow {
-  /** Крок стану, у якому лишаємося, якщо нічого не знайдено (наступний текст — новий запит). */
+  /** Крок стану потоку (наступний текст — новий запит), якщо stateOnNone / keepStateOnList. */
   step: StockStep;
+  /**
+   * Нічого не знайдено: true — явний потік кнопки («Залишки (пошук)» s:q, нова партія, приймання): стан кроку лишається,
+   * наступний текст — новий запит (/cancel — скасувати); false — текстова команда s:find (огляд C3): стан НЕ ставиться
+   * (наступна фраза знову йде в розбір — «скільки ми заробили сьогодні?» не стає пошуком товару).
+   */
+  stateOnNone: boolean;
   /** Назва дії журналу. */
   action: string;
   /** Заголовок відповіді. */
@@ -66,14 +73,58 @@ export interface SearchFlow {
   keepStateOnList: boolean;
 }
 
-/** Пошук і вибір позиції: 0 — підказка (стан лишається), 1 — наступний крок, кілька — кнопки (≤ 10). */
+/** Найдовший запит для показу, якщо його не вдалося звести до слів-термінів (символів). */
+const QUERY_LABEL_MAX = 80;
+
+/**
+ * Запит для показу людині (огляд C3 / E1): слова САМОГО користувача з його тексту, з яких вийшли терміни пошуку
+ * («чорних бугелів G4»), а не основи для збігу («бугел», «заробил сьогодн»). Не вдалося зіставити — увесь текст
+ * (обрізаний); не текст (кнопка) — терміни людською мовою (describeTerms: колір — назвою).
+ */
+export function searchQueryLabel(req: Pick<BotRequest, "event" | "locale">, terms: readonly string[]): string {
+  const text = req.event.kind === "text" ? req.event.text : null;
+  if (text) {
+    const tokens = splitWords(text);
+    const picked: number[] = [];
+    for (const term of terms) {
+      const i = tokens.findIndex((tok, idx) => !picked.includes(idx) && extractProductTerms([tok])[0] === term);
+      if (i < 0) break;
+      picked.push(i);
+    }
+    if (picked.length > 0 && picked.length === terms.length) {
+      return picked
+        .sort((a, b) => a - b)
+        .map((i) => tokens[i]!.raw)
+        .join(" ");
+    }
+    const whole = text.replace(/\s+/g, " ").trim();
+    if (whole) return truncate(whole, QUERY_LABEL_MAX);
+  }
+  return describeTerms(terms, req.locale);
+}
+
+/**
+ * Пошук і вибір позиції: 0 — підказка (стан лишається лише в явному потоці — stateOnNone), 1 — наступний крок, кілька —
+ * кнопки (≤ 10).
+ */
 export async function searchFlow(req: BotRequest, terms: readonly string[], flow: SearchFlow): Promise<BotReply> {
   const t = req.t;
-  const query = describeTerms(terms, req.locale);
+  const query = searchQueryLabel(req, terms);
   const result = await searchStock(req.ctx, terms);
   if (result.rows.length === 0) {
-    await setStateFor(req, { ns: STOCK_NS, step: flow.step, data: {} });
-    return prompt(req, card(flow.title, [esc(t("bot.stock.search.none", { query }))]), flow.placeholder, { action: flow.action, outcome: "not_found" }, [[stockBack(req)]]);
+    if (flow.stateOnNone) {
+      await setStateFor(req, { ns: STOCK_NS, step: flow.step, data: {} });
+      return prompt(req, card(flow.title, [esc(t("bot.stock.search.none", { query }))]), flow.placeholder, { action: flow.action, outcome: "not_found" }, [[stockBack(req)]]);
+    }
+    // Текстова команда: без стану розмови (наступна фраза — знову розбір), кнопка явного пошуку — поруч.
+    if (req.link.state?.ns === STOCK_NS) await clearStateFor(req);
+    const searchLabel = t("bot.stock.btn.search");
+    return respond(
+      req,
+      card(flow.title, [esc(t("bot.stock.search.noneText", { query, button: searchLabel }))]),
+      [[button(searchLabel, encodeRoute(NS.stock, VERBS.stock.askQuery)), stockBack(req)]],
+      note(flow.action, "not_found"),
+    );
   }
   if (result.rows.length === 1) {
     if (!flow.keepStateOnList && req.link.state?.ns === STOCK_NS) await clearStateFor(req);

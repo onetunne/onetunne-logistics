@@ -1,8 +1,9 @@
 /**
  * Етап 8 (S8-1A): щоденне очищення таблиць бота (docs/stage8-design.md §5.5) і ланцюжок завдання messenger.purge —
  * PGlite (і PostgreSQL з TEST_DATABASE_URL): журнал 180 днів; прострочені pending → expired; «завислі» executing (> 24 год)
- * → failed; payload завершених → {} через 24 год; черга sent / skipped / failed — 30 днів; коди прив'язки (використані /
- * відкликані / прострочені) — 7 днів. Дані вигадані.
+ * → failed (обидва — з очищеним payload і SHA-256 «{}», B7); страховка: payload завершених → {} через 24 год; черга sent /
+ * skipped / failed — 30 днів; коди прив'язки (використані / відкликані / прострочені) — 7 днів; відв'язані прив'язки —
+ * 180 днів (B6); завершені завдання messenger.* — 7 днів (D8). Дані вигадані.
  */
 import { createHash } from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
@@ -10,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { jobs, messengerConfirmations, messengerJournal, messengerLinkCodes, messengerLinks, messengerOutbox } from "~/db/schema";
 import type { JobRow } from "~/modules/jobs/queue.server";
 import { createMessengerJobHandlers, MESSENGER_JOB, scheduleMessengerPurge } from "~/modules/messenger/jobs.server";
-import { purgeMessenger } from "~/modules/messenger/journal.server";
+import { CLEARED_PAYLOAD_SHA256, purgeMessenger } from "~/modules/messenger/journal.server";
 import { createSyncHandlers } from "~/modules/shopify-sync/handlers.server";
 import { createTestEnv, OWNER, type TestEnv } from "../../helpers";
 
@@ -90,22 +91,118 @@ describe("messenger purge", () => {
     ]);
 
     const r = await purgeMessenger(db, NOW);
-    expect(r).toEqual({ journal: 1, confirmationsExpired: 1, confirmationsStale: 1, payloadsCleared: 1, outbox: 3, linkCodes: 3 });
+    expect(r).toEqual({ journal: 1, confirmationsExpired: 1, confirmationsStale: 1, payloadsCleared: 1, outbox: 3, linkCodes: 3, links: 0, jobs: 0 });
 
     expect((await db.select({ a: messengerJournal.action }).from(messengerJournal)).map((x) => x.a)).toEqual(["kept.row"]);
     const rows = await db.select().from(messengerConfirmations).where(inArray(messengerConfirmations.id, confs.map((c) => c.id)));
     const byN = new Map(rows.map((c) => [(c.payload as { n?: number }).n ?? -1, c]));
-    expect(rows.find((c) => c.id === confs[0]!.id)).toMatchObject({ status: "expired", resultCode: "expired" });
-    expect(byN.get(2)).toMatchObject({ status: "pending" });
-    expect(rows.find((c) => c.id === confs[2]!.id)).toMatchObject({ status: "failed", resultCode: "stale" });
+    // B7: перехід у завершений стан очищує payload і його SHA-256 у тій самій інструкції.
+    const cleared = { payload: {}, payloadSha256: sha("{}") };
+    expect(CLEARED_PAYLOAD_SHA256).toBe(sha("{}"));
+    expect(rows.find((c) => c.id === confs[0]!.id)).toMatchObject({ status: "expired", resultCode: "expired", ...cleared });
+    expect(byN.get(2)).toMatchObject({ status: "pending", payloadSha256: sha(JSON.stringify({ n: 2 })) });
+    expect(rows.find((c) => c.id === confs[2]!.id)).toMatchObject({ status: "failed", resultCode: "stale", ...cleared });
     expect(byN.get(4)).toMatchObject({ status: "executing" });
-    expect(rows.find((c) => c.id === confs[4]!.id)?.payload).toEqual({});
+    // Страховка для рядків, завершених раніше: і payload, і хеш.
+    expect(rows.find((c) => c.id === confs[4]!.id)).toMatchObject(cleared);
     expect(byN.get(6)).toMatchObject({ status: "done", payload: { n: 6 } });
     expect((await db.select({ k: messengerOutbox.dedupeKey }).from(messengerOutbox)).map((x) => x.k).sort()).toEqual(["o:4", "o:5"]);
     expect((await db.select({ s: messengerLinkCodes.codeSha256 }).from(messengerLinkCodes)).map((x) => x.s).sort()).toEqual([sha("code-5"), sha("code-7")].sort());
 
     // Повторний прохід — нічого нового.
-    expect(await purgeMessenger(db, NOW)).toEqual({ journal: 0, confirmationsExpired: 0, confirmationsStale: 0, payloadsCleared: 0, outbox: 0, linkCodes: 0 });
+    expect(await purgeMessenger(db, NOW)).toEqual({ journal: 0, confirmationsExpired: 0, confirmationsStale: 0, payloadsCleared: 0, outbox: 0, linkCodes: 0, links: 0, jobs: 0 });
+  });
+
+  it("the safety net also resets the SHA-256 of an old row whose payload an earlier purge cleared (B7)", async () => {
+    const db = env.handle.db;
+    const [row] = await db
+      .insert(messengerConfirmations)
+      .values({
+        linkId,
+        actorId: "demo-owner",
+        action: "test.write",
+        payload: {},
+        payloadSha256: sha(JSON.stringify({ value: "10115" })),
+        status: "cancelled",
+        resultCode: "cancelled",
+        createdAt: ago(3 * DAY),
+        expiresAt: new Date(ago(3 * DAY).getTime() + 10 * 60 * 1000),
+        finishedAt: ago(3 * DAY),
+      })
+      .returning({ id: messengerConfirmations.id });
+    expect((await purgeMessenger(db, NOW)).payloadsCleared).toBe(1);
+    const [after] = await db.select().from(messengerConfirmations).where(eq(messengerConfirmations.id, row!.id));
+    expect(after).toMatchObject({ payload: {}, payloadSha256: CLEARED_PAYLOAD_SHA256 });
+  });
+
+  it("unlinked links go 180 days after unlinking with their confirmations and queue rows (journal kept, link_id → null); B6", async () => {
+    const db = env.handle.db;
+    const mk = (address: string, status: "active" | "disabled" | "unlinked", changedAgo: number) => ({
+      channel: "telegram" as const,
+      actorId: "demo-staff",
+      actorRole: "staff" as const,
+      address,
+      status,
+      label: status === "unlinked" ? null : "@fictional",
+      linkedAt: ago(400 * DAY),
+      createdAt: ago(400 * DAY),
+      ...(status === "unlinked" ? { unlinkedAt: ago(changedAgo) } : {}),
+      ...(status === "disabled" ? { disabledAt: ago(changedAgo), disabledBy: "demo-owner" } : {}),
+    });
+    const [old, recent, disabled] = await db
+      .insert(messengerLinks)
+      .values([mk("700004101", "unlinked", 181 * DAY), mk("700004102", "unlinked", 179 * DAY), mk("700004103", "disabled", 300 * DAY)])
+      .returning({ id: messengerLinks.id });
+    const [conf] = await db
+      .insert(messengerConfirmations)
+      .values({ linkId: old!.id, actorId: "demo-staff", action: "test.write", payloadSha256: sha("{}"), status: "expired", resultCode: "expired", createdAt: ago(182 * DAY), expiresAt: ago(182 * DAY - 600_000), finishedAt: ago(182 * DAY) })
+      .returning({ id: messengerConfirmations.id });
+    await db.insert(messengerOutbox).values({ channel: "telegram", linkId: old!.id, kind: "new_order", dedupeKey: "old-link:1", status: "pending", createdAt: ago(182 * DAY) });
+    const [journalRow] = await db
+      .insert(messengerJournal)
+      .values({ at: ago(170 * DAY), channel: "telegram", kind: "text", outcome: "ok", action: "old.link", linkId: old!.id })
+      .returning({ id: messengerJournal.id });
+    // Використаний код, що досі посилається на стару прив'язку (CHECK link_id): видаляється разом із нею, а не ламає очищення.
+    await db.insert(messengerLinkCodes).values({ channel: "telegram", actorId: "demo-staff", actorRole: "staff", codeSha256: sha("code-old-link"), createdAt: ago(DAY), expiresAt: ago(DAY - 600_000), usedAt: ago(DAY), linkId: old!.id });
+
+    const r = await purgeMessenger(db, NOW);
+    expect(r).toMatchObject({ links: 1, linkCodes: 1 });
+    const left = await db.select({ id: messengerLinks.id }).from(messengerLinks).where(inArray(messengerLinks.id, [old!.id, recent!.id, disabled!.id]));
+    expect(left.map((x) => x.id).sort()).toEqual([recent!.id, disabled!.id].sort());
+    expect(await db.select().from(messengerConfirmations).where(eq(messengerConfirmations.id, conf!.id))).toHaveLength(0);
+    expect(await db.select().from(messengerOutbox).where(eq(messengerOutbox.dedupeKey, "old-link:1"))).toHaveLength(0);
+    const [kept] = await db.select().from(messengerJournal).where(eq(messengerJournal.id, journalRow!.id));
+    expect(kept).toMatchObject({ action: "old.link", linkId: null });
+    expect(await db.select().from(messengerLinkCodes).where(eq(messengerLinkCodes.codeSha256, sha("code-old-link")))).toHaveLength(0);
+    // Активна прив'язка тестів — недоторкана.
+    expect(await db.select().from(messengerLinks).where(eq(messengerLinks.id, linkId))).toHaveLength(1);
+  });
+
+  it("finished messenger.* jobs (succeeded / failed / dead) go after 7 days; queued, running and other job types stay (D8)", async () => {
+    const db = env.handle.db;
+    await db.delete(jobs);
+    const job = (type: string, status: "queued" | "running" | "succeeded" | "failed" | "dead", updatedAgo: number) => ({
+      type,
+      payload: {},
+      status,
+      runAt: ago(updatedAgo),
+      createdAt: ago(updatedAgo),
+      updatedAt: ago(updatedAgo),
+    });
+    await db.insert(jobs).values([
+      job("messenger.notify", "succeeded", 8 * DAY), // видалити
+      job("messenger.action", "dead", 8 * DAY), // видалити
+      job("messenger.outbox", "failed", 8 * DAY), // видалити
+      job("messenger.notify", "succeeded", 6 * DAY), // лишити (тиждень не минув)
+      job("messenger.action", "queued", 30 * DAY), // лишити (у черзі)
+      job("messenger.purge", "running", 30 * DAY), // лишити (виконується)
+      job("shopify.order", "succeeded", 30 * DAY), // лишити (не завдання бота)
+    ]);
+    expect((await purgeMessenger(db, NOW)).jobs).toBe(3);
+    const left = await db.select({ type: jobs.type, status: jobs.status }).from(jobs);
+    expect(left.map((j) => `${j.type}:${j.status}`).sort()).toEqual(["messenger.action:queued", "messenger.notify:succeeded", "messenger.purge:running", "shopify.order:succeeded"]);
+    expect((await purgeMessenger(db, NOW)).jobs).toBe(0);
+    await db.delete(jobs);
   });
 
   it("messenger.purge is a daily chain: one queued job (dedupe), the handler schedules the next run first", async () => {

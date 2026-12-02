@@ -8,20 +8,24 @@
  * (§5.4). Простір підтверджень «cf» та інші дієслова поза INTERPRETER_ROUTES розбір НІКОЛИ не повертає (тест).
  *
  * Правила (обидва словники застосовуються завжди — користувачі змішують мови; locale зарезервовано):
+ *  0. Заперечена дія («не створюй накладні», «не надсилай інвойси», «don't create waybills») → null.
  *  1. Довідка («допомога», «help») і «меню» — лише без інших сигналів.
  *  2. Сильні групи — фінанси / документи й накладні / склад; дві різні групи в одній фразі → null («створи накладні і
  *     покажи оборот»).
  *  3. Фінанси: «прибуток замовлення 1001» → f:o:1001; топ товарів → f:top; витрати на доставку → f:ship; на виробництво →
  *     f:prod; звіти → f:rep; експорт → f:exp; «фінанси» → f:m; решта (оборот, прибуток, «скільки заробили») → f:sum:<період>
  *     (типово — today).
- *  4. Накладні й документи: «чекають накладної / без накладної» → o:wait; інвойси → w:inv, етикетки → w:lbl (з номером —
- *     документи замовлення w:doc:<номер>); «створи накладну для 1001» → w:new:1001 (перевірка перед створенням і кнопка
- *     підтвердження — екрани w:new / w:trk / w:doc приймають і номер замовлення, інтеграція ведучого); «накладна 1001» без
- *     дії → картка o:num:1001; «створи всі / створи накладні» → w:all; одна накладна без номера, країна чи «скільки
- *     накладних» → null; «накладні» → w:m.
+ *  4. Накладні й документи: «чекають накладної / без накладної» → o:wait; з номером інвойс / етикетка / «документи» →
+ *     документи замовлення w:doc:<номер>; без номера — документи черги пакування (w:inv / w:lbl — лише ПЕРЕГЛЯД із кнопкою
+ *     «Надіслати») і лише на явний запит: дієслово («надішли / роздрукуй»), «всі» або множина без сторонніх слів
+ *     («інвойси», «скільки етикеток»); однина чи питання («що таке інвойс?», «етикетка порвалась», «label?») → null;
+ *     «створи накладну для 1001» → w:new:1001 (перевірка перед створенням і кнопка підтвердження — екрани w:new / w:trk /
+ *     w:doc приймають і номер замовлення, інтеграція ведучого); «накладна 1001» без дії → картка o:num:1001; «створи всі /
+ *     створи накладні» → w:all; одна накладна без номера, країна чи «скільки накладних» → null; «накладні» → w:m.
  *  5. Замовлення: номер (#1001, «замовлення 1001») → o:num; «де посилка 1001» / «відстеження 1001» → w:trk:1001; країна в
  *     будь-якому відмінку → o:ctry:<ISO>; проблемні → o:prob; нові → o:new; оплачені / чекають → o:wait; «замовлення» → o:m.
- *  6. Склад: прийняти → s:rcv; нова партія → s:nb; партії / виробництво → s:b; матеріали → s:mat; низькі залишки → s:low;
+ *  6. Склад: прийняти (зокрема «прийми партію») → s:rcv; нова партія → s:nb; партії / виробництво → s:b; матеріали →
+ *     s:mat; низькі залишки → s:low;
  *     «скільки залишилося <товар>» → s:find:<терміни> (products.ts); «скільки залишилось?» → s:q; «склад» → s:m.
  *  7. Інакше / неоднозначно → null (ядро показує підказку й меню).
  */
@@ -57,7 +61,8 @@ export const INTERPRETER_EXAMPLES: Readonly<Record<Locale, readonly string[]>> =
   en: [
     "Create all waybills",
     "Show orders to Germany",
-    "How many black holders are left?",
+    // Код товару (SKU) знаходить позицію незалежно від мови назв каталогу (демо-каталог — українською; фінальний огляд, E10).
+    "How many OT-PH-BLK are left?",
     "How much did we earn today?",
     "Show problem orders",
     "Where is parcel 1001?",
@@ -249,6 +254,10 @@ const WORD_KEYS: readonly WordKey[] = [
   "waybillPlural",
   "invoice",
   "label",
+  "invoicePlural",
+  "labelPlural",
+  "document",
+  "negation",
   "order",
   "parcel",
   "where",
@@ -356,9 +365,13 @@ export function parseCommand(text: string, locale: Locale): Intent | null {
   const financeProd = s.cost && s.batch;
   const financeShip = s.cost && s.shipping;
   const finance = s.finance || s.financeMenu || financeProd || financeShip || s.report || s.exportWord || (s.top && s.product);
-  const docs = s.invoice || s.label || (s.waybill && (s.create || s.all || s.send));
+  const docs = s.invoice || s.label || s.document || (s.waybill && (s.create || s.all || s.send));
   const stock = s.stock || s.low || s.runningOut || s.material || s.receive || (s.batch && !s.cost);
   const groups = [finance, docs, stock].filter(Boolean).length;
+
+  // 0. Заперечена дія («не створюй накладні», «не надсилай інвойси», «don't create waybills») — не команда: розбір не
+  //    відкриває навіть перегляд дії.
+  if (s.negation && (s.create || s.send || s.receive)) return null;
 
   // 1. Довідка й меню — лише без інших сигналів.
   if (s.help && groups === 0 && !s.order && !s.waybill && nums.numbers.length === 0) return one("help");
@@ -389,10 +402,16 @@ export function parseCommand(text: string, locale: Locale): Intent | null {
   if (((s.waiting && (s.waybill || s.paid || s.order)) || (s.without && s.waybill)) && !s.create && !s.invoice && !s.label) {
     return countries.codes.length === 0 && nums.numbers.length === 0 ? one("orders.waiting") : null;
   }
-  if (s.invoice || s.label) {
+  if (s.invoice || s.label || s.document) {
     if (s.invoice && s.label) return null;
     if (nums.numbers.length > 0) return single ? one("orders.documents", { orderNumber: single }) : null;
-    if (countries.codes.length > 0) return null;
+    // «Документи» без номера — неоднозначно (документи замовлення чи черги пакування).
+    if (countries.codes.length > 0 || !(s.invoice || s.label)) return null;
+    // Документи черги пакування (з персональними даними) — лише ПЕРЕГЛЯД із кнопкою «Надіслати», і то на явний запит:
+    // дієслово («надішли», «роздрукуй»), «всі» або множина без сторонніх слів («інвойси», «скільки етикеток»).
+    // Однина чи питання («що таке інвойс?», «етикетка порвалась», «the invoice is wrong», «label?») — не команда.
+    const plural = s.invoice ? s.invoicePlural : s.labelPlural;
+    if (!(s.send || s.all || (plural && unknown.length === 0))) return null;
     return one(s.invoice ? "waybills.invoices" : "waybills.labels");
   }
   if (s.waybill) {
@@ -425,8 +444,8 @@ export function parseCommand(text: string, locale: Locale): Intent | null {
     if (s.order && unknown.length === 0) return one("orders.menu");
   }
 
-  // 6. Склад і виробництво.
-  const subs = [s.receive, s.batch, s.material, s.low || s.runningOut].filter(Boolean).length;
+  // 6. Склад і виробництво. «Прийми партію» — приймання (s:rcv пропонує й приймання з виробничої партії), не перелік партій.
+  const subs = [s.receive, s.batch && !s.receive, s.material, s.low || s.runningOut].filter(Boolean).length;
   if (subs > 1) return null;
   if (s.receive) return one("stock.receive");
   if (s.batch) return s.create || words.some((w) => SINGULAR_NEW.has(w)) ? one("stock.newBatch") : one("stock.batches");

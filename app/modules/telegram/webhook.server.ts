@@ -15,10 +15,13 @@
  * журналі логера без даних запиту) → тіло ≤ 64 КБ потоком (413) → JSON (400) → конверт (null → 200) → залежності ядра
  * (null — робоче середовище без DATABASE_URL → 404; збій середовища → 503, Telegram повторить — T17) → processInbound.
  * Вимкнений власником бот (telegram.enabled = false) — НЕ 404: оновлення обробляє ядро (рішення ведучого, §5.1).
- * Після запуску ядра — ЗАВЖДИ 200 (і коли ядро кинуло помилку: журнал без даних запиту), щоб Telegram не повторював
- * оновлення без кінця; повтор доставки відсікає дедуплікація update_id у журналі ядра (T9). Відповіді вебхука методом
- * (T33) не використовуються — ядро доставляє дії транспортом (deps.transport).
+ * Ядро не записало оновлення в журнал (InboundNotRecordedError — збій бази ДО рядка журналу; нічого не оброблено й не
+ * надіслано) → 503: Telegram повторить доставку (T17), а повтор після запису відсіче дедуплікація update_id (D9).
+ * Після запису оновлення — ЗАВЖДИ 200 (і коли ядро потім кинуло помилку: журнал без даних запиту), щоб Telegram не
+ * повторював оновлення без кінця; повтор доставки відсікає дедуплікація update_id у журналі ядра (T9). Відповіді вебхука
+ * методом (T33) не використовуються — ядро доставляє дії транспортом (deps.transport).
  */
+import { runtimeErrorLogFields } from "~/db/client.server";
 import { TELEGRAM_TRANSPORT_LIMITS } from "~/integrations/telegram/limits";
 import { createTelegramClient } from "~/integrations/telegram/client.server";
 import { TELEGRAM_SECRET_HEADER, verifyWebhookSecret } from "~/integrations/telegram/secret.server";
@@ -26,6 +29,7 @@ import { telegramUpdateSchema, type ParsedTelegramUser } from "~/integrations/te
 import { getEnv } from "~/lib/env.server";
 import { logger } from "~/lib/logger.server";
 import type { CoreDeps } from "~/modules/messenger/core.server";
+import { InboundNotRecordedError } from "~/modules/messenger/errors.server";
 import type { InboundEnvelope, InboundEvent, InboundResult, InboundSender } from "~/modules/messenger/types";
 import type { ServiceContext } from "~/server/types";
 import { TelegramTransport } from "./transport.server";
@@ -211,6 +215,11 @@ export async function handleTelegramWebhook(request: Request, deps: TelegramWebh
   try {
     await deps.processInbound(coreDeps, classified.envelope);
   } catch (e) {
+    if (e instanceof InboundNotRecordedError) {
+      // Нічого не записано й не оброблено — Telegram повторить (T17); лише тип / код причини, без даних запиту.
+      logger.error("telegram.webhook_not_recorded", { event: classified.envelope.event.kind, ...runtimeErrorLogFields(e.cause) });
+      return empty(503);
+    }
     logger.error("telegram.webhook_core_failed", { error: e, event: classified.envelope.event.kind });
   }
   return empty(200);

@@ -9,16 +9,19 @@
  * - doc.bulk_invoices / doc.bulk_labels: черга пакування (planDocumentParts — ті самі частини, що масовий друк етапу 7):
  *   інвойси — один PDF на частину ≤ 50, етикетки — mergeCarrierLabels на частину ≤ 25 (пропущені — з причиною);
  *   за один запуск ≤ DOCUMENT_PARTS_PER_RUN частин і ≤ DOCUMENT_RUN_MAX_BYTES (пам'ять сервера), решта — кнопкою
- *   «Наступні частини».
+ *   «Наступні частини». Запускає їх ЛИШЕ кнопка з номером частини (w:inv:<n> / w:lbl:<n>): екран без номера показує
+ *   перегляд (planQueueDocuments — той самий план, лише читання) з кнопкою «📤 Надіслати» (фінальний огляд, B1 / C2).
  * Усі ці документи містять персональні дані покупця (ім'я, адреса, телефон): при telegram.personalData = off бот їх НЕ
  * надсилає — лише пояснення, де відкрити документ у застосунку. Файл понад межу каналу (Telegram — 50 МБ) не надсилається.
  */
 import { z } from "zod";
 import { CarrierError } from "~/integrations/carriers/types";
-import { planDocumentParts, type DocumentPart } from "~/modules/bulk-operations/documents.server";
+import { planDocumentParts, type DocumentPart, type DocumentPlan } from "~/modules/bulk-operations/documents.server";
+import { DOCUMENT_PART_SIZE } from "~/modules/commands/limits";
 import { mergeCarrierLabels } from "~/modules/packing/documents.server";
 import { fetchCarrierDocument, loadOrderInvoice } from "~/modules/shipments/documents.server";
 import { findActiveShipment } from "~/modules/shipments/waybill.server";
+import type { ServiceContext } from "~/server/types";
 import { encodeRoute, NS, VERBS } from "../callbacks";
 import { renderInvoicePdf, renderInvoicesPdf, type InvoicePdfEntry } from "../documents/invoice-pdf.server";
 import { bold, card, esc, hideButton, kv } from "../render";
@@ -133,7 +136,27 @@ export function idsOfPart(part: Pick<DocumentPart, "path">): string[] {
     .filter((id) => UUID_RE.test(id));
 }
 
-type BulkKindDocs = "invoices" | "labels";
+/** Документи черги пакування: інвойси (w:inv) або етикетки (w:lbl). */
+export type QueueDocuments = "invoices" | "labels";
+
+export interface QueueDocumentsPlan {
+  plan: DocumentPlan;
+  /** Частини цього виду документів (інвойси — printParts, етикетки — labelParts). */
+  parts: DocumentPart[];
+  /** Найбільше замовлень у частині (межа сторінок друку етапу 7: інвойси — 50, етикетки — 25). */
+  partSize: number;
+}
+
+/**
+ * План документів черги пакування — ОДИН для перегляду (екран w:inv / w:lbl без номера частини) і надсилання
+ * (doc.bulk_*): planDocumentParts етапу 7 (packing.perform + orders.view), лише читання.
+ */
+export async function planQueueDocuments(ctx: ServiceContext, which: QueueDocuments): Promise<QueueDocumentsPlan> {
+  const plan = await planDocumentParts(ctx, {}, [which === "invoices" ? "invoice" : "labels"]);
+  return which === "invoices"
+    ? { plan, parts: plan.printParts, partSize: DOCUMENT_PART_SIZE.invoice }
+    : { plan, parts: plan.labelParts, partSize: DOCUMENT_PART_SIZE.labels };
+}
 
 async function invoicesPdf(req: ActionRequest<PartsPayload>, ids: readonly string[], skipped: Array<{ orderNumber: string; reason: string }>): Promise<Uint8Array | null> {
   const numbers = await orderNumbersByIds(req.ctx, ids);
@@ -150,16 +173,15 @@ async function invoicesPdf(req: ActionRequest<PartsPayload>, ids: readonly strin
   return entries.length > 0 ? renderInvoicesPdf(entries) : null;
 }
 
-/** Інвойси / етикетки черги пакування частинами (w:inv / w:lbl) — відкладене читання. */
-async function sendQueueDocuments(req: ActionRequest<PartsPayload>, which: BulkKindDocs): Promise<ActionResult> {
+/** Інвойси / етикетки черги пакування частинами (w:inv:<n> / w:lbl:<n>) — відкладене читання. */
+async function sendQueueDocuments(req: ActionRequest<PartsPayload>, which: QueueDocuments): Promise<ActionResult> {
   const t = req.t;
   const titleKey = which === "invoices" ? "bot.docs.bulk.invoicesTitle" : "bot.docs.bulk.labelsTitle";
   const verb = which === "invoices" ? VERBS.waybills.allInvoices : VERBS.waybills.allLabels;
   const menu: OutButton[][] = [[{ text: t("bot.waybills.title"), callback: encodeRoute(NS.waybills, VERBS.entry) }]];
   const refused = personalDataOff(req, null, menu);
   if (refused) return refused;
-  const plan = await planDocumentParts(req.ctx, {}, [which === "invoices" ? "invoice" : "labels"]);
-  const parts = which === "invoices" ? plan.printParts : plan.labelParts;
+  const { plan, parts } = await planQueueDocuments(req.ctx, which);
   if (parts.length === 0) {
     return { html: card(t(titleKey), [esc(t("bot.docs.bulk.none"))]), buttons: menu, outcome: "refused", code: "nothing_to_send" };
   }

@@ -80,7 +80,11 @@ async function askQuery(req: BotRequest): Promise<BotReply> {
   return prompt(req, card(t("bot.stock.search.title"), [esc(t("bot.stock.search.prompt"))]), t("bot.stock.search.placeholder"), { action: "s.q" }, [[stockBack(req)]]);
 }
 
-function stockSearch(req: BotRequest, terms: readonly string[]): Promise<BotReply> {
+/**
+ * Пошук залишків. inSearchState — запит, надісланий у стані пошуку після кнопки «Залишки (пошук)» (s:q): нічого не
+ * знайдено → стан лишається (наступний текст — новий запит, /cancel — вийти). Текстова команда s:find — без стану (C3).
+ */
+function stockSearch(req: BotRequest, terms: readonly string[], inSearchState: boolean): Promise<BotReply> {
   return searchFlow(req, terms, {
     step: STOCK_STEPS.find,
     action: "s.find",
@@ -89,15 +93,16 @@ function stockSearch(req: BotRequest, terms: readonly string[]): Promise<BotRepl
     route: (r) => stockRoute(SV.item, r.variantId),
     onSingle: (r) => itemCardReply(req, r.variantId),
     keepStateOnList: false,
+    stateOnNone: inSearchState,
   });
 }
 
-/** s:find:<терміни…> — лише з текстових команд (терміни — interpreter/products.ts). */
+/** s:find:<терміни…> — лише з текстових команд (терміни — interpreter/products.ts); нічого не знайдено — без стану. */
 async function findByTerms(req: BotRequest, args: readonly string[]): Promise<BotReply> {
   requirePermission(req.actor, "warehouse.view");
   const terms = sanitizeTerms(args);
   if (terms.length === 0) return askQuery(req);
-  return stockSearch(req, terms);
+  return stockSearch(req, terms, false);
 }
 
 async function stockInput(req: BotRequest, state: ConversationState, text: string): Promise<BotReply> {
@@ -108,7 +113,7 @@ async function stockInput(req: BotRequest, state: ConversationState, text: strin
       if (terms.length === 0) {
         return prompt(req, esc(req.t("bot.stock.search.prompt")), req.t("bot.stock.search.placeholder"), { action: "s.find", outcome: "invalid" }, [[stockBack(req)]]);
       }
-      return stockSearch(req, terms);
+      return stockSearch(req, terms, true);
     }
     case STOCK_STEPS.nbFind:
     case STOCK_STEPS.nbQty:

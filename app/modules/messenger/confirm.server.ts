@@ -7,18 +7,23 @@
  *   та сама прив'язка І той самий актор → pending → не прострочене (інакше CAS → expired) → зареєстрована дія з
  *   підтвердженням → дозволи й ownerOnly ПОТОЧНОГО актора → def.parse(payload) → CAS pending → executing за version
  *   (подвійне натискання / повтор нічого не повторює) →
- *     async: робочий режим — завдання messenger.action {confirmationId} (dedupe msgr-act:<id>) у тій самій транзакції і
- *            «⏳ Виконую…»; демо — виконання одразу після доставки відповіді (ядро, той самий запит);
+ *     async: робочий режим — завдання messenger.action {confirmationId} (dedupe msgr-act:<id>, початок через
+ *            DEFERRED_JOB_DELAY_MS — D2: ядро встигає показати «⏳ Виконую…», і швидкий результат завдання його не
+ *            перезапише) у тій самій транзакції і «⏳ Виконую…»; демо — виконання одразу після доставки відповіді;
  *     інакше — виконання зараз, CAS executing → done / failed, результат замінює повідомлення підтвердження.
- *   «Скасувати» → CAS pending → cancelled.
+ *   «Скасувати» → CAS pending → cancelled; /cancel скасовує так само всі чинні pending цього чату (cancelPendingConfirmations).
  * Відкладене важке читання (startDeferredAction, дія з confirm: false): без кнопки підтвердження — рядок одразу
  *   «executing», повідомлення про хід (його id ядро зберігає) і те саме завдання messenger.action (у демо — одразу після
- *   відповіді). Дію з confirm: false не запустити через cf:y, а дію з підтвердженням — через startDeferredAction.
+ *   відповіді). Дію з confirm: false не запустити через cf:y, а дію з підтвердженням — через startDeferredAction. Поки
+ *   така сама дія (прив'язка, назва, SHA-256 payload) ще виконується — другий рядок і друге завдання не створюються
+ *   (A4: «Дія вже виконується»; перевірка й вставка — під рекомендаційним блокуванням).
+ * Завершений стан (done, failed, cancelled, expired) — у тій самій інструкції payload → {}, payload_sha256 → sha256("{}")
+ *   (B7: введені значення не зберігаються й не відновлюються перебором хешу).
  * Виконання з завдання (executeConfirmation, ядро — runConfirmedAction): прив'язка активна → актор ЗНОВУ з поточними
  *   правами → політика → дозволи дії → parse → execute → CAS executing → done / failed → редагування повідомлення
  *   підтвердження (або хід) результатом + додаткові дії (документи) після нього.
  */
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
 import { messengerConfirmations } from "~/db/schema";
 import { can, ForbiddenError, type Actor } from "~/domain/permissions";
@@ -41,6 +46,7 @@ import {
 } from "./constants";
 import { describeError, RESULT_CODE_RE } from "./errors.server";
 import { actionJobDedupeKey, MESSENGER_JOB } from "./jobs";
+import { clearedPayloadColumns } from "./journal.server";
 import { getLinkById, toLinkView } from "./links.server";
 import { loadBotPolicy, policyAllowsActor } from "./policy.server";
 import { actionNeedsConfirmation, getAction } from "./registry";
@@ -64,12 +70,17 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** Межа канонічного JSON payload (id + нові значення — кілька сотень символів). */
 const PAYLOAD_MAX_CHARS = 8_000;
 /**
- * Затримка завдання відкладеного читання в робочому режимі: ядро встигає доставити повідомлення про хід і зберегти
- * його id, тож результат редагує саме його (інакше — нове повідомлення).
+ * Затримка завдання messenger.action у робочому режимі (відкладене читання й async-дія після «Підтвердити»): ядро
+ * встигає доставити повідомлення про хід / «⏳ Виконую…» і зберегти його id, тож результат редагує саме його й не
+ * перезаписується цим «⏳» (D2).
  */
 export const DEFERRED_JOB_DELAY_MS = 2_000;
 /** Спроб завдання messenger.action (помилки дії завершують підтвердження без повтору; повтор — лише збій інфраструктури). */
 export const ACTION_JOB_MAX_ATTEMPTS = 3;
+/** Клас рекомендаційного блокування відкладених дій («MSDA»; друге число — hashtext(прив'язка|дія|SHA-256 payload)). */
+const DEFERRED_ACTION_LOCK_CLASS = 0x4d534441;
+/** Скільки повідомлень підтверджень /cancel редагує (скасовуються в базі всі чинні). */
+const CANCEL_EDIT_LIMIT = 10;
 
 /** Залежності виконання (ті самі поля, що CoreDeps ядра). */
 export interface ExecutionDeps {
@@ -115,7 +126,8 @@ async function transition(
     .set({
       status: to,
       version: sql`${messengerConfirmations.version} + 1`,
-      ...(isTerminal(to) ? { finishedAt: now } : {}),
+      // Завершений стан: payload і його хеш очищуються в тій самій інструкції (B7).
+      ...(isTerminal(to) ? { finishedAt: now, ...clearedPayloadColumns() } : {}),
       ...(opts.resultCode !== undefined ? { resultCode: safeResultCode(opts.resultCode, to) } : {}),
     })
     .where(
@@ -275,10 +287,17 @@ export async function confirmationReply(
   };
 }
 
+/** Коротке повідомлення: на натискання — сповіщення-відповідь (ядро ставить його першою дією), інакше — повідомлення. */
+function notice(req: Pick<BotRequest, "event">, text: string): OutAction {
+  return req.event.kind === "callback" ? answer(text) : { kind: "message", html: esc(text) };
+}
+
 /**
  * Відкладене важке читання (дія з confirm: false): перевіряє дозволи й payload ЗАРАЗ, вставляє рядок одразу в стані
  * «executing» і повертає повідомлення про хід (progressHtml — уже екранований HTML) з confirmationId. Робочий режим —
  * завдання messenger.action у тій самій транзакції; демо — ядро виконує дію одразу після доставки цієї відповіді.
+ * Та сама дія цього чату з тим самим payload ще виконується (рядок «executing» у межах строку) → нового рядка й завдання
+ * немає, відповідь «Дія вже виконується» (A4: повторні натискання не множать важкі PDF / експорти).
  */
 export async function startDeferredAction(
   req: BotRequest,
@@ -287,7 +306,24 @@ export async function startDeferredAction(
   const { def, payload, sha256 } = preparedAction(req, opts.action, opts.payload, false);
   const now = req.ctx.now();
   const expiresAt = new Date(now.getTime() + MESSENGER_LIMITS.confirmationTtlMs);
-  const id = await req.ctx.db.transaction(async (tx) => {
+  const started = await req.ctx.db.transaction(async (tx) => {
+    // Паралельні натискання тієї самої дії чекають одне одного: перевірка «вже виконується» і вставка — атомарні.
+    await tx.execute(sql`select pg_advisory_xact_lock(${DEFERRED_ACTION_LOCK_CLASS}::int, hashtext(${`${req.link.id}|${def.name}|${sha256}`}))`);
+    const [running] = await tx
+      .select({ id: messengerConfirmations.id })
+      .from(messengerConfirmations)
+      .where(
+        and(
+          eq(messengerConfirmations.linkId, req.link.id),
+          eq(messengerConfirmations.action, def.name),
+          eq(messengerConfirmations.payloadSha256, sha256),
+          eq(messengerConfirmations.status, "executing"),
+          // «Завислий» рядок (процес упав посеред дії) не блокує нового запиту після строку.
+          gt(messengerConfirmations.expiresAt, now),
+        ),
+      )
+      .limit(1);
+    if (running) return { id: running.id, reused: true };
     const [row] = await tx
       .insert(messengerConfirmations)
       .values({
@@ -308,12 +344,60 @@ export async function startDeferredAction(
         maxAttempts: ACTION_JOB_MAX_ATTEMPTS,
       });
     }
-    return row!.id;
+    return { id: row!.id, reused: false };
   });
+  if (started.reused) {
+    return {
+      actions: [notice(req, req.t("bot.confirm.alreadyRunning"))],
+      journal: { action: def.name, outcome: "ignored", ...confirmationTarget(started.id) },
+    };
+  }
   return {
-    actions: [{ kind: "message", html: opts.progressHtml, confirmationId: id }],
-    journal: { action: def.name, outcome: "ok", ...confirmationTarget(id) },
+    actions: [{ kind: "message", html: opts.progressHtml, confirmationId: started.id }],
+    journal: { action: def.name, outcome: "ok", ...confirmationTarget(started.id) },
   };
+}
+
+export interface CancelledConfirmation {
+  id: string;
+  action: string;
+  messageId: number | null;
+}
+
+/**
+ * /cancel (E20): усі ЧИННІ (pending, строк не минув) підтвердження цього чату й цього актора → cancelled (CAS у одній
+ * інструкції — той самий перехід, що «✖️ Скасувати»; payload очищується). Повідомлення з кнопками (до CANCEL_EDIT_LIMIT
+ * найновіших) — «Скасовано — нічого не змінено.» без кнопок. Повертає скасовані рядки й дії для чату.
+ */
+export async function cancelPendingConfirmations(req: BotRequest): Promise<{ cancelled: CancelledConfirmation[]; actions: OutAction[] }> {
+  const now = req.ctx.now();
+  const rows = await req.ctx.db
+    .update(messengerConfirmations)
+    .set({
+      status: "cancelled",
+      resultCode: "cancelled",
+      finishedAt: now,
+      ...clearedPayloadColumns(),
+      version: sql`${messengerConfirmations.version} + 1`,
+    })
+    .where(
+      and(
+        eq(messengerConfirmations.linkId, req.link.id),
+        eq(messengerConfirmations.actorId, req.actor.id),
+        eq(messengerConfirmations.status, "pending"),
+        gt(messengerConfirmations.expiresAt, now),
+      ),
+    )
+    .returning({ id: messengerConfirmations.id, action: messengerConfirmations.action, messageId: messengerConfirmations.messageId, createdAt: messengerConfirmations.createdAt });
+  const cancelled = [...rows].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).map(({ id, action, messageId }) => ({ id, action, messageId }));
+  const html = esc(req.t("bot.confirm.cancelled"));
+  const actions: OutAction[] = req.caps.supportsEdit
+    ? cancelled
+        .filter((c): c is CancelledConfirmation & { messageId: number } => c.messageId !== null)
+        .slice(0, CANCEL_EDIT_LIMIT)
+        .map((c) => ({ kind: "edit", messageId: c.messageId, html }))
+    : [];
+  return { cancelled, actions };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -425,7 +509,13 @@ export async function handleConfirmCallback(req: BotRequest, verb: string, args:
     const won = await db.transaction(async (tx) => {
       const ok = await transition(tx, row.id, ["pending"], "executing", now, { version: row.version });
       if (ok && req.ctx.mode !== "demo") {
-        await enqueueJob(tx, MESSENGER_JOB.action, { confirmationId: row.id }, { dedupeKey: actionJobDedupeKey(row.id), maxAttempts: ACTION_JOB_MAX_ATTEMPTS });
+        // D2: початок через DEFERRED_JOB_DELAY_MS — спершу ядро редагує повідомлення на «⏳ Виконую…», лише потім завдання
+        // редагує його результатом (інакше швидкий результат могло б перезаписати «⏳»).
+        await enqueueJob(tx, MESSENGER_JOB.action, { confirmationId: row.id }, {
+          dedupeKey: actionJobDedupeKey(row.id),
+          runAt: new Date(now.getTime() + DEFERRED_JOB_DELAY_MS),
+          maxAttempts: ACTION_JOB_MAX_ATTEMPTS,
+        });
       }
       return ok;
     });

@@ -168,6 +168,26 @@ describe("connectTelegramBot", () => {
     expect(rows[0]).toMatchObject({ webhookUrl: "https://ot-new.onrender.com/telegram/webhook", connectedBy: OWNER.id });
   });
 
+  it("drop_pending_updates only on the first connect, after a disconnect or when the webhook URL changes — not on a reconnect (D10)", async () => {
+    const connect = async (publicUrl: string, handlers: Parameters<typeof fakeClient>[0] = {}) => {
+      const { d, calls } = deps(handlers);
+      await connectTelegramBot(ctx(), { publicUrl }, d);
+      return (calls.find((c) => c.method === "setWebhook")!.params as { drop_pending_updates: boolean }).drop_pending_updates;
+    };
+    expect(await connect(PUBLIC_URL)).toBe(true); // перше підключення
+    expect(await connect(PUBLIC_URL)).toBe(false); // «Підключити ще раз» (напр., після заміни токена) — оновлення не втрачаються
+    expect(await connect(`${PUBLIC_URL}/`)).toBe(false); // та сама адреса вебхука
+    expect(await connect("https://ot-new.onrender.com")).toBe(true); // нова адреса
+    expect(await connect("https://ot-new.onrender.com")).toBe(false);
+    await disconnectTelegramBot(ctx(), deps().d);
+    expect(await connect("https://ot-new.onrender.com")).toBe(true); // після відключення — як перше підключення
+    // Невдалий setWebhook не змінює збереженої адреси: наступна спроба на ту саму адресу — без скидання.
+    const failed = deps({ setWebhook: () => { throw apiFailure("api_400", "Bad Request: bad webhook"); } });
+    await expect(connectTelegramBot(ctx(), { publicUrl: PUBLIC_URL }, failed.d)).rejects.toBeInstanceOf(DomainError);
+    expect((failed.calls.find((c) => c.method === "setWebhook")!.params as { drop_pending_updates: boolean }).drop_pending_updates).toBe(true);
+    expect(await connect("https://ot-new.onrender.com")).toBe(false);
+  });
+
   it("getMe rejected → tokenRejected with the code only; the failure code is recorded; no webhook call", async () => {
     const { d, calls } = deps({ getMe: () => { throw apiFailure("api_401", `Unauthorized ${TOKEN}`); } });
     await expectDomainError(connectTelegramBot(ctx(), { publicUrl: PUBLIC_URL }, d), "bot.telegram.setup.tokenRejected", { code: "api_401" });

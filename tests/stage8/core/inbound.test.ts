@@ -11,6 +11,7 @@ import { messengerJournal } from "~/db/schema";
 import { ForbiddenError } from "~/domain/permissions";
 import { DomainError, NotFoundError } from "~/lib/errors";
 import { processInbound, type CoreDeps } from "~/modules/messenger/core.server";
+import { InboundNotRecordedError } from "~/modules/messenger/errors.server";
 import { MESSENGER_LIMITS } from "~/modules/messenger/constants";
 import { getActiveLinkByAddress } from "~/modules/messenger/links.server";
 import { unregisterScreen } from "~/modules/messenger/registry";
@@ -137,14 +138,18 @@ describe("messenger core: inbound pipeline", () => {
     expect(rows[0]).toMatchObject({ outcome: "ok", action: "o.num", kind: "text", channel: "telegram" });
   });
 
-  it("only private chats: a group update is journaled as ignored and gets no reply (not even a button answer)", async () => {
+  it("only private chats: a group update is journaled as ignored; no message, a button gets only an EMPTY answer (D4)", async () => {
     transport.reset();
     for (const chatType of ["group", "supergroup", "channel"] as const) {
-      const r = await processInbound(d, envelope("-1001234567890", ev.callback("m:m"), { chatType }));
-      expect(r).toMatchObject({ actions: [], outcome: "ignored" });
+      const cb = ev.callback("m:m") as Extract<ReturnType<typeof ev.callback>, { kind: "callback" }>;
+      const r = await processInbound(d, envelope("-1001234567890", cb, { chatType }));
+      expect(r).toMatchObject({ actions: [{ kind: "answer", callbackId: cb.callbackId }], outcome: "ignored" });
+      expect(r.actions[0]).not.toHaveProperty("text");
+      const text = await processInbound(d, envelope("-1001234567890", ev.text("1001"), { chatType }));
+      expect(text).toMatchObject({ actions: [], outcome: "ignored" });
     }
-    expect(transport.sent()).toHaveLength(0);
-    expect(await lastJournal(env)).toMatchObject({ outcome: "ignored", kind: "callback", linkId: null, actorId: null });
+    expect(transport.sent().map((a) => a.kind)).toEqual(["answer", "answer", "answer"]);
+    expect(await lastJournal(env)).toMatchObject({ outcome: "ignored", kind: "text", linkId: null, actorId: null });
   });
 
   it("rate limit: beyond inboundPerMinute rows a minute → rate_limited without processing, one notice a minute", async () => {
@@ -168,9 +173,14 @@ describe("messenger core: inbound pipeline", () => {
     expect(joined(limited.actions)).toContain("Забагато повідомлень");
     expect(await lastJournal(env)).toMatchObject({ outcome: "rate_limited", action: "limit.notice" });
 
-    const again = await processInbound(dc, envelope(chat, ev.callback("o:m")));
-    expect(again).toMatchObject({ outcome: "rate_limited", actions: [] });
+    // Після попередження — мовчки; натискання отримує лише порожню відповідь (D4), текст — нічого.
+    const cb = ev.callback("o:m") as Extract<ReturnType<typeof ev.callback>, { kind: "callback" }>;
+    const again = await processInbound(dc, envelope(chat, cb));
+    expect(again).toMatchObject({ outcome: "rate_limited", actions: [{ kind: "answer", callbackId: cb.callbackId }] });
+    expect(again.actions).toHaveLength(1);
+    expect(again.actions[0]).not.toHaveProperty("text");
     expect(await lastJournal(env)).toMatchObject({ outcome: "rate_limited", action: "limit.silent" });
+    expect(await processInbound(dc, envelope(chat, ev.text("hello again")))).toMatchObject({ outcome: "rate_limited", actions: [] });
     expect(calls.length).toBe(before);
 
     // Через хвилину вікно звільняється — звичайна обробка (чат без прив'язки → «бот приватний»).
@@ -192,31 +202,53 @@ describe("messenger core: inbound pipeline", () => {
     expect((await processInbound(dc, envelope(chat, ev.text("hello")))).outcome).toBe("not_linked");
   });
 
-  it("unlinked chat: /start, /help, /lang → how to link; anything else → «private bot»; a button → an answer first", async () => {
+  it("unlinked chat: /start, /help, /lang always → how to link; anything else → «private bot» at most once an hour (A6)", async () => {
     const chat = "700000201";
     transport.reset();
-    for (const e of [ev.start(), ev.command("help"), ev.command("lang")]) {
+    const explain = async () => {
+      for (const e of [ev.start(), ev.command("help"), ev.command("lang")]) {
+        const r = await processInbound(d, envelope(chat, e));
+        expect(r.outcome).toBe("not_linked");
+        expect(joined(r.actions)).toContain("Цей бот приватний");
+        expect(joined(r.actions)).toContain("сторінка «Telegram»");
+        expect((await lastJournal(env)).action).toBe("link.explain");
+      }
+    };
+    await explain();
+    // Перше інше повідомлення — «бот приватний» (без пояснення); далі протягом години — мовчки, але рядок журналу — на кожне.
+    const first = await processInbound(d, envelope(chat, ev.text("покажи замовлення")));
+    expect(first.outcome).toBe("not_linked");
+    expect(joined(first.actions)).toContain("Цей бот приватний");
+    expect(joined(first.actions)).not.toContain("сторінка «Telegram»");
+    expect((await lastJournal(env)).action).toBe("private");
+    for (const e of [ev.command("orders"), ev.voice(), ev.unsupported(), ev.text("ще раз")]) {
       const r = await processInbound(d, envelope(chat, e));
-      expect(r.outcome).toBe("not_linked");
-      expect(joined(r.actions)).toContain("Цей бот приватний");
-      expect(joined(r.actions)).toContain("сторінка «Telegram»");
-      expect((await lastJournal(env)).action).toBe("link.explain");
+      expect(r).toMatchObject({ outcome: "not_linked", actions: [] });
+      expect(await lastJournal(env)).toMatchObject({ action: "private.silent", outcome: "not_linked", linkId: null });
     }
-    for (const e of [ev.text("покажи замовлення"), ev.command("orders"), ev.voice(), ev.unsupported()]) {
-      const r = await processInbound(d, envelope(chat, e));
-      expect(r.outcome).toBe("not_linked");
-      expect(joined(r.actions)).toContain("Цей бот приватний");
-      expect(joined(r.actions)).not.toContain("сторінка «Telegram»");
-    }
+    // Натискання в мовчазну годину — лише порожня відповідь на кнопку (D4).
+    const silentCb = ev.callback("o:m", 5);
+    const silentPress = await processInbound(d, envelope(chat, silentCb));
+    firstIsAnswer(silentPress.actions, (silentCb as { callbackId: string }).callbackId);
+    expect(silentPress.actions).toHaveLength(1);
+    expect(silentPress.actions[0]).not.toHaveProperty("text");
+    // /start і /help — завжди з відповіддю, навіть у мовчазну годину.
+    await explain();
+    // Через годину — знову одне «бот приватний» (на кнопку — як сповіщення-відповідь).
+    time.advance(60 * 60 * 1000 + 1_000);
     const cb = ev.callback("o:m", 5);
     const r = await processInbound(d, envelope(chat, cb));
     firstIsAnswer(r.actions, (cb as { callbackId: string }).callbackId);
     expect(r.actions).toHaveLength(1);
     expect(joined(r.actions)).toContain("Цей бот приватний");
+    expect((await processInbound(d, envelope(chat, ev.text("hello")))).actions).toEqual([]);
     // Мова клієнта без прив'язки: en → англійською.
     const en = await processInbound(d, envelope("700000202", ev.start(), { sender: { externalId: "700000202", label: null, languageCode: "en" } }));
     expect(joined(en.actions)).toContain("This bot is private");
     expect(await lastJournal(env)).toMatchObject({ linkId: null, actorId: null, actorRole: null });
+    // Рядок журналу — на кожне оновлення чату (і мовчазне теж), без тексту.
+    const rows = await env.handle.db.select().from(messengerJournal).where(eq(messengerJournal.addressSha256, sha(`telegram:${chat}`)));
+    expect(rows.filter((x) => x.action === "private.silent")).toHaveLength(6);
   });
 
   it("commands of a linked chat map to routes; /find <number> searches; unknown → hint; sections without a screen → unavailable", async () => {
@@ -355,6 +387,71 @@ describe("messenger core: inbound pipeline", () => {
     const other = await processInbound(d, envelope(OWNER_CHAT, ev.unsupported()));
     expect(joined(other.actions)).toContain("лише текст і кнопки");
     expect(await lastJournal(env)).toMatchObject({ kind: "other", outcome: "refused" });
+  });
+
+  it("the journal row cannot be written → InboundNotRecordedError and NOTHING is sent (the webhook answers 503, Telegram retries) — D9", async () => {
+    transport.reset();
+    const db = env.handle.db;
+    // База відмовляє саме на вставці рядка журналу (перша дія ядра).
+    const broken = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "insert") {
+          return () => {
+            throw Object.assign(new Error("connection terminated unexpectedly"), { code: "57P01" });
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const dBroken: CoreDeps = { ...d, ctx: { ...d.ctx, db: broken as typeof db } };
+    const cb = ev.callback("o:m", 7);
+    const e = envelope(OWNER_CHAT, cb, { updateId: 777_090 });
+    const err = await processInbound(dBroken, e).then(
+      () => null,
+      (x: unknown) => x,
+    );
+    expect(err).toBeInstanceOf(InboundNotRecordedError);
+    expect((err as InboundNotRecordedError).cause).toMatchObject({ code: "57P01" });
+    expect(transport.sent()).toHaveLength(0);
+    expect(await env.handle.db.select().from(messengerJournal).where(eq(messengerJournal.updateId, 777_090))).toHaveLength(0);
+    // Повтор того самого оновлення після відновлення бази — звичайна обробка (не «дубль»), і лише один раз.
+    const retry = await processInbound(d, e);
+    expect(retry.outcome).toBe("ok");
+    expect(retry.actions[0]).toMatchObject({ kind: "answer" });
+    expect((await processInbound(d, e)).outcome).toBe("duplicate");
+
+    // Збій ПІСЛЯ рядка журналу — не InboundNotRecordedError: відповідь «помилка», рядок журналу завершено (вебхук — 200).
+    const afterRow = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "select") {
+          return () => {
+            throw new Error("select failed SECRET-TEXT");
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const { logger } = await import("~/lib/logger.server");
+    const error = vi.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      const r = await processInbound({ ...d, ctx: { ...d.ctx, db: afterRow as typeof db } }, envelope(OWNER_CHAT, ev.text("1001"), { updateId: 777_091 }));
+      expect(r.outcome).toBe("error");
+      expect(joined(r.actions)).toContain("Сталася помилка");
+    } finally {
+      error.mockRestore();
+    }
+    const [row] = await env.handle.db.select().from(messengerJournal).where(eq(messengerJournal.updateId, 777_091));
+    expect(row).toMatchObject({ outcome: "error" });
+  });
+
+  it("«🙈 Hide» deletes the message and asks the channel to replace it with «🙈 Hidden» if deleting is refused (D5)", async () => {
+    transport.reset();
+    const cb = ev.callback("m:hide", 55) as Extract<ReturnType<typeof ev.callback>, { kind: "callback" }>;
+    const r = await processInbound(d, envelope(OWNER_CHAT, cb));
+    expect(r.actions).toEqual([
+      { kind: "answer", callbackId: cb.callbackId },
+      { kind: "delete", messageId: 55, fallbackHtml: "🙈 Приховано." },
+    ]);
   });
 
   it("a transport failure does not break processing: the journal row is finished", async () => {

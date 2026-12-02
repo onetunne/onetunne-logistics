@@ -6,12 +6,16 @@
  *   подвійне натискання → одне виконання; імітація відмови перевізника → текст без тексту перевізника;
  *   перевізник без створення (як Nova Post без NOVA_POST_SHIPMENTS_ENABLED) → пояснення власнику / працівнику;
  * - масово: перегляд → одне підтвердження → черга (ціль журналу bulk_operation) → «насос» демо → завершено;
- * - переоформлення й скасування (власник); працівник без waybills.manage — ні кнопок, ні підтвердження (сервер);
+ * - оплачені (не перевірені) у перегляді масового створення → «🔍 Перевірити оплачені (N)» → перегляд orders.revalidate
+ *   (status = paid) → одне підтвердження bulk.revalidate → «насос» → перевірені стають готовими (фінальний огляд, C1);
+ * - переоформлення (аудит trigger «telegram», C8) і скасування (власник; запаковане — «Розпакувати», C4); працівник без
+ *   waybills.manage — ні кнопок, ні підтвердження (сервер);
+ * - назва тестового перевізника — перекладом застосунку (E13);
  * - робочий режим: працівник без waybills.create не створить накладну підробленою кнопкою.
  */
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { bulkOperations, messengerConfirmations, messengerJournal, orders, shipments } from "~/db/schema";
+import { auditLog, bulkOperations, messengerConfirmations, messengerJournal, orders, shipments } from "~/db/schema";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
 import { createCarrierRegistry, NovaGlobalAdapter, NOVA_GLOBAL_CODE } from "~/integrations/carriers";
 import { processInbound } from "~/modules/messenger/core.server";
@@ -81,6 +85,9 @@ describe("bot waybills", () => {
     expect(text).toContain("🚚 Накладна для #1001");
     expect(text).toContain("Спершу буде виконано перевірку даних");
     expect(text).toContain("Тестовий перевізник (демо)");
+    // Назва перевізника — перекладом застосунку (waybills.carrierName.test), не англійською назвою адаптера.
+    expect(text).toContain("Перевізник: Тестовий перевізник (sandbox)");
+    expect(text).not.toContain("Test carrier (sandbox)");
     expect(await activeShipments("#1001")).toHaveLength(0);
     const cid = yesOf(confirm);
     expect(await confirmationRow(cid)).toMatchObject({ action: "waybill.create", status: "pending", payload: { orderId: await env.orderId("#1001") } });
@@ -207,6 +214,9 @@ describe("bot waybills", () => {
     expect(text).not.toContain("#1006");
     expect(text).toMatch(/Не ввійдуть: \d+/);
     expectNoPii(text, "bulk preview");
+    // Оплачені (ще не перевірені) — блоковані статусом: під підтвердженням — масова перевірка (C1).
+    expect(text).toContain("Перевірте їх усі одразу кнопкою «🔍 Перевірити оплачені»");
+    expect(buttonsOf(confirm)).toEqual(expect.arrayContaining([[expect.stringMatching(/^🔍 Перевірити оплачені \(\d+\)$/), "w:all:chk"]]));
     const cid = yesOf(confirm);
     const payload = (await confirmationRow(cid)).payload as { operationId: string; idsSha256: string; version: number };
     expect(payload).toMatchObject({ version: 1 });
@@ -239,14 +249,16 @@ describe("bot waybills", () => {
     expect((await owner.tap(`cf:y:${cid}`, confirm.messageId)).outcome).toBe("ignored");
   });
 
-  it("bulk with nothing ready: explanation (check paid orders first) + «Without waybill», no confirmation", async () => {
+  it("bulk with nothing ready: explanation + «🔍 Check paid (N)» (paid orders not checked yet) + «Without waybill», no confirmation", async () => {
     const before = (await env.handle.db.select().from(messengerConfirmations)).length;
     await owner.command("waybills");
     await owner.press("Створити всі доступні");
     const m = await owner.latest();
     expect(plain(m.html)).toContain("Немає замовлень, готових до накладної");
-    expect(plain(m.html)).toContain("Оплачені замовлення спершу перевірте");
-    expect(buttonsOf(m)).toEqual(expect.arrayContaining([["⏳ Без накладної", "o:wait"]]));
+    expect(plain(m.html)).toContain("Перевірте їх усі одразу кнопкою «🔍 Перевірити оплачені»");
+    const paid = await env.handle.db.select({ id: orders.id }).from(orders).where(eq(orders.status, "paid"));
+    expect(paid.length).toBeGreaterThan(0);
+    expect(buttonsOf(m)).toEqual(expect.arrayContaining([[`🔍 Перевірити оплачені (${paid.length})`, "w:all:chk"], ["⏳ Без накладної", "o:wait"]]));
     expect((await env.handle.db.select().from(messengerConfirmations)).length).toBe(before);
   });
 
@@ -271,6 +283,12 @@ describe("bot waybills", () => {
     const [cancelled] = await env.handle.db.select().from(shipments).where(eq(shipments.id, old!.id));
     expect(cancelled!.status).toBe("cancelled");
     expect(await confirmationRow(cid)).toMatchObject({ status: "done", resultCode: "reissued" });
+    // Аудит переоформлення — з каналом бота, не «order_page» (C8).
+    const [audit] = await env.handle.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.action, "waybill.reissued"), eq(auditLog.entityId, old!.id)));
+    expect(audit?.details).toMatchObject({ trigger: "telegram", outcome: "created" });
   });
 
   it("cancel (owner): warning → confirm → cancelled, the order returns to «Awaiting review»; a second cancel is refused", async () => {
@@ -286,6 +304,26 @@ describe("bot waybills", () => {
     expect(await orderStatus("#1009")).toBe("awaiting_review");
     const r = await owner.tap(`w:cnl:${active!.id}`, null);
     expect(r.outcome).toBe("refused");
+  });
+
+  it("cancel for a PACKED order: the warning and the result say it stays «Packed» and needs «Unpack» in the app — no promise of «Awaiting review»", async () => {
+    const [active] = await activeShipments("#1002");
+    expect(active).toBeDefined();
+    await env.handle.db.update(orders).set({ status: "packed" }).where(eq(orders.id, await env.orderId("#1002")));
+    await owner.tap(`w:cnl:${active!.id}`, null);
+    const confirm = await owner.last();
+    const warning = plain(confirm.html);
+    expect(warning).toContain("Скасувати накладну");
+    expect(warning).toContain("лишиться «Запаковано» без накладної");
+    expect(warning).toContain("«Розпакувати» на екрані пакування в застосунку");
+    expect(warning).not.toContain("повернеться до «Очікує перевірки»");
+    await owner.tap(`cf:y:${yesOf(confirm)}`, confirm.messageId);
+    const text = plain((await owner.message(confirm.messageId)).html);
+    expect(text).toContain("✅ Накладну скасовано.");
+    expect(text).toContain("Статус: Запаковано");
+    expect(text).toContain("після «Розпакувати» на екрані пакування в застосунку");
+    expect(await activeShipments("#1002")).toHaveLength(0);
+    expect(await orderStatus("#1002")).toBe("packed");
   });
 
   it("personal data off: waybill numbers are masked in results and confirmations", async () => {
@@ -318,6 +356,99 @@ describe("bot waybills", () => {
   });
 });
 
+describe("bot waybills: «🔍 Check paid» before bulk creation (fresh demo, default manual mode — new orders stay «Paid»)", () => {
+  let env: TestEnv;
+  let h: OrdersHarness;
+  let owner: BotChat;
+
+  const confirmationRow = async (id: string) => (await env.handle.db.select().from(messengerConfirmations).where(eq(messengerConfirmations.id, id)))[0]!;
+  const yesOf = (m: SimOut) => {
+    const data = m.buttons.flat().find((b) => b.callback?.startsWith("cf:y:"))?.callback;
+    expect(data, plain(m.html)).toBeDefined();
+    return data!.split(":")[2]!;
+  };
+
+  beforeAll(async () => {
+    env = await createTestEnv();
+    h = harness(env);
+    owner = await h.link(DEMO_OWNER, "sim-wb-paid-owner");
+    await setPolicy(env, { personalData: "on_request" });
+  }, 120_000);
+  afterAll(async () => {
+    await env?.close();
+  });
+
+  it("«Create all» on fresh paid orders → «🔍 Check paid (N)» → preview of orders.revalidate (status = paid) → one confirmation (bulk.revalidate, journal target bulk_operation) → demo pump → the checked orders are ready for «Create all»", async () => {
+    const paidIds = (await env.handle.db.select({ id: orders.id }).from(orders).where(eq(orders.status, "paid"))).map((r) => r.id);
+    expect(paidIds.length).toBeGreaterThan(0);
+    await owner.command("waybills");
+    await owner.press("Створити всі доступні");
+    const none = await owner.latest();
+    expect(plain(none.html)).toContain("Немає замовлень, готових до накладної");
+    expect(buttonsOf(none)).toEqual(expect.arrayContaining([[`🔍 Перевірити оплачені (${paidIds.length})`, "w:all:chk"]]));
+
+    // Перегляд перевірки нічого не змінює (лише рядок previewed і підтвердження pending).
+    const mark = await owner.mark();
+    const r = await owner.press("🔍 Перевірити оплачені");
+    expect(r.outcome).toBe("confirmation_required");
+    const confirm = (await owner.since(mark)).find((x) => x.kind === "message" && x.buttons.flat().some((b) => b.callback?.startsWith("cf:y:")))!;
+    const text = plain(confirm.html);
+    expect(text).toContain(`🔍 Перевірити оплачені замовлення (${paidIds.length})?`);
+    expect(text).toContain(`Буде перевірено: ${paidIds.length}`);
+    expect(text).toMatch(/Прогноз: з автовиправленнями — \d+; лишаться з проблемами, що потребують людини, — \d+\./);
+    expectNoPii(text, "revalidate preview");
+    const cid = yesOf(confirm);
+    const payload = (await confirmationRow(cid)).payload as { operationId: string; idsSha256: string; version: number };
+    const [previewed] = await env.handle.db.select().from(bulkOperations).where(eq(bulkOperations.id, payload.operationId));
+    expect(previewed).toMatchObject({ kind: "orders.revalidate", status: "previewed", itemCount: paidIds.length, filter: { status: ["paid"] } });
+    expect(await env.handle.db.select({ id: orders.id }).from(orders).where(eq(orders.status, "paid"))).toHaveLength(paidIds.length);
+
+    await owner.tap(`cf:y:${cid}`, confirm.messageId);
+    const queued = await owner.message(confirm.messageId);
+    expect(plain(queued.html)).toContain(`✅ Перевірку поставлено в чергу: ${paidIds.length}`);
+    expect(buttonsOf(queued)).toEqual(
+      expect.arrayContaining([
+        ["📊 Стан операції", `w:bulk:${payload.operationId}`],
+        ["🚚 Створити всі доступні", "w:all"],
+      ]),
+    );
+    expect(await confirmationRow(cid)).toMatchObject({ action: "bulk.revalidate", status: "done", resultCode: "queued" });
+    const [jr] = await env.handle.db
+      .select()
+      .from(messengerJournal)
+      .where(and(eq(messengerJournal.action, "bulk.revalidate"), eq(messengerJournal.targetId, payload.operationId)));
+    expect(jr).toMatchObject({ outcome: "ok", targetType: "bulk_operation" });
+
+    // Насос демо обробляє й перевірку, підтверджену через бота (той самий код, що завдання bulk.operation).
+    for (let i = 0; i < 10; i++) {
+      const [op] = await env.handle.db.select({ status: bulkOperations.status }).from(bulkOperations).where(eq(bulkOperations.id, payload.operationId));
+      if (op?.status !== "queued" && op?.status !== "running") break;
+      await pumpMessenger(h.deps, { maxSteps: 10 });
+    }
+    const [done] = await env.handle.db.select().from(bulkOperations).where(eq(bulkOperations.id, payload.operationId));
+    expect(["completed", "completed_with_errors"]).toContain(done!.status);
+    const after = await env.handle.db.select({ id: orders.id, status: orders.status }).from(orders).where(inArray(orders.id, paidIds));
+    expect(after.every((o) => o.status === "awaiting_review" || o.status === "needs_correction")).toBe(true);
+    const checked = after.filter((o) => o.status === "awaiting_review");
+    expect(checked.length).toBeGreaterThan(0);
+    await owner.tap(`w:bulk:${payload.operationId}`, queued.messageId);
+    expect(plain((await owner.message(queued.messageId)).html)).toContain("Вид: Масова перевірка й автовиправлення");
+
+    // «Створити всі доступні» — перевірені тепер готові (оплачених не лишилося — кнопки перевірки немає).
+    await owner.tap("w:all", queued.messageId);
+    const ready = await owner.last();
+    expect(plain(ready.html)).toMatch(new RegExp(`Створити накладні для ${checked.length} замовлен`));
+    expect(buttonsOf(ready).some(([, d]) => d === "w:all:chk")).toBe(false);
+    await owner.tap(`cf:n:${yesOf(ready)}`, ready.messageId);
+
+    // Повторна перевірка без оплачених — пояснення без підтвердження.
+    const before = (await env.handle.db.select().from(messengerConfirmations)).length;
+    expect((await owner.tap("w:all:chk", null)).outcome).toBe("refused");
+    expect(plain((await owner.latest()).html)).toContain("Немає оплачених замовлень без накладної");
+    expect((await env.handle.db.select().from(messengerConfirmations)).length).toBe(before);
+  });
+});
+
 describe("bot waybills: production staff without waybills.create", () => {
   let env: TestEnv;
   beforeAll(async () => {
@@ -335,7 +466,7 @@ describe("bot waybills: production staff without waybills.create", () => {
     const chat = "700008101";
     await linkChat(prod, SHOP_STAFF, chat);
     const id = await env.orderId("#1001");
-    for (const data of [`w:new:${id}`, "w:all", `o:edf:${id}:city`, `o:sync:${id}`]) {
+    for (const data of [`w:new:${id}`, "w:all", "w:all:chk", `o:edf:${id}:city`, `o:sync:${id}`]) {
       transport.reset();
       const r = await processInbound(prod, envelope(chat, ev.callback(data, 7)));
       expect(r.outcome, data).toBe("forbidden");
@@ -343,5 +474,7 @@ describe("bot waybills: production staff without waybills.create", () => {
     }
     expect(await env.handle.db.select().from(messengerConfirmations).where(eq(messengerConfirmations.action, "waybill.create"))).toHaveLength(0);
     expect(await env.handle.db.select().from(shipments).where(eq(shipments.orderId, id))).toHaveLength(0);
+    // Масова перевірка без orders.edit — відмова сервера ще до перегляду (рядка операції немає).
+    expect(await env.handle.db.select().from(bulkOperations).where(eq(bulkOperations.kind, "orders.revalidate"))).toHaveLength(0);
   });
 });

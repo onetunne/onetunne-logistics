@@ -12,8 +12,9 @@ import type { MessageModule } from "../types";
 const messages: MessageModule = {
   uk: {
     "bot.notify.title": "🔔 Сповіщення",
-    "bot.notify.intro":
-      "Натисніть тип, щоб увімкнути ✅ або вимкнути ⬜. У сповіщеннях немає персональних даних покупців; з 22:00 до 08:00 (Київ) вони надходять без звуку.",
+    "bot.notify.intro": "Натисніть тип, щоб увімкнути ✅ або вимкнути ⬜. У сповіщеннях немає персональних даних покупців.",
+    "bot.notify.quiet":
+      "🌙 Тихі години — з 22:00 до 08:00 за київським часом: усі автоматичні сповіщення бота (кожен тип нижче, а також підсумки масових операцій) надходять без звуку. Відповіді на ваші команди й кнопки — як завжди.",
     "bot.notify.none": "Для вашої ролі автоматичних сповіщень немає.",
     "bot.notify.reportLabel": "Щоденний фінансовий звіт",
     "bot.notify.reportValue": "{time}, {day}",
@@ -25,7 +26,7 @@ const messages: MessageModule = {
     "bot.notify.day.saved": "Звіт — {day}.",
     "bot.notify.time.title": "🕘 Щоденний фінансовий звіт",
     "bot.notify.time.intro":
-      "Звіт приходить щодня у вибраний час за Києвом — за сьогодні або за вчора. Якщо сервер у цей час неактивний (безкоштовний Render «засинає»), звіт надійде після пробудження з позначкою «із запізненням».",
+      "Звіт приходить щодня у вибраний час за Києвом — за сьогодні або за вчора; з 22:00 до 08:00 (тихі години) — без звуку. Якщо сервер у цей час неактивний (безкоштовний Render «засинає»), звіт надійде після пробудження з позначкою «із запізненням».",
     "bot.notify.time.other": "⌨️ Інший час",
     "bot.notify.time.ask": "Надішліть час звіту у форматі ГГ:ХХ (наприклад, 07:30). /cancel — скасувати.",
     "bot.notify.time.placeholder": "ГГ:ХХ",
@@ -116,8 +117,9 @@ const messages: MessageModule = {
   },
   en: {
     "bot.notify.title": "🔔 Notifications",
-    "bot.notify.intro":
-      "Tap a type to turn it on ✅ or off ⬜. Notifications contain no customer personal data; from 22:00 to 08:00 (Kyiv time) they arrive silently.",
+    "bot.notify.intro": "Tap a type to turn it on ✅ or off ⬜. Notifications contain no customer personal data.",
+    "bot.notify.quiet":
+      "🌙 Quiet hours — 22:00 to 08:00 Kyiv time: all automatic bot notifications (every type below and bulk operation summaries) arrive silently. Replies to your commands and buttons are not affected.",
     "bot.notify.none": "There are no automatic notifications for your role.",
     "bot.notify.reportLabel": "Daily finance report",
     "bot.notify.reportValue": "{time}, {day}",
@@ -129,7 +131,7 @@ const messages: MessageModule = {
     "bot.notify.day.saved": "Report {day}.",
     "bot.notify.time.title": "🕘 Daily finance report",
     "bot.notify.time.intro":
-      "The report arrives every day at the chosen Kyiv time — for today or for yesterday. If the server is idle at that time (the free Render plan sleeps), the report arrives after it wakes up, marked «sent late».",
+      "The report arrives every day at the chosen Kyiv time — for today or for yesterday; from 22:00 to 08:00 (quiet hours) it arrives silently. If the server is idle at that time (the free Render plan sleeps), the report arrives after it wakes up, marked “sent late”.",
     "bot.notify.time.other": "⌨️ Other time",
     "bot.notify.time.ask": "Send the report time as HH:MM (for example, 07:30). /cancel — cancel.",
     "bot.notify.time.placeholder": "HH:MM",
@@ -145,7 +147,7 @@ const messages: MessageModule = {
     "bot.notify.type.delivery_delay": "Delivery delays",
     "bot.notify.type.parcel_returned": "Returned parcels",
     "bot.notify.type.low_stock": "Low stock",
-    "bot.notify.type.production_ready": "Batches received",
+    "bot.notify.type.production_ready": "Production batches ready",
     "bot.notify.type.refund": "Refunds",
     "bot.notify.type.daily_finance_report": "Daily finance report",
     "bot.notify.type.system_error": "Critical errors and API failures",
@@ -190,7 +192,7 @@ const messages: MessageModule = {
     "bot.notify.msg.system_error.many": "🛑 Critical errors: {count}",
     "bot.notify.msg.system_error.job": "a background job stopped after {attempts, plural, one {# attempt} other {# attempts}}: {job}",
     "bot.notify.msg.system_error.carrier": "{order}: carrier {carrier} is unavailable — no waybill was created",
-    "bot.notify.msg.system_error.hint": "Details are in the app: «Shopify sync» (background jobs) and «Problems».",
+    "bot.notify.msg.system_error.hint": "Details are in the app: “Shopify sync” (background jobs) and “Problems”.",
     "bot.notify.msg.daily_finance_report.one": "📊 Daily finance report ({day})",
     "bot.notify.msg.daily_finance_report.late": "⏰ Sent late: the report was due at {time} on {date} (the server was idle at that time).",
     "bot.notify.msg.action_result.title": "📋 Bulk operation: {kind}",
@@ -198,7 +200,7 @@ const messages: MessageModule = {
     "bot.notify.msg.action_result.counts": "Done: {done} · already existed: {already} · skipped: {skipped} · errors: {failed} (total {total})",
     "bot.notify.msg.link_event.one": "👤 A staff member linked Telegram to the bot",
     "bot.notify.msg.link_event.label": "Telegram account: {label}",
-    "bot.notify.msg.link_event.hint": "If this is not your staff member, turn their access off on the «Telegram» page of the app.",
+    "bot.notify.msg.link_event.hint": "If this is not your staff member, turn their access off on the “Telegram” page of the app.",
 
     "bot.notify.button.order": "📦 Open order",
     "bot.notify.button.newOrders": "🆕 New orders",

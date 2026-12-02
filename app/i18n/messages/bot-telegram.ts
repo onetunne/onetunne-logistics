@@ -50,10 +50,10 @@ const messages: MessageModule = {
     "bot.telegram.setup.warning.shortDescription":
       "Бота підключено, але короткий опис не оновлено (код {code}). Повторіть підключення пізніше.",
     // Стан (жива перевірка getWebhookInfo; telegramStatusMessage).
-    "bot.telegram.status.webhook_not_set": "Вебхук у Telegram не встановлено — натисніть «Підключити».",
-    "bot.telegram.status.webhook_mismatch": "Вебхук у Telegram веде на іншу адресу — натисніть «Підключити» ще раз.",
+    "bot.telegram.status.webhook_not_set": "Вебхук у Telegram не встановлено — натисніть «Підключити бота» (або «Підключити ще раз», якщо бота вже підключено).",
+    "bot.telegram.status.webhook_mismatch": "Вебхук у Telegram веде на іншу адресу — натисніть «Підключити бота» (або «Підключити ще раз», якщо бота вже підключено).",
     "bot.telegram.status.webhook_delivery_failed":
-      "Telegram не зміг доставити оновлення за останню добу. Якщо змінювали токен бота — натисніть «Підключити» ще раз.",
+      "Telegram не зміг доставити оновлення за останню добу. Якщо змінювали токен бота — натисніть «Підключити ще раз».",
     "bot.telegram.status.no_username": "Telegram не повернув ім'я бота. Перевірте бота в @BotFather.",
     "bot.telegram.status.apiError": "Помилка Telegram (код {code}).",
   },
@@ -93,10 +93,10 @@ const messages: MessageModule = {
     "bot.telegram.setup.warning.description": "The bot is connected, but the description was not updated (code {code}). Connect again later.",
     "bot.telegram.setup.warning.shortDescription":
       "The bot is connected, but the short description was not updated (code {code}). Connect again later.",
-    "bot.telegram.status.webhook_not_set": "The webhook is not set in Telegram — press “Connect”.",
-    "bot.telegram.status.webhook_mismatch": "The Telegram webhook points to another address — press “Connect” again.",
+    "bot.telegram.status.webhook_not_set": "The webhook is not set in Telegram — press “Connect the bot” (or “Connect again” if the bot is already connected).",
+    "bot.telegram.status.webhook_mismatch": "The Telegram webhook points to another address — press “Connect the bot” (or “Connect again” if the bot is already connected).",
     "bot.telegram.status.webhook_delivery_failed":
-      "Telegram could not deliver updates during the last day. If you changed the bot token, press “Connect” again.",
+      "Telegram could not deliver updates during the last day. If you changed the bot token, press “Connect again”.",
     "bot.telegram.status.no_username": "Telegram did not return the bot username. Check the bot in @BotFather.",
     "bot.telegram.status.apiError": "Telegram error (code {code}).",
   },

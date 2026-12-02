@@ -17,6 +17,10 @@ export const EN_LEXICON: Lexicon = {
   waybillPlural: exact(["waybills", "consignments"]),
   invoice: exact(["invoice", "invoices"]),
   label: exact(["label", "labels", "sticker", "stickers"]),
+  invoicePlural: exact(["invoices"]),
+  labelPlural: exact(["labels", "stickers"]),
+  document: exact(["document", "documents", "doc", "docs"]),
+  negation: exact(["not", "don't", "dont", "never"]),
   order: exact(["order", "orders", "order's"]),
   parcel: exact(["parcel", "parcels", "package", "packages", "shipment", "shipments"]),
   where: exact(["where", "where's", "wheres"]),
@@ -108,5 +112,8 @@ export const EN_LEXICON: Lexicon = {
     "hi",
     "hello",
     "thanks",
+    // Назва кнопки “Packing queue invoices / labels”, набрана текстом.
+    "packing",
+    "queue",
   ]),
 };

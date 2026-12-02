@@ -4,6 +4,7 @@
  * PUMP_SCAN_MIN_INTERVAL_MS — швидкі повторні запити сторінки не читають таблиці щоразу) і ОДИН прохід відправника
  * (≤ MESSENGER_LIMITS.outboxBatch рядків; симулятор — без пауз темпу). Повертає кількість змінених рядків черги
  * (0 — роботи немає; насос повторює крок, доки є робота, у своїх межах). У робочому режимі — нічого (там завдання).
+ * Справжні чати Telegram у демо (токен на демо-сервісі) — лише поки бот підключений (огляд E2; симулятор — завжди).
  */
 import { createTelegramClient } from "~/integrations/telegram/client.server";
 import { telegramBotToken } from "~/modules/telegram/setup.server";
@@ -11,6 +12,7 @@ import { TelegramTransport } from "~/modules/telegram/transport.server";
 import type { PumpDeps } from "../registry";
 import { isSimulatorAddress, SimulatorTransport } from "../simulator/transport.server";
 import type { MessengerTransport } from "../types";
+import { telegramChannelConnected } from "./enqueue.server";
 import { runNotifyPass } from "./notify.server";
 import { sendOutboxBatch } from "./sender.server";
 import { lastScanAt } from "./sources.server";
@@ -45,6 +47,14 @@ export async function notifyPumpStep(deps: PumpDeps): Promise<number> {
   if (!last || now.getTime() - last.getTime() >= PUMP_SCAN_MIN_INTERVAL_MS) {
     enqueued = (await runNotifyPass({ ctx: deps.ctx, ownerIds: deps.ownerIds, now })).total;
   }
-  const sent = await sendOutboxBatch({ db, mode: deps.ctx.mode, ownerIds: deps.ownerIds, now: deps.ctx.now, transportFor: demoTransportFor(deps) });
+  let telegramConnected: Promise<boolean> | null = null;
+  const sent = await sendOutboxBatch({
+    db,
+    mode: deps.ctx.mode,
+    ownerIds: deps.ownerIds,
+    now: deps.ctx.now,
+    connected: (address) => isSimulatorAddress(address) || (telegramConnected ??= telegramChannelConnected(deps.ctx)),
+    transportFor: demoTransportFor(deps),
+  });
   return enqueued + sent.sent + sent.failed + sent.skipped;
 }

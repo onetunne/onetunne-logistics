@@ -20,6 +20,8 @@
  *   f:rep     знімки звітів (listReportSnapshots) → текст обраного знімка (getReportSnapshot + formatFinanceReportText);
  *   f:exp     експорт файлом (finance/export.server.ts).
  * Внутрішні модулі фінансів (реєстр F8) і finance-reports/jobs.server сюди не імпортуються (сканери).
+ * Нові повідомлення розділу — з protect (finance/protect.ts, огляд B3): вхід із команди / клавіатури / фрази — нове
+ * захищене повідомлення, кнопки далі редагують його ж.
  */
 import { ForbiddenError } from "~/domain/permissions";
 import { formatIsoDate, formatMoney, formatNumber } from "~/lib/format";
@@ -33,8 +35,9 @@ import { buildLiveReport, getReportSnapshot, listReportSnapshots } from "~/modul
 import { encodeRoute, NS, VERBS } from "../callbacks";
 import type { MessengerOutcome } from "../constants";
 import { FINANCE_EXPORT_ACTION, exportVerb } from "../finance/export.server";
+import { financeRespond, protectNewMessages } from "../finance/protect";
 import { RANGE_PERIOD_BUTTONS, SUMMARY_PERIOD_BUTTONS, botCommandPeriod, botReportPeriod, isBotFinancePeriod, type BotFinancePeriod } from "../finance/periods";
-import { button, card, esc, layoutButtons, menuButton, note, pageLabel, pagerRow, parsePage, respond } from "../render";
+import { button, card, esc, layoutButtons, menuButton, note, pageLabel, pagerRow, parsePage } from "../render";
 import { clearStateFor, setStateFor } from "../state.server";
 import type { ActionDefinition, BotReply, BotRequest, ConversationState, OutButton, Screen } from "../types";
 
@@ -90,7 +93,7 @@ function financeHome(req: BotRequest): Promise<BotReply> {
     if (req.link.state?.ns === F) await clearStateFor(req);
     const t = req.t;
     const p = (k: BotFinancePeriod) => button(t(`bot.finance.period.${k}`), encodeRoute(F, FV.summary, k));
-    return respond(
+    return financeRespond(
       req,
       card(t("bot.finance.title"), [esc(t("bot.finance.intro"))]),
       [
@@ -118,7 +121,7 @@ function summary(req: BotRequest, args: readonly string[]): Promise<BotReply> {
       req.locale,
     );
     const html = card(t("bot.finance.sum.title", { period: t(`bot.finance.period.${period}`) }), [esc(text), kind === "custom" ? esc(t("bot.finance.sum.toToday")) : null]);
-    return respond(req, html, [...periodRows(req, FV.summary, period, SUMMARY_PERIOD_BUTTONS), [financeBack(req)]], note("f.sum"));
+    return financeRespond(req, html, [...periodRows(req, FV.summary, period, SUMMARY_PERIOD_BUTTONS), [financeBack(req)]], note("f.sum"));
   });
 }
 
@@ -129,17 +132,17 @@ function summary(req: BotRequest, args: readonly string[]): Promise<BotReply> {
 function orderAsk(req: BotRequest): Promise<BotReply> {
   return financeGuard(req, "f.ord", async () => {
     await setStateFor(req, { ns: F, step: ORDER_STEP, data: {} });
-    return {
+    return protectNewMessages({
       actions: [{ kind: "message", html: card(req.t("bot.finance.order.title"), [esc(req.t("bot.finance.order.ask"))]), forceReply: { placeholder: req.t("bot.finance.order.placeholder") }, buttons: [[financeBack(req)]] }],
       journal: note("f.ord"),
-    };
+    });
   });
 }
 
 function orderProfit(req: BotRequest, args: readonly string[]): Promise<BotReply> {
   return financeGuard(req, "f.o", async () => {
     const m = ORDER_NUMBER_RE.exec(args[0] ?? "");
-    if (!m) return respond(req, esc(req.t("bot.finance.order.bad")), [[financeBack(req)]], note("f.o", "invalid"));
+    if (!m) return financeRespond(req, esc(req.t("bot.finance.order.bad")), [[financeBack(req)]], note("f.o", "invalid"));
     return orderReply(req, m[1]!);
   });
 }
@@ -149,7 +152,7 @@ async function orderReply(req: BotRequest, orderNumber: string): Promise<BotRepl
   if (req.link.state?.ns === F) await clearStateFor(req);
   // runFinanceCommand: requireFinance першим (працівник → ForbiddenError → financeGuard).
   const outcome = await runFinanceCommand(req.ctx, "finance_order", { orderNumber }, { via: "telegram" });
-  return respond(
+  return financeRespond(
     req,
     card(t("bot.finance.order.title"), [esc(formatFinanceCommandOutcome(outcome, req.locale))]),
     [[button(t("bot.finance.btn.otherOrder"), encodeRoute(F, FV.orderAsk))], [financeBack(req)]],
@@ -161,7 +164,7 @@ async function financeInput(req: BotRequest, state: ConversationState, text: str
   return financeGuard(req, "f.ord", async () => {
     if (state.step !== ORDER_STEP) {
       await clearStateFor(req);
-      return respond(req, esc(req.t("bot.stock.stateLost")), [[financeBack(req)]], note("f.input", "invalid"));
+      return financeRespond(req, esc(req.t("bot.stock.stateLost")), [[financeBack(req)]], note("f.input", "invalid"));
     }
     const m = ORDER_NUMBER_RE.exec(text.trim());
     if (!m) {
@@ -183,7 +186,7 @@ function commandScreen(req: BotRequest, args: readonly string[], opts: { verb: s
     const period: BotFinancePeriod = isBotFinancePeriod(args[0]) ? args[0] : "month";
     const range = botCommandPeriod(period, businessDate(req.ctx.now()));
     const outcome = await runFinanceCommand(req.ctx, opts.command, { ...opts.extra, period: range }, { via: "telegram" });
-    return respond(
+    return financeRespond(
       req,
       card(opts.title, [esc(formatFinanceCommandOutcome(outcome, req.locale))]),
       [...periodRows(req, opts.verb, period, RANGE_PERIOD_BUTTONS), [financeBack(req)]],
@@ -223,7 +226,7 @@ function production(req: BotRequest, args: readonly string[]): Promise<BotReply>
     const rows = [PRODUCTION_DAYS.map((d) => button(`${d === days ? "✓ " : ""}${t("bot.finance.prod.days", { days: d })}`, encodeRoute(F, FV.production, d))), [financeBack(req)]];
     if (!result.ok) {
       const text = t(result.code === "owner_only" ? "bot.core.ownerOnly" : "bot.core.error");
-      return respond(req, card(t("bot.finance.prod.title"), [esc(text)]), rows, note("f.prod", result.code === "owner_only" ? "forbidden" : "error"));
+      return financeRespond(req, card(t("bot.finance.prod.title"), [esc(text)]), rows, note("f.prod", result.code === "owner_only" ? "forbidden" : "error"));
     }
     const r = (result.output as { result: ProductionCosts }).result;
     const n = (v: number) => formatNumber(v, req.locale);
@@ -235,7 +238,7 @@ function production(req: BotRequest, args: readonly string[]): Promise<BotReply>
       r.produced > 0 && r.totals.length === 0 ? esc(t("bot.finance.prod.noTotals")) : null,
       r.unitsWithoutCost > 0 ? esc(t("bot.finance.prod.noCost", { count: n(r.unitsWithoutCost) })) : null,
     ];
-    return respond(req, card(t("bot.finance.prod.title"), lines), rows, note("f.prod"));
+    return financeRespond(req, card(t("bot.finance.prod.title"), lines), rows, note("f.prod"));
   });
 }
 
@@ -250,12 +253,12 @@ function reports(req: BotRequest, args: readonly string[]): Promise<BotReply> {
     if (id) {
       const snap = await getReportSnapshot(req.ctx, id);
       const back: OutButton = { text: t("bot.finance.btn.reportsBack"), callback: encodeRoute(F, FV.reports) };
-      if (!snap) return respond(req, esc(t("bot.core.notFound")), [[back]], note("f.rep", "not_found"));
+      if (!snap) return financeRespond(req, esc(t("bot.core.notFound")), [[back]], note("f.rep", "not_found"));
       const text = formatFinanceReportText(
         { kind: snap.kind, periodFrom: snap.periodFrom, periodTo: snap.periodTo, reportingCurrency: snap.reportingCurrency, isFinal: snap.isFinal, version: snap.version, data: snap.data },
         req.locale,
       );
-      return respond(req, card(t("bot.finance.rep.title"), [esc(text)]), [[back, financeBack(req)]], note("f.rep", "ok", { type: "report", id: snap.id }));
+      return financeRespond(req, card(t("bot.finance.rep.title"), [esc(text)]), [[back, financeBack(req)]], note("f.rep", "ok", { type: "report", id: snap.id }));
     }
     const size = REPORTS_PER_PAGE;
     let page = parsePage(args[0]);
@@ -265,7 +268,7 @@ function reports(req: BotRequest, args: readonly string[]): Promise<BotReply> {
       page = pageCount - 1;
       list = await listReportSnapshots(req.ctx, { limit: size, offset: page * size });
     }
-    if (list.total === 0) return respond(req, card(t("bot.finance.rep.title"), [esc(t("bot.finance.rep.empty"))]), [[financeBack(req)]], note("f.rep"));
+    if (list.total === 0) return financeRespond(req, card(t("bot.finance.rep.title"), [esc(t("bot.finance.rep.empty"))]), [[financeBack(req)]], note("f.rep"));
     const label = pageLabel(t, page, pageCount);
     const buttons = list.items.map((s) =>
       button(
@@ -278,7 +281,7 @@ function reports(req: BotRequest, args: readonly string[]): Promise<BotReply> {
         encodeRoute(F, FV.reports, s.id),
       ),
     );
-    return respond(
+    return financeRespond(
       req,
       card(t("bot.finance.rep.title"), [esc(t("bot.finance.rep.choose")), label ? esc(label) : null]),
       [...layoutButtons(buttons, req.caps, 1), pagerRow(t, { ns: F, verb: FV.reports }, page, pageCount), [financeBack(req)]],

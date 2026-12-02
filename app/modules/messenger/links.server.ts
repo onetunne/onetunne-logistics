@@ -12,6 +12,8 @@
  *   прив'язка (disabled) блокує нові коди й нові прив'язки цього користувача, доки власник її не ввімкне.
  * - Журнал дій: audit_log telegram.linked / unlinked / disabled / enabled / link_code_created — лише id прив'язки,
  *   роль, канал (НІКОЛИ id чату чи username; redact маскує довгі цифри й ключі на кшталт «username»).
+ * - Відв'язування (unlinked: /logout, «Відв'язати», заміна чату) прибирає мітку (@username / ім'я) — B6; рядок видаляє
+ *   щоденне очищення через 180 днів (journal.server.ts purgeMessenger).
  * - Нова прив'язка працівника → подія link_event у черзі messenger_outbox для активних прив'язок власників (контроль
  *   сторонніх прив'язок; надсилає відправник S8-3).
  */
@@ -291,6 +293,8 @@ async function redeemOnce(db: DbOrTx, input: RedeemInput): Promise<RedeemResult>
           .set({
             status: "unlinked",
             unlinkedAt: input.now,
+            // Мітка (@username / ім'я) відв'язаного чату не потрібна (B6).
+            label: null,
             state: null,
             stateExpiresAt: null,
             version: sql`${messengerLinks.version} + 1`,
@@ -400,7 +404,11 @@ async function setStatus(
     set.disabledAt = null;
     set.disabledBy = null;
   }
-  if (to === "unlinked") set.unlinkedAt = now;
+  if (to === "unlinked") {
+    set.unlinkedAt = now;
+    // Мітка (@username / ім'я) відв'язаного чату більше не потрібна (B6); сам рядок видаляє очищення через 180 днів.
+    set.label = null;
+  }
   const [row] = await db
     .update(messengerLinks)
     .set({ ...set, version: sql`${messengerLinks.version} + 1` })

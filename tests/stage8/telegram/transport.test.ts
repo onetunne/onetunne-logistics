@@ -285,7 +285,51 @@ describe("TelegramTransport: document, answer, delete, typing", () => {
   it("delete → deleteMessage; 'message can't be deleted' (48 h, T76) is ignored", async () => {
     const { t, calls } = transport({ deleteMessage: () => { throw apiFailure("api_400", "Bad Request: message can't be deleted for everyone"); } });
     expect(await t.deliver(CHAT, [{ kind: "delete", messageId: 9 }])).toEqual([null]);
-    expect(calls[0]).toEqual({ method: "deleteMessage", params: { chat_id: CHAT_ID, message_id: 9 } });
+    expect(calls).toEqual([{ method: "deleteMessage", params: { chat_id: CHAT_ID, message_id: 9 } }]);
+  });
+
+  it("«Hide» older than 48 h: delete refused (400) + fallbackHtml → the text is replaced WITHOUT buttons (D5); a document's refusal is swallowed", async () => {
+    const tooOld = () => {
+      throw apiFailure("api_400", "Bad Request: message can't be deleted for everyone");
+    };
+    const { t, calls } = transport({ deleteMessage: tooOld });
+    expect(await t.deliver(CHAT, [{ kind: "delete", messageId: 42, fallbackHtml: "🙈 Приховано." }])).toEqual([null]);
+    expect(calls).toEqual([
+      { method: "deleteMessage", params: { chat_id: CHAT_ID, message_id: 42 } },
+      // Без reply_markup — кнопки (зокрема «🙈 Приховати») зникають разом із даними.
+      { method: "editMessageText", params: { chat_id: CHAT_ID, message_id: 42, text: "🙈 Приховано.", parse_mode: "HTML", link_preview_options: NO_PREVIEW } },
+    ]);
+
+    // Документ: редагувати текст не можна (теж 400) — відмову проковтнуто, лише код у журналі; решта дій доставляється.
+    const { logger } = await import("~/lib/logger.server");
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      const doc = transport({ deleteMessage: tooOld, editMessageText: () => { throw apiFailure("api_400", "Bad Request: there is no text in the message to edit"); } });
+      expect(await doc.t.deliver(CHAT, [{ kind: "delete", messageId: 43, fallbackHtml: "🙈 Приховано." }, { kind: "message", html: "далі" }])).toEqual([null, 101]);
+      expect(doc.calls.map((c) => c.method)).toEqual(["deleteMessage", "editMessageText", "sendMessage"]);
+      expect(warn).toHaveBeenCalledWith("telegram.transport_ignored", { kind: "hide", code: "api_400" });
+      for (const [, data] of warn.mock.calls) expect(JSON.stringify(data)).not.toMatch(/no text|deleted for everyone/);
+    } finally {
+      warn.mockRestore();
+    }
+
+    // Без fallbackHtml або інша відмова (403 — бота заблоковано) — лише спроба видалення.
+    const plain = transport({ deleteMessage: tooOld });
+    await plain.t.deliver(CHAT, [{ kind: "delete", messageId: 44 }]);
+    expect(plain.calls.map((c) => c.method)).toEqual(["deleteMessage"]);
+    const blocked = transport({ deleteMessage: () => { throw apiFailure("api_403", "Forbidden: bot was blocked by the user"); } });
+    await blocked.t.deliver(CHAT, [{ kind: "delete", messageId: 45, fallbackHtml: "🙈 Приховано." }]);
+    expect(blocked.calls.map((c) => c.method)).toEqual(["deleteMessage"]);
+    // Успішне видалення — без редагування.
+    const ok = transport();
+    await ok.t.deliver(CHAT, [{ kind: "delete", messageId: 46, fallbackHtml: "🙈 Приховано." }]);
+    expect(ok.calls.map((c) => c.method)).toEqual(["deleteMessage"]);
+  });
+
+  it("text without any visible character is never sent (Telegram would refuse it): message and edit are skipped, the rest is delivered (D14)", async () => {
+    const { t, calls } = transport();
+    expect(await t.deliver(CHAT, [{ kind: "message", html: "  \n " }, { kind: "edit", messageId: 5, html: "<b> </b>" }, { kind: "message", html: "ok" }])).toEqual([null, null, 101]);
+    expect(calls.map((c) => c.method)).toEqual(["sendMessage"]);
   });
 
   it("typing → sendChatAction (T86)", async () => {

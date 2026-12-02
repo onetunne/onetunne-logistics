@@ -144,6 +144,7 @@ describe("messenger links: one-time codes", () => {
     const oldChat = "700001301";
     const newChat = "700001302";
     const first = await linkChat(d, DEMO_OWNER, oldChat);
+    expect((await linkRow(env, first)).label).toBe(SENDER.label);
     await updateLinkPrefs(env.handle.db, first, { enabled: { new_order: false }, dailyReportTime: "08:30" });
     transport.reset();
     const code = await createLinkCode(ctxAs(DEMO_OWNER));
@@ -151,7 +152,8 @@ describe("messenger links: one-time codes", () => {
     expect(r.outcome).toBe("ok");
     expect(joined(r.actions)).toContain("Telegram is linked");
     const replaced = await linkRow(env, first);
-    expect(replaced).toMatchObject({ status: "unlinked" });
+    // B6: відв'язана (замінена) прив'язка не зберігає мітку (@username / ім'я).
+    expect(replaced).toMatchObject({ status: "unlinked", label: null });
     expect(replaced.unlinkedAt).not.toBeNull();
     const current = (await getActiveLinkByAddress(env.handle.db, "telegram", newChat))!;
     expect(current).toMatchObject({ actorId: "demo-owner", locale: "en", label: "@another_fictional", dailyReportTime: "08:30", notificationPrefs: { new_order: false } });
@@ -180,7 +182,7 @@ describe("messenger links: one-time codes", () => {
       expect(joined(r.actions)).toContain("для працівників");
       const served = await processInbound(d, envelope(staffChat, ev.command("menu")));
       expect(served.outcome).toBe("forbidden");
-      expect(joined(served.actions)).toContain("вимкнув бот для працівників");
+      expect(joined(served.actions)).toContain("Власник вимкнув бота для працівників.");
       // Власник — як і раніше.
       await expect(createLinkCode(ctxAs(DEMO_OWNER))).resolves.toMatchObject({ code: expect.any(String) });
     } finally {
@@ -250,6 +252,7 @@ describe("messenger links: one-time codes", () => {
   it("unlinkOwn, updateLinkLocale and updateLinkPrefs (validated, versioned, own link only)", async () => {
     const link = await linkChat(d, DEMO_OWNER, "700001801");
     const before = await linkRow(env, link);
+    expect(before.label).toBe(SENDER.label);
     const v = before.version;
     await expect(updateLinkPrefs(env.handle.db, link, { enabled: { not_a_type: true } })).rejects.toBeInstanceOf(ZodError);
     await expect(updateLinkPrefs(env.handle.db, link, { dailyReportTime: "25:00" })).rejects.toBeInstanceOf(ZodError);
@@ -269,6 +272,9 @@ describe("messenger links: one-time codes", () => {
     await expect(unlinkOwn(ctxAs(DEMO_STAFF), link)).rejects.toBeInstanceOf(NotFoundError);
     const gone = await unlinkOwn(ctxAs(DEMO_OWNER), link);
     expect(gone.status).toBe("unlinked");
+    // B6: мітку відв'язаного чату стерто.
+    expect(gone.label).toBeNull();
+    expect((await linkRow(env, link)).label).toBeNull();
     expect(await updateLinkLocale(env.handle.db, link, "uk")).toBeNull();
     const audit = await env.handle.db.select().from(auditLog).where(and(eq(auditLog.action, "telegram.unlinked"), eq(auditLog.entityId, link)));
     expect(audit[0]?.details).toMatchObject({ via: "app", role: "owner" });

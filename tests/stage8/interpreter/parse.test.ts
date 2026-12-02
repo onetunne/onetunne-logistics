@@ -2,7 +2,10 @@
  * Етап 8 (S8-2B): розбір текстових команд uk / en (docs/stage8-design.md §9) — чиста функція parseCommand без бази й
  * мережі. Таблиця фраз (≥ 120): розділові знаки, емодзі, зайві слова, регістр, апострофи (ʼ ' ’), відмінки країн,
  * кольори в усіх родах і відмінках, коди моделей; неоднозначне → null. Безпека: розбір повертає ЛИШЕ маршрути екранів
- * з переліку INTERPRETER_ROUTES (жодного «cf» — підтвердження лише кнопкою людини).
+ * з переліку INTERPRETER_ROUTES (жодного «cf» — підтвердження лише кнопкою людини). Фінальний огляд: документи черги
+ * пакування — лише на явний запит (дієслово / «всі» / множина; однина чи питання → null, B1 / C2), заперечена дія → null
+ * (C12), «прийми партію» → приймання (C12), «документи 1012» → документи замовлення (E5), англійський приклад довідки зі
+ * SKU (E10).
  */
 import { describe, expect, it } from "vitest";
 import { INTERPRETER_EXAMPLES, INTERPRETER_ROUTES, parseCommand } from "~/modules/messenger/interpreter";
@@ -35,18 +38,49 @@ const TABLE: ReadonlyArray<readonly [string, string | null]> = [
   ["waybills", "w:m"],
   ["створи накладні для Німеччини", null],
   ["створи накладні 1001 і 1002", null],
-  // --- документи ---
+  // --- документи черги пакування: лише ПЕРЕГЛЯД (w:inv / w:lbl без номера частини) і лише на явний запит ---
   ["Надішли всі інвойси", "w:inv"],
   ["надішли всі етикетки", "w:lbl"],
   ["send all invoices", "w:inv"],
   ["send all labels", "w:lbl"],
   ["інвойси", "w:inv"],
   ["роздрукуй етикетки", "w:lbl"],
+  ["скільки інвойсів", "w:inv"],
+  ["invoices", "w:inv"],
+  ["how many labels", "w:lbl"],
+  ["надішли інвойс", "w:inv"],
+  ["Інвойси черги пакування", "w:inv"],
+  ["Packing queue labels", "w:lbl"],
+  // однина без дієслова, питання чи скарга — не команда (раніше одразу надсилали всю чергу з персональними даними)
+  ["що таке інвойс?", null],
+  ["інвойс неправильний", null],
+  ["the invoice is wrong", null],
+  ["етикетка порвалась", null],
+  ["label?", null],
+  ["інвойс", null],
+  ["invoice", null],
+  ["покажи інвойс", null],
+  ["інвойси неправильні", null],
+  // --- документи одного замовлення за номером ---
   ["інвойс 1001", "w:doc:1001"],
   ["етикетка для #1001", "w:doc:1001"],
   ["invoice for 1001", "w:doc:1001"],
+  ["Документи 1012", "w:doc:1012"],
+  ["documents 1012", "w:doc:1012"],
+  ["документи замовлення #1012", "w:doc:1012"],
+  ["документи", null],
   ["надішли інвойси і етикетки", null],
   ["інвойси для Польщі", null],
+  // --- заперечена дія — не команда (навіть перегляд дії не відкривається) ---
+  ["не створюй накладні", null],
+  ["Не створюй всі накладні!", null],
+  ["don't create waybills", null],
+  ["do not create waybills", null],
+  ["не створюй накладну для 1001", null],
+  ["не надсилай інвойси", null],
+  ["don't send labels", null],
+  ["не приймай партію", null],
+  ["що не так з замовленням 1001", "o:num:1001"],
   // --- замовлення за країною (відмінки, псевдоніми, коди) ---
   ["Покажи замовлення до Німеччини", "o:ctry:DE"],
   ["замовлення в Польщу", "o:ctry:PL"],
@@ -176,6 +210,9 @@ const TABLE: ReadonlyArray<readonly [string, string | null]> = [
   ["packaging materials", "s:mat"],
   ["прийняти на склад", "s:rcv"],
   ["receive stock", "s:rcv"],
+  ["прийми партію", "s:rcv"],
+  ["прийняти партію на склад", "s:rcv"],
+  ["receive batch", "s:rcv"],
   ["низькі залишки і партії", null],
   // --- фінанси ---
   ["Скільки ми заробили сьогодні?", "f:sum:today"],
@@ -298,5 +335,11 @@ describe("help examples", () => {
     expect(INTERPRETER_EXAMPLES.uk.length).toBeGreaterThan(3);
     expect(INTERPRETER_EXAMPLES.en.length).toBe(INTERPRETER_EXAMPLES.uk.length);
     for (const locale of ["uk", "en"] as const) for (const phrase of INTERPRETER_EXAMPLES[locale]) expect(parseCommand(phrase, locale), phrase).not.toBeNull();
+  });
+
+  it("the English stock example searches by SKU (the demo catalogue is Ukrainian — words would find nothing)", () => {
+    expect(INTERPRETER_EXAMPLES.en).toContain("How many OT-PH-BLK are left?");
+    expect(INTERPRETER_EXAMPLES.en).not.toContain("How many black holders are left?");
+    expect(routeOf("How many OT-PH-BLK are left?", "en")).toBe("s:find:ot-ph-blk");
   });
 });

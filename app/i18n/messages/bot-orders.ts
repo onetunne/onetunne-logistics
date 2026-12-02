@@ -135,16 +135,16 @@ const messages: MessageModule = {
     "bot.orders.field.address1": "🏠 Вулиця й будинок",
     "bot.orders.field.address2": "🚪 Квартира / офіс",
     "bot.orders.field.city": "🏙 Місто",
-    "bot.orders.field.province": "🗺 Область / штат",
-    "bot.orders.field.postalCode": "📮 Індекс",
-    "bot.orders.field.phone": "📞 Телефон отримувача",
+    "bot.orders.field.province": "🗺 Регіон / штат",
+    "bot.orders.field.postalCode": "📮 Поштовий індекс",
+    "bot.orders.field.phone": "📞 Телефон одержувача",
     "bot.orders.field.contactPhone": "☎️ Контактний телефон",
     "bot.orders.fieldName.address1": "Вулиця й будинок",
     "bot.orders.fieldName.address2": "Квартира / офіс",
     "bot.orders.fieldName.city": "Місто",
-    "bot.orders.fieldName.province": "Область / штат",
-    "bot.orders.fieldName.postalCode": "Індекс",
-    "bot.orders.fieldName.phone": "Телефон отримувача",
+    "bot.orders.fieldName.province": "Регіон / штат",
+    "bot.orders.fieldName.postalCode": "Поштовий індекс",
+    "bot.orders.fieldName.phone": "Телефон одержувача",
     "bot.orders.fieldName.contactPhone": "Контактний телефон",
 
     "bot.orders.err.conflict": "Дані замовлення змінилися одночасно — відкрийте картку знову й повторіть.",
@@ -180,6 +180,7 @@ const messages: MessageModule = {
     "bot.waybills.btn.waiting": "⏳ Без накладної",
     "bot.waybills.btn.label": "🏷 Етикетка",
     "bot.waybills.btn.invoice": "🧾 Інвойс",
+    "bot.waybills.btn.checkPaid": "🔍 Перевірити оплачені ({count})",
 
     "bot.waybills.new.title": "🚚 Накладна для {number}",
     "bot.waybills.new.ready": "Готово до створення.",
@@ -222,6 +223,8 @@ const messages: MessageModule = {
     "bot.waybills.all.none": "Немає замовлень, готових до накладної.",
     "bot.waybills.all.noneHint":
       "Накладну створюють для замовлень у статусі «Очікує перевірки». Оплачені замовлення спершу перевірте (картка → «Перевірити») — після перевірки вони стануть готовими.",
+    "bot.waybills.all.checkPaidHint":
+      "Оплачені замовлення ще не перевірені — накладну створюють лише для «Очікує перевірки». Перевірте їх усі одразу кнопкою «🔍 Перевірити оплачені» (з підтвердженням), а після перевірки натисніть «🚚 Створити всі доступні».",
     "bot.waybills.all.queued": "✅ Поставлено в чергу: {count, plural, one {# замовлення} few {# замовлення} many {# замовлень} other {# замовлення}}.",
     "bot.waybills.all.queuedHint": "Поступ і підсумок — кнопка «Стан операції».",
     "bot.waybills.all.refused.not_found": "Перевірку не знайдено — почніть знову.",
@@ -233,6 +236,20 @@ const messages: MessageModule = {
     "bot.waybills.all.refused.forbidden": "Немає прав на масове створення накладних.",
     "bot.waybills.all.refused.carrier_not_configured": "Перевізник зараз не створює накладних — операцію не запущено.",
     "bot.waybills.all.refused.busy": "Інша масова операція створення накладних уже виконується — дочекайтеся її завершення.",
+
+    "bot.waybills.checkPaid.title": "🔍 Масова перевірка оплачених замовлень",
+    "bot.waybills.checkPaid.confirmTitle": "🔍 Перевірити оплачені замовлення ({count})?",
+    "bot.waybills.checkPaid.ready": "Буде перевірено",
+    "bot.waybills.checkPaid.forecast": "Прогноз: з автовиправленнями — {autoFix}; лишаться з проблемами, що потребують людини, — {stillBlocking}.",
+    "bot.waybills.checkPaid.confirmNote":
+      "Перевірка виконується фоном частинами (як «Масова перевірка» в застосунку): однозначні автовиправлення зберігаються з історією змін, замовлення без проблем стають «Очікує перевірки». Після завершення натисніть «🚚 Створити всі доступні».",
+    "bot.waybills.checkPaid.none": "Немає оплачених замовлень без накладної — перевіряти нічого.",
+    "bot.waybills.checkPaid.queued":
+      "✅ Перевірку поставлено в чергу: {count, plural, one {# замовлення} few {# замовлення} many {# замовлень} other {# замовлення}}.",
+    "bot.waybills.checkPaid.queuedHint":
+      "Поступ — кнопка «📊 Стан операції»; по завершенні надійде підсумок. Потім натисніть «🚚 Створити всі доступні» — перевірені замовлення ввійдуть до масового створення накладних.",
+    "bot.waybills.checkPaid.refused.forbidden": "Немає прав на масову перевірку замовлень.",
+    "bot.waybills.checkPaid.refused.busy": "Інша масова перевірка вже виконується — дочекайтеся її завершення.",
 
     "bot.waybills.bulk.title": "📊 Масова операція",
     "bot.waybills.bulk.none": "Підтверджених масових операцій ще немає.",
@@ -264,10 +281,14 @@ const messages: MessageModule = {
     "bot.waybills.cancel.title": "✖️ Скасувати накладну {number} (замовлення {order})?",
     "bot.waybills.cancel.warning":
       "Накладну буде скасовано у перевізника; замовлення повернеться до «Очікує перевірки». Етикетку цієї накладної більше не використовуйте.",
+    "bot.waybills.cancel.warningPacked":
+      "Накладну буде скасовано у перевізника. Посилку вже запаковано з етикеткою цієї накладної: замовлення лишиться «Запаковано» без накладної — виправити дані й створити нову накладну можна буде лише після «Розпакувати» на екрані пакування в застосунку. Етикетку цієї накладної більше не використовуйте.",
     "bot.waybills.cancel.resultTitle": "✖️ Скасування накладної · {number}",
     "bot.waybills.cancel.done": "✅ Накладну скасовано.",
     "bot.waybills.cancel.already": "Накладну вже скасовано раніше — нічого не змінено.",
     "bot.waybills.cancel.shopifyResync": "Позиції замовлення буде повторно прочитано з Shopify.",
+    "bot.waybills.cancel.packedResult":
+      "Замовлення вже запаковане: виправлення даних і нова накладна стануть доступні після «Розпакувати» на екрані пакування в застосунку (замовлення повернеться до «Очікує перевірки»). На посилці — етикетка скасованої накладної: замініть її.",
     "bot.waybills.err.notCancellable": "Цю накладну не можна скасувати: вона не активна або посилку вже передано.",
     "bot.waybills.err.alreadyHandedOver": "Посилку вже передано перевізнику — скасування недоступне.",
     "bot.waybills.err.cancelNotSupported": "Перевізник не підтримує скасування через API.",
@@ -295,6 +316,9 @@ const messages: MessageModule = {
     "bot.tracking.refresh": "🔄 Оновити",
     "bot.tracking.refreshing": "⏳ Оновлюю статус у перевізника…",
     "bot.tracking.refreshed": "✅ Статус перевірено у перевізника (змін: {updated}).",
+    "bot.tracking.refreshedBelow": "✅ Статус перевірено у перевізника (змін: {updated}) — подробиці нижче окремим повідомленням.",
+    "bot.tracking.protectNote":
+      "🔒 Подробиці перевізника (повний номер накладної, місце й опис подій) можуть містити персональні дані: пересилання заборонено. Приховайте повідомлення, коли воно більше не потрібне.",
     "bot.tracking.notSupported":
       "Цей перевізник не підтримує відстеження через API (у демо — тестовий перевізник) — статус змінюється в застосунку.",
     "bot.tracking.unavailable": "Перевізник зараз недоступний — статус не оновлено. Спробуйте пізніше.",
@@ -331,6 +355,12 @@ const messages: MessageModule = {
     "bot.docs.bulk.none": "У черзі пакування немає замовлень зі створеною накладною.",
     "bot.docs.bulk.noMoreParts": "Більше частин немає (усього — {parts}). Почніть знову з розділу «Накладні».",
     "bot.docs.bulk.orders": "Замовлень у черзі",
+    "bot.docs.bulk.partsTotal": "Частин (PDF)",
+    "bot.docs.bulk.partsTotalValue": "{parts} (до {size} замовлень у частині)",
+    "bot.docs.bulk.perRun": "За одне натискання надсилається до {count} частин; решту — кнопкою «➡️ Наступні частини».",
+    "bot.docs.bulk.previewNote":
+      "🔒 Документи містять персональні дані покупців (імена, адреси, телефони). Їх буде надіслано лише після натискання «📤 Надіслати» — файлами із забороною пересилання; приховайте їх, коли вони більше не потрібні.",
+    "bot.docs.bulk.send": "📤 Надіслати ({count, plural, one {# частину} few {# частини} many {# частин} other {# частини}})",
     "bot.docs.bulk.parts": "Частини",
     "bot.docs.bulk.partsValue": "надіслано {sent} з {total} (від {from}-ї)",
     "bot.docs.bulk.notInQueue": "Без накладної (не ввійшли)",
@@ -526,6 +556,7 @@ const messages: MessageModule = {
     "bot.waybills.btn.waiting": "⏳ Without waybill",
     "bot.waybills.btn.label": "🏷 Label",
     "bot.waybills.btn.invoice": "🧾 Invoice",
+    "bot.waybills.btn.checkPaid": "🔍 Check paid orders ({count})",
 
     "bot.waybills.new.title": "🚚 Waybill for {number}",
     "bot.waybills.new.ready": "Ready to create.",
@@ -566,6 +597,8 @@ const messages: MessageModule = {
     "bot.waybills.all.none": "No orders are ready for a waybill.",
     "bot.waybills.all.noneHint":
       "Waybills are created for orders in “Awaiting review”. Check paid orders first (card → “Check”) — after the check they become ready.",
+    "bot.waybills.all.checkPaidHint":
+      "Paid orders are not checked yet — waybills are created only for “Awaiting review”. Check them all at once with “🔍 Check paid orders” (with a confirmation), and after the check tap “🚚 Create all available”.",
     "bot.waybills.all.queued": "✅ Queued: {count, plural, one {# order} other {# orders}}.",
     "bot.waybills.all.queuedHint": "Progress and summary — the “Operation status” button.",
     "bot.waybills.all.refused.not_found": "The check was not found — start again.",
@@ -577,6 +610,19 @@ const messages: MessageModule = {
     "bot.waybills.all.refused.forbidden": "You are not allowed to create waybills in bulk.",
     "bot.waybills.all.refused.carrier_not_configured": "The carrier does not create waybills right now — the operation was not started.",
     "bot.waybills.all.refused.busy": "Another bulk waybill operation is already running — wait until it finishes.",
+
+    "bot.waybills.checkPaid.title": "🔍 Bulk check of paid orders",
+    "bot.waybills.checkPaid.confirmTitle": "🔍 Check paid orders ({count})?",
+    "bot.waybills.checkPaid.ready": "To be checked",
+    "bot.waybills.checkPaid.forecast": "Forecast: with auto-fixes — {autoFix}; will keep problems that need a person — {stillBlocking}.",
+    "bot.waybills.checkPaid.confirmNote":
+      "The check runs in the background in parts (like “Bulk re-check” in the app): unambiguous auto-fixes are saved with the change history, orders without problems become “Awaiting review”. When it finishes, tap “🚚 Create all available”.",
+    "bot.waybills.checkPaid.none": "No paid orders without a waybill — nothing to check.",
+    "bot.waybills.checkPaid.queued": "✅ Check queued: {count, plural, one {# order} other {# orders}}.",
+    "bot.waybills.checkPaid.queuedHint":
+      "Progress — the “📊 Operation status” button; a summary arrives when it finishes. Then tap “🚚 Create all available” — the checked orders are included in the bulk waybill creation.",
+    "bot.waybills.checkPaid.refused.forbidden": "You are not allowed to check orders in bulk.",
+    "bot.waybills.checkPaid.refused.busy": "Another bulk check is already running — wait until it finishes.",
 
     "bot.waybills.bulk.title": "📊 Bulk operation",
     "bot.waybills.bulk.none": "No confirmed bulk operations yet.",
@@ -607,10 +653,14 @@ const messages: MessageModule = {
     "bot.waybills.reissue.nextError": "an unexpected error while creating the new waybill — check the order in the app.",
     "bot.waybills.cancel.title": "✖️ Cancel waybill {number} (order {order})?",
     "bot.waybills.cancel.warning": "The waybill will be cancelled with the carrier; the order returns to “Awaiting review”. Do not use this waybill's label anymore.",
+    "bot.waybills.cancel.warningPacked":
+      "The waybill will be cancelled with the carrier. The parcel is already packed with this waybill's label: the order stays “Packed” without a waybill — the data can be corrected and a new waybill created only after “Unpack” on the packing screen in the app. Do not use this waybill's label anymore.",
     "bot.waybills.cancel.resultTitle": "✖️ Waybill cancellation · {number}",
     "bot.waybills.cancel.done": "✅ Waybill cancelled.",
     "bot.waybills.cancel.already": "The waybill was already cancelled — nothing changed.",
     "bot.waybills.cancel.shopifyResync": "The order items will be re-read from Shopify.",
+    "bot.waybills.cancel.packedResult":
+      "The order is already packed: data corrections and a new waybill become available after “Unpack” on the packing screen in the app (the order returns to “Awaiting review”). The parcel carries the label of the cancelled waybill: replace it.",
     "bot.waybills.err.notCancellable": "This waybill cannot be cancelled: it is not active or the parcel was already handed over.",
     "bot.waybills.err.alreadyHandedOver": "The parcel was already handed to the carrier — cancellation is not available.",
     "bot.waybills.err.cancelNotSupported": "The carrier does not support cancellation via API.",
@@ -638,6 +688,9 @@ const messages: MessageModule = {
     "bot.tracking.refresh": "🔄 Refresh",
     "bot.tracking.refreshing": "⏳ Refreshing the status with the carrier…",
     "bot.tracking.refreshed": "✅ Status checked with the carrier (changes: {updated}).",
+    "bot.tracking.refreshedBelow": "✅ Status checked with the carrier (changes: {updated}) — details below in a separate message.",
+    "bot.tracking.protectNote":
+      "🔒 Carrier details (the full waybill number, event places and descriptions) may contain personal data: forwarding is disabled. Hide this message when you no longer need it.",
     "bot.tracking.notSupported": "This carrier does not support tracking via API (in demo — the test carrier) — the status changes in the app.",
     "bot.tracking.unavailable": "The carrier is unavailable right now — the status was not refreshed. Try again later.",
     "bot.tracking.notActive": "The waybill is not active (cancelled or not created yet) — nothing to refresh.",
@@ -673,6 +726,12 @@ const messages: MessageModule = {
     "bot.docs.bulk.none": "The packing queue has no orders with a created waybill.",
     "bot.docs.bulk.noMoreParts": "No more parts (total — {parts}). Start again from the “Waybills” section.",
     "bot.docs.bulk.orders": "Orders in the queue",
+    "bot.docs.bulk.partsTotal": "Parts (PDF)",
+    "bot.docs.bulk.partsTotalValue": "{parts} (up to {size} orders per part)",
+    "bot.docs.bulk.perRun": "One tap sends up to {count} parts; the rest — with the “➡️ Next parts” button.",
+    "bot.docs.bulk.previewNote":
+      "🔒 The documents contain customers' personal data (names, addresses, phones). They are sent only after you tap “📤 Send” — as files with forwarding disabled; hide them when you no longer need them.",
+    "bot.docs.bulk.send": "📤 Send ({count, plural, one {# part} other {# parts}})",
     "bot.docs.bulk.parts": "Parts",
     "bot.docs.bulk.partsValue": "sent {sent} of {total} (from part {from})",
     "bot.docs.bulk.notInQueue": "Without a waybill (not included)",

@@ -3,23 +3,29 @@
  *
  * processInbound (одне вхідне оновлення від транспорту — вебхук Telegram S8-1B або симулятор демо):
  *  1. Дедуплікація: рядок messenger_journal вставляється ПЕРШИМ (унікальний (channel, update_id)); повтор → "duplicate",
- *     нічого не надсилається.
- *  2. Лише особистий чат (групи / канали → "ignored", без відповіді).
+ *     нічого не надсилається. Збій бази ДО цього рядка → InboundNotRecordedError (вебхук → 503, Telegram повторить — D9).
+ *  2. Лише особистий чат (групи / канали → "ignored", без повідомлень).
  *  3. Обмеження частоти: > MESSENGER_LIMITS.inboundPerMinute рядків журналу з цієї адреси за 60 с → "rate_limited" без
  *     обробки (попередження — не частіше разу на хвилину).
  *  4. Прив'язка: «/start <код>» / «/link <код>» → використання коду (links.server.ts; > linkFailuresPerHour невдалих
- *     спроб за годину з чату → мовчазне ігнорування). Без прив'язки — лише пояснення (/start, /help, /lang) або «бот
- *     приватний». Вимкнена власником прив'язка → «доступ вимкнено».
+ *     спроб за годину з чату → мовчазне ігнорування). Без прив'язки — пояснення на /start, /help, /lang, /link (завжди)
+ *     або «бот приватний» — не частіше разу на годину на чат (A6; решта — мовчки, рядок журналу — як завжди). Вимкнена
+ *     власником прив'язка → «доступ вимкнено».
  *  5. Політика власника (settings "telegram"): enabled = false → жодної обробки (і прив'язки кодом): активно
  *     прив'язаний чат отримує «бот вимкнено власником» не частіше разу на годину, решта — мовчки (дедуплікація й журнал
  *     — як завжди); працівник при allowStaff = false → відмова.
  *  6. Актор ЗНОВУ з поточними правами (resolveStoredActor): null або без жодного дозволу (вимкнений працівник) →
  *     «доступ вимкнено».
  *  7. Маршрут: кнопка (decodeRoute; "cf" → підтвердження; інше → екран із перевіркою Screen.requiredAny / ownerOnly →
- *     дієслово), команда (/start, /menu, /orders …), текст (кнопка постійної клавіатури → стан розмови → номер
- *     замовлення → розбір фраз interpreter → підказка й меню), голос (не підключено), інше (ввічлива відмова).
- *  8. Кожне натискання отримує OutAnswer ПЕРШОЮ дією (T47/T78). Помилки: ForbiddenError → «немає прав», DomainError →
- *     переклад, NotFoundError → «не знайдено», інше → загальна помилка + logger.error (тип / код, без тексту й адреси).
+ *     дієслово), команда (/start, /menu, /orders …; /cancel — стан розмови І чинні підтвердження чату), текст (кнопка
+ *     постійної клавіатури → стан розмови → номер замовлення → розбір фраз interpreter → підказка й меню), голос (не
+ *     підключено), інше (ввічлива відмова). Стан розмови виду "query" (Screen.stateInputKind; типово — стан без даних
+ *     кроку) не перехоплює фразу ІНШОГО розділу: стан скасовується, відкривається той розділ (C3); фраза свого розділу,
+ *     номер окремим повідомленням і текст у стані "value" (поле доставки, кількість, час) — обробнику стану.
+ *  8. Кожне натискання отримує OutAnswer ПЕРШОЮ дією (T47/T78), зокрема на мовчазних шляхах (група, обмеження частоти,
+ *     вимкнений бот, чужий чат) — порожню (D4); без відповіді лишаються лише повтори update_id. Помилки: ForbiddenError →
+ *     «немає прав», DomainError → переклад, NotFoundError → «не знайдено», інше → загальна помилка + logger.error (тип /
+ *     код, без тексту й адреси).
  *  9. Доставка deps.transport.deliver(address, дії) — ядро доставляє САМЕ (повернені actions — уже доставлені, для
  *     журналу маршруту й тестів); повідомлення з постійною клавіатурою І inline-кнопками / ForceReply ділиться на два
  *     (separateReplyKeyboards — одна розмітка на повідомлення, T71); id повідомлення з confirmationId →
@@ -43,13 +49,14 @@ import { actorIsActive, screenAccess } from "./access.server";
 import { decodeRoute, NS, VERBS, type Route } from "./callbacks";
 import {
   attachConfirmationMessage,
+  cancelPendingConfirmations,
   executeConfirmation,
   handleConfirmCallback,
   safeDeliver,
   type ExecutionReport,
 } from "./confirm.server";
 import { MESSENGER_LIMITS, SIMULATOR_ADDRESS_PREFIX, type JournalKind } from "./constants";
-import { describeError } from "./errors.server";
+import { describeError, InboundNotRecordedError } from "./errors.server";
 import { parseCommand } from "./interpreter";
 import { addressSha256, beginJournal, countRecentJournal, finishJournal, journalJob } from "./journal.server";
 import { findLinkForAddress, localeFromLanguageCode, redeemLinkCode, toLinkView, touchLink, type LinkRow, type RedeemRefusal } from "./links.server";
@@ -64,12 +71,15 @@ import type {
   BotReply,
   BotRequest,
   ChannelCapabilities,
+  ConversationState,
   InboundEnvelope,
   InboundEvent,
   InboundResult,
   JournalNote,
   MessengerTransport,
   OutAction,
+  Screen,
+  StateInputKind,
 } from "./types";
 
 export interface CoreDeps {
@@ -162,10 +172,21 @@ function finalizeActions(event: InboundEvent, actions: readonly OutAction[], cap
   return [{ kind: "answer", callbackId: event.callbackId, ...(text ? { text } : {}), ...(first?.alert ? { alert: true } : {}) }, ...rest];
 }
 
+/**
+ * Мовчазна відповідь (D4): на натискання — лише порожня OutAnswer (кнопка в Telegram перестає «крутитися», T47), на інші
+ * події — нічого.
+ */
+function silentActions(event: InboundEvent): OutAction[] {
+  return event.kind === "callback" ? [{ kind: "answer", callbackId: event.callbackId }] : [];
+}
+
 interface Handled {
   actions: OutAction[];
   note: JournalNote;
-  /** Нічого не надсилати (дубль, група, мовчазне обмеження) — навіть відповідь на кнопку. */
+  /**
+   * Без повідомлень (група, мовчазне обмеження частоти, вимкнений бот, чужий чат після сповіщення за годину): на
+   * натискання — лише порожня відповідь на кнопку (silentActions).
+   */
   silent?: boolean;
   linkId?: string | null;
   actor?: Pick<Actor, "id" | "role"> | null;
@@ -190,7 +211,14 @@ export async function processInbound(deps: CoreDeps, env: InboundEnvelope): Prom
   const now = deps.ctx.now();
   const kind = journalKindOf(env.event);
   const addrSha = addressSha256(env.channel, env.address);
-  const journalId = await beginJournal(db, { channel: env.channel, updateId: env.updateId, addressSha256: addrSha, kind, at: now });
+  let journalId: number | null;
+  try {
+    journalId = await beginJournal(db, { channel: env.channel, updateId: env.updateId, addressSha256: addrSha, kind, at: now });
+  } catch (e) {
+    // Оновлення не записано (і не оброблено): транспорт має попросити канал повторити доставку (вебхук → 503, D9).
+    throw new InboundNotRecordedError(e);
+  }
+  // Справжній повтор update_id — без жодної дії (навіть відповіді на кнопку: її вже дала перша обробка).
   if (journalId === null) return { actions: [], outcome: "duplicate", journalKind: kind };
 
   let handled: Handled;
@@ -205,7 +233,7 @@ export async function processInbound(deps: CoreDeps, env: InboundEnvelope): Prom
 
   const lt = makeT(handled.locale ?? localeFromLanguageCode(env.sender.languageCode));
   const actions = handled.silent
-    ? []
+    ? silentActions(env.event)
     : separateReplyKeyboards(finalizeActions(env.event, handled.actions, deps.transport.caps), {
         shown: lt("bot.menu.keyboard"),
         removed: lt("bot.settings.keyboardRemoved"),
@@ -301,7 +329,7 @@ async function handleEnvelope(deps: CoreDeps, env: InboundEnvelope, pass: Pass):
 
   const code = linkCodeOf(env.event);
   if (code !== null) return redeemFlow(deps, env, pass, { code, found, t });
-  if (!found) return { ...unlinkedFlow(env, t, deps.transport.caps), locale };
+  if (!found) return { ...(await unlinkedFlow(deps, env, pass, t)), locale };
 
   const linkRef = { linkId: found.id, locale };
   if (found.status !== "active") {
@@ -356,13 +384,22 @@ function buildRequest(deps: CoreDeps, env: InboundEnvelope, link: LinkRow, actor
   };
 }
 
-function unlinkedFlow(env: InboundEnvelope, t: TFunction, caps: ChannelCapabilities): Handled {
+/**
+ * Чат без прив'язки: /start, /help, /lang, /link (без коду) — завжди пояснення «як прив'язати»; на інше — «бот приватний»
+ * не частіше разу на годину на чат (рядок журналу private), решта — мовчки (A6: сторонній чат не отримує відповіді на
+ * кожне повідомлення; рядок журналу — на кожне оновлення, як завжди).
+ */
+async function unlinkedFlow(deps: CoreDeps, env: InboundEnvelope, pass: Pass, t: TFunction): Promise<Handled> {
   const e = env.event;
   const explain = e.kind === "start" || (e.kind === "command" && UNLINKED_HELP_COMMANDS.has(e.command));
   if (explain) {
     return { actions: [{ kind: "message", html: `${esc(t("bot.core.private"))}\n\n${esc(t("bot.core.howToLink"))}` }], note: { action: "link.explain", outcome: "not_linked" } };
   }
-  return { actions: [textAction(e, t("bot.core.private"), caps)], note: { action: "private", outcome: "not_linked" } };
+  const hourAgo = new Date(pass.now.getTime() - HOUR_MS);
+  if ((await countRecentJournal(deps.ctx.db, pass.addrSha, hourAgo, { action: "private", excludeId: pass.journalId })) > 0) {
+    return silent("private.silent", "not_linked");
+  }
+  return { actions: [textAction(e, t("bot.core.private"), deps.transport.caps)], note: { action: "private", outcome: "not_linked" } };
 }
 
 const REDEEM_REFUSALS: Readonly<Record<RedeemRefusal, { key: string; outcome: JournalNote["outcome"] }>> = {
@@ -456,10 +493,7 @@ async function dispatchEvent(req: BotRequest): Promise<Dispatched> {
 }
 
 async function commandReply(req: BotRequest, command: string, args: string): Promise<BotReply> {
-  if (command === "cancel") {
-    const had = await clearStateFor(req);
-    return { actions: [{ kind: "message", html: esc(req.t(had ? "bot.core.cancelled" : "bot.core.nothingToCancel")) }], journal: note("cmd.cancel") };
-  }
+  if (command === "cancel") return cancelCommand(req);
   // Команда — явна навігація: незавершене покрокове введення скасовується.
   if (req.link.state) await clearStateFor(req);
   if (command === "find") {
@@ -474,6 +508,25 @@ async function commandReply(req: BotRequest, command: string, args: string): Pro
     };
   }
   return dispatchRoute(req, route, "command");
+}
+
+/**
+ * /cancel: незавершене покрокове введення І чинні підтвердження цього чату (E20: так само, як «✖️ Скасувати» — CAS
+ * pending → cancelled, повідомлення з кнопками → «Скасовано — нічого не змінено.»). Відповідь — новим повідомленням.
+ */
+async function cancelCommand(req: BotRequest): Promise<BotReply> {
+  const hadState = await clearStateFor(req);
+  const { cancelled, actions } = await cancelPendingConfirmations(req);
+  const key = cancelled.length > 0 ? "bot.confirm.cancelled" : hadState ? "bot.core.cancelled" : "bot.core.nothingToCancel";
+  const only = cancelled.length === 1 ? cancelled[0]! : null;
+  return {
+    actions: [...actions, { kind: "message", html: esc(req.t(key)) }],
+    journal: {
+      action: "cmd.cancel",
+      outcome: cancelled.length > 0 ? "cancelled" : "ok",
+      ...(only ? { targetType: "confirmation" as const, targetId: only.id } : {}),
+    },
+  };
 }
 
 async function callbackReply(req: BotRequest, data: string): Promise<Dispatched> {
@@ -493,23 +546,35 @@ async function textInput(req: BotRequest, raw: string): Promise<BotReply> {
     if (req.link.state) await clearStateFor(req);
     return dispatchRoute(req, { ns: section, verb: VERBS.entry, args: [] }, "text");
   }
+  const number = ORDER_NUMBER_TEXT_RE.exec(text);
+  const intent = number ? null : parseCommand(text, req.locale);
   const state = req.link.state;
   if (state) {
     const screen = getScreen(state.ns);
     const onInput = screen?.onStateInput;
     if (screen && onInput && screenAccess(screen, req.actor) === "ok") {
-      return guarded(req, `${state.ns}.input`, () => onInput(req, state, text));
+      // C3: фраза ІНШОГО розділу в стані-запиті — навігація (стан скасовується), а не текст для цього стану.
+      if (!(intent && intent.route.ns !== state.ns && stateInputKind(screen, state) === "query")) {
+        return guarded(req, `${state.ns}.input`, () => onInput(req, state, text));
+      }
     }
     await clearStateFor(req);
   }
-  const number = ORDER_NUMBER_TEXT_RE.exec(text);
   if (number) return dispatchRoute(req, { ns: NS.orders, verb: VERBS.orders.byNumber, args: [number[1]!] }, "text");
-  const intent = parseCommand(text, req.locale);
   if (intent) return dispatchRoute(req, intent.route, "text");
   return {
     actions: [{ kind: "message", html: esc(req.t("bot.core.notUnderstood")), replyKeyboard: mainMenuKeyboard(req) }],
     journal: note("text.unknown", "invalid"),
   };
+}
+
+/**
+ * Вид кроку стану розмови: оголошений екраном (Screen.stateInputKind) або типовий — "value", якщо екран зберіг дані
+ * кроку (замовлення й поле, позиція й кількість…), інакше "query" (пошук, країна, номер для пошуку, час звіту).
+ */
+function stateInputKind(screen: Screen, state: ConversationState): StateInputKind {
+  if (screen.stateInputKind) return screen.stateInputKind(state);
+  return Object.keys(state.data).length > 0 ? "value" : "query";
 }
 
 /** Екран маршруту: зареєстрований → доступ (requiredAny / ownerOnly) → дієслово → обробник (помилки → відповідь). */

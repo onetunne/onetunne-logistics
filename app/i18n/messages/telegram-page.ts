@@ -13,7 +13,7 @@ const messages: MessageModule = {
     "telegramPage.subtitle": "Бот для телефона: замовлення, накладні, склад, фінанси й сповіщення в Telegram.",
     "telegramPage.demo.title": "Демо: спробуйте бота без Telegram",
     "telegramPage.demo.body":
-      "Симулятор чату працює так само, як бот у Telegram (ті самі кнопки, меню й підтвердження), але повідомлення лишаються на сторінці. Дані вигадані.",
+      "Симулятор чату працює через той самий конвеєр бота (ті самі кнопки, меню й підтвердження); на справжньому Telegram ще не перевірено. Повідомлення лишаються на сторінці, дані вигадані.",
     "telegramPage.demo.open": "Відкрити симулятор чату",
     "telegramPage.error.fields": "Перевірте поля: {fields}.",
     "telegramPage.error.linkNotFound": "Прив'язку не знайдено або її вже змінено. Оновіть сторінку.",
@@ -42,13 +42,21 @@ const messages: MessageModule = {
       "Для підключення потрібна адреса HTTPS: перевірте змінну SHOPIFY_APP_URL (https://…onrender.com, без шляху в кінці).",
     "telegramPage.bot.httpsRequiredDemo":
       "Підключити справжнього бота можна лише з адреси HTTPS (наприклад, демо на Render). Тут користуйтеся симулятором чату.",
+    "telegramPage.bot.publicUrlUnknownDemo":
+      "Адресу демо для вебхука не визначено. На Render її дає змінна RENDER_EXTERNAL_URL (Render задає її сам); адресу із запиту за проксі застосунок не бере — її може підробити відвідувач. Тут користуйтеся симулятором чату.",
+    "telegramPage.bot.demoPasswordTitle": "Керування справжнім ботом у демо вимкнено",
+    "telegramPage.bot.demoPasswordRequired":
+      "Щоб керувати справжнім ботом із демо, задайте DEMO_PASSWORD — інакше будь-хто з доступом до демо зможе перепідключити бота.",
+    "telegramPage.bot.demoPasswordSimulator": "Симулятор чату працює й без цього.",
     "telegramPage.bot.connect": "Підключити бота",
     "telegramPage.bot.reconnect": "Підключити ще раз",
     "telegramPage.bot.check": "Перевірити зараз",
     "telegramPage.bot.disconnect": "Відключити",
     "telegramPage.bot.disconnectTitle": "Відключити бота?",
     "telegramPage.bot.disconnectConfirm":
-      "Telegram перестане надсилати повідомлення бота в застосунок: бот не відповідатиме, сповіщення не надходитимуть. Прив'язки користувачів збережуться — підключіть бота знову, коли потрібно.",
+      "Telegram перестане передавати застосунку повідомлення — бот не відповідатиме й не надсилатиме сповіщень, доки ви знову не підключите. Прив'язки збережуться.",
+    "telegramPage.bot.disconnectPauseHint":
+      "Зупинити все можна й без відключення: «Правила бота» → зніміть «Бот увімкнено». Тоді бот нічого не виконує й не надсилає сповіщень, лише відповідає «Бот вимкнено власником» (не частіше разу на годину).",
     "telegramPage.bot.groupsHint":
       "Рекомендовано заборонити додавати бота в групи: @BotFather → /setjoingroups → ваш бот → Disable. Бот однаково відповідає лише в особистих чатах.",
     "telegramPage.bot.connected": "Бота {bot} підключено.",
@@ -112,6 +120,8 @@ const messages: MessageModule = {
     "telegramPage.notify.day.yesterday": "вчора (повний попередній день)",
     "telegramPage.notify.noPersonalData":
       "У сповіщеннях немає персональних даних покупців: лише номер замовлення, статус, код країни, коди проблем і кількості.",
+    "telegramPage.notify.quietHours":
+      "Тихі години: з {from} до {to} за Києвом усі сповіщення приходять без звуку. Вони не затримуються — лише без сигналу.",
     "telegramPage.notify.demoHint":
       "У демо сповіщення з'являються в симуляторі чату (поки сторінка симулятора відкрита, вона оновлюється кожні 3 секунди).",
     "telegramPage.notify.sleepHint":
@@ -143,7 +153,9 @@ const messages: MessageModule = {
     "telegramPage.policy.description": "Лише власник. Діють одразу для всіх прив'язаних облікових записів.",
     "telegramPage.policy.enabled": "Бот увімкнено",
     "telegramPage.policy.enabledHelp":
-      "Вимкнений бот нічого не виконує й не надсилає сповіщень: прив'язаним чатам він лише відповідає «Бот вимкнено власником».",
+      "Вимкнений бот нічого не виконує й не надсилає сповіщень: прив'язаним чатам він лише відповідає «Бот вимкнено власником» (не частіше разу на годину).",
+    "telegramPage.policy.reinstallHint":
+      "Якщо застосунок видалити з Shopify, бот вимкнеться сам. Після повторного встановлення ввімкніть його тут: «Бот увімкнено» → «Зберегти».",
     "telegramPage.policy.personalData": "Персональні дані покупців у боті",
     "telegramPage.policy.pd.on_request": "Лише на явний запит",
     "telegramPage.policy.pd.off": "Вимкнено (приховувати)",
@@ -176,6 +188,10 @@ const messages: MessageModule = {
     "telegramPage.links.empty": "Ще ніхто не прив'язав Telegram.",
     "telegramPage.links.staffHint":
       "Повністю вимкнути працівника (у застосунку й у боті) можна в розділі «Працівники»: бот одразу перестає його обслуговувати.",
+    "telegramPage.links.offboardingWarning":
+      "Видалення працівника в Shopify не вимикає його Telegram: вимкніть прив'язку тут або зніміть «Доступ увімкнено» в розділі «Працівники».",
+    "telegramPage.links.ownDisableRefused":
+      "Власний доступ до бота вимкнути не можна. Щоб від'єднати свій Telegram, натисніть «Відв'язати» в картці «Мій Telegram».",
     "telegramPage.links.disabledDone": "Доступ до бота вимкнено.",
     "telegramPage.links.enabledDone": "Доступ до бота ввімкнено.",
 
@@ -209,7 +225,8 @@ const messages: MessageModule = {
     "telegramPage.sim.back": "До сторінки «Telegram»",
     "telegramPage.sim.demoNote":
       "Ви в ролі «{role}». Кожна роль має свій чат: щоб побачити бота очима іншої ролі, перемкніть роль угорі сторінки.",
-    "telegramPage.sim.botDisabled": "Бот вимкнено власником (сторінка «Telegram» → «Правила бота»): він відповідає лише «Бот вимкнено власником».",
+    "telegramPage.sim.botDisabled":
+      "Бот вимкнено власником (сторінка «Telegram» → «Правила бота»): він лише відповідає «Бот вимкнено власником» (не частіше разу на годину).",
     "telegramPage.sim.staffNotAllowed": "Власник вимкнув бота для працівників — бот не обслуговуватиме цей чат.",
     "telegramPage.sim.link": "Прив'язати цей чат",
     "telegramPage.sim.clear": "Очистити чат",
@@ -217,15 +234,16 @@ const messages: MessageModule = {
     "telegramPage.sim.botDemo": "бот · демо",
     "telegramPage.sim.messagesLabel": "Повідомлення",
     "telegramPage.sim.truncated":
-      "Показано {count, plural, one {останнє # повідомлення} few {останні # повідомлення} many {останні # повідомлень} other {останні # повідомлення}}. «Очистити чат» прибирає старі.",
-    "telegramPage.sim.empty": "Чат порожній. Натисніть «Прив'язати цей чат» — бот відповість так само, як у Telegram після посилання з кодом.",
+      "Показано {count, plural, one {останні # повідомлення} few {останні # повідомлення} many {останні # повідомлень} other {останні # повідомлення}}. «Очистити чат» прибирає старі.",
+    "telegramPage.sim.empty": "Чат порожній. Натисніть «Прив'язати цей чат» — бот відповість, як на посилання з кодом у Telegram.",
     "telegramPage.sim.keyboardLabel": "Клавіатура бота",
     "telegramPage.sim.inputPlaceholder": "Повідомлення",
     "telegramPage.sim.inputLabel": "Повідомлення боту",
     "telegramPage.sim.send": "Надіслати",
     "telegramPage.sim.voice": "🎤 Голосове повідомлення (демо)",
     "telegramPage.sim.howTitle": "Як працює симулятор",
-    "telegramPage.sim.how1": "Це той самий бот, що в Telegram: ті самі розділи, права, підтвердження й журнал. Повідомлення лишаються в демо-базі.",
+    "telegramPage.sim.how1":
+      "Це той самий конвеєр бота, що й для Telegram: ті самі розділи, права, підтвердження й журнал. Повідомлення лишаються в демо-базі. На справжньому Telegram бота ще не перевірено.",
     "telegramPage.sim.how2":
       "Кнопки під повідомленнями — як кнопки в Telegram; клавіатура внизу — як постійне меню бота; у полі можна писати номер замовлення, команди (/help, /menu, /start КОД) і фрази.",
     "telegramPage.sim.how3": "Сповіщення, масові операції й документи з'являються самі: сторінка оновлюється кожні 3 секунди.",
@@ -262,7 +280,7 @@ const messages: MessageModule = {
     "telegramPage.subtitle": "Phone bot: orders, waybills, stock, finance and notifications in Telegram.",
     "telegramPage.demo.title": "Demo: try the bot without Telegram",
     "telegramPage.demo.body":
-      "The chat simulator works exactly like the bot in Telegram (same buttons, menu and confirmations), but the messages stay on the page. The data is fictional.",
+      "The chat simulator runs through the same bot pipeline (same buttons, menu and confirmations); not yet verified on real Telegram. The messages stay on the page and the data is fictional.",
     "telegramPage.demo.open": "Open the chat simulator",
     "telegramPage.error.fields": "Check the fields: {fields}.",
     "telegramPage.error.linkNotFound": "The link was not found or has already changed. Refresh the page.",
@@ -289,13 +307,21 @@ const messages: MessageModule = {
     "telegramPage.bot.httpsRequired": "Connecting requires an HTTPS address: check the SHOPIFY_APP_URL variable (https://…onrender.com, no trailing path).",
     "telegramPage.bot.httpsRequiredDemo":
       "A real bot can only be connected from an HTTPS address (for example, the demo on Render). Here, use the chat simulator.",
+    "telegramPage.bot.publicUrlUnknownDemo":
+      "The demo's webhook address is unknown. On Render it comes from the RENDER_EXTERNAL_URL variable (Render sets it automatically); behind a proxy the app does not use the address from the request — a visitor could forge it. Here, use the chat simulator.",
+    "telegramPage.bot.demoPasswordTitle": "Managing the real bot is turned off in this demo",
+    "telegramPage.bot.demoPasswordRequired":
+      "To manage the real bot from the demo, set DEMO_PASSWORD — otherwise anyone with access to the demo could reconnect the bot.",
+    "telegramPage.bot.demoPasswordSimulator": "The chat simulator works without it.",
     "telegramPage.bot.connect": "Connect the bot",
     "telegramPage.bot.reconnect": "Connect again",
     "telegramPage.bot.check": "Check now",
     "telegramPage.bot.disconnect": "Disconnect",
     "telegramPage.bot.disconnectTitle": "Disconnect the bot?",
     "telegramPage.bot.disconnectConfirm":
-      "Telegram will stop sending the bot's messages to the app: the bot will not answer and notifications will stop. User links are kept — connect the bot again when needed.",
+      "Telegram will stop passing messages to the app — the bot will not answer or send notifications until you connect it again. Links are kept.",
+    "telegramPage.bot.disconnectPauseHint":
+      "You can also stop everything without disconnecting: “Bot rules” → clear “The bot is on”. The bot then does nothing and sends no notifications; it only answers “The bot is turned off by the owner” (at most once an hour).",
     "telegramPage.bot.groupsHint":
       "Recommended: forbid adding the bot to groups — @BotFather → /setjoingroups → your bot → Disable. The bot answers only in private chats anyway.",
     "telegramPage.bot.connected": "The bot {bot} is connected.",
@@ -355,6 +381,8 @@ const messages: MessageModule = {
     "telegramPage.notify.day.yesterday": "yesterday (the full previous day)",
     "telegramPage.notify.noPersonalData":
       "Notifications contain no customer personal data: only the order number, status, country code, problem codes and quantities.",
+    "telegramPage.notify.quietHours":
+      "Quiet hours: from {from} to {to} Kyiv time all notifications arrive silently. They are not delayed — only the sound is off.",
     "telegramPage.notify.demoHint": "In the demo, notifications appear in the chat simulator (while its page is open it refreshes every 3 seconds).",
     "telegramPage.notify.sleepHint":
       "On Render's free plan the server “sleeps” after 15 minutes without requests, so notifications and the report may arrive late — after it wakes up.",
@@ -384,7 +412,9 @@ const messages: MessageModule = {
     "telegramPage.policy.description": "Owner only. Applies at once to all linked accounts.",
     "telegramPage.policy.enabled": "The bot is on",
     "telegramPage.policy.enabledHelp":
-      "A turned-off bot does nothing and sends no notifications: it only answers linked chats with “The bot is turned off by the owner”.",
+      "A turned-off bot does nothing and sends no notifications: it only answers linked chats with “The bot is turned off by the owner” (at most once an hour).",
+    "telegramPage.policy.reinstallHint":
+      "If the app is uninstalled from Shopify, the bot turns itself off. After reinstalling, turn it back on here: “The bot is on” → “Save”.",
     "telegramPage.policy.personalData": "Customer personal data in the bot",
     "telegramPage.policy.pd.on_request": "Only on explicit request",
     "telegramPage.policy.pd.off": "Off (hide)",
@@ -415,6 +445,10 @@ const messages: MessageModule = {
     "telegramPage.links.empty": "Nobody has linked Telegram yet.",
     "telegramPage.links.staffHint":
       "To deactivate a staff member completely (in the app and in the bot), use the “Staff” section: the bot stops serving them at once.",
+    "telegramPage.links.offboardingWarning":
+      "Removing a staff member in Shopify does not turn off their Telegram: turn off the link here or clear “Access enabled” in the “Staff” section.",
+    "telegramPage.links.ownDisableRefused":
+      "You cannot turn off your own bot access. To disconnect your Telegram, press “Unlink” in the “My Telegram” card.",
     "telegramPage.links.disabledDone": "Bot access is turned off.",
     "telegramPage.links.enabledDone": "Bot access is turned on.",
 
@@ -443,7 +477,8 @@ const messages: MessageModule = {
     "telegramPage.sim.subtitle": "Demo: the same bot as in Telegram — without Telegram. The data is fictional.",
     "telegramPage.sim.back": "Back to “Telegram”",
     "telegramPage.sim.demoNote": "You are in the “{role}” role. Each role has its own chat: switch the role at the top of the page to see the bot as the other role.",
-    "telegramPage.sim.botDisabled": "The bot is turned off by the owner (“Telegram” page → “Bot rules”): it only answers “The bot is turned off by the owner”.",
+    "telegramPage.sim.botDisabled":
+      "The bot is turned off by the owner (“Telegram” page → “Bot rules”): it only answers “The bot is turned off by the owner” (at most once an hour).",
     "telegramPage.sim.staffNotAllowed": "The owner has turned the bot off for staff — the bot will not serve this chat.",
     "telegramPage.sim.link": "Link this chat",
     "telegramPage.sim.clear": "Clear chat",
@@ -451,14 +486,15 @@ const messages: MessageModule = {
     "telegramPage.sim.botDemo": "bot · demo",
     "telegramPage.sim.messagesLabel": "Messages",
     "telegramPage.sim.truncated": "Showing the last {count, plural, one {# message} other {# messages}}. “Clear chat” removes old ones.",
-    "telegramPage.sim.empty": "The chat is empty. Press “Link this chat” — the bot answers just like in Telegram after the link with a code.",
+    "telegramPage.sim.empty": "The chat is empty. Press “Link this chat” — the bot answers as it does to a link with a code in Telegram.",
     "telegramPage.sim.keyboardLabel": "Bot keyboard",
     "telegramPage.sim.inputPlaceholder": "Message",
     "telegramPage.sim.inputLabel": "Message to the bot",
     "telegramPage.sim.send": "Send",
     "telegramPage.sim.voice": "🎤 Voice message (demo)",
     "telegramPage.sim.howTitle": "How the simulator works",
-    "telegramPage.sim.how1": "This is the same bot as in Telegram: the same sections, permissions, confirmations and log. The messages stay in the demo database.",
+    "telegramPage.sim.how1":
+      "This is the same bot pipeline as for Telegram: the same sections, permissions, confirmations and log. The messages stay in the demo database. The bot is not yet verified on real Telegram.",
     "telegramPage.sim.how2":
       "Buttons under messages work like Telegram buttons; the keyboard at the bottom is the bot's persistent menu; in the field you can type an order number, commands (/help, /menu, /start CODE) and phrases.",
     "telegramPage.sim.how3": "Notifications, bulk operations and documents appear by themselves: the page refreshes every 3 seconds.",

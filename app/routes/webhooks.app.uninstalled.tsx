@@ -16,6 +16,8 @@ export async function action({ request }: ActionFunctionArgs) {
     await db.delete(shopifySessions).where(eq(shopifySessions.shop, shop));
     const { recordUninstall } = await import("~/modules/shopify-sync/sync.server");
     await recordUninstall(db, shop);
+    // Етап 8 (A3): Telegram-бот не обслуговує прив'язані чати після видалення застосунку (ідемпотентно).
+    await (await import("~/modules/messenger/policy.server")).disableBotOnUninstall(db);
     await completeWebhook(db, webhookId);
   } catch (e) {
     await completeWebhook(db, webhookId, "processing_failed").catch(() => undefined);

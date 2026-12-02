@@ -51,6 +51,16 @@ export interface Lexicon {
   waybillPlural: WordTest;
   invoice: WordTest;
   label: WordTest;
+  /**
+   * Множина «інвойси» / «етикетки» (invoices / labels): документи черги пакування без дієслова — лише множиною
+   * («інвойси», «скільки етикеток»); однина без дієслова («що таке інвойс?») — не команда (фінальний огляд, B1 / C2).
+   */
+  invoicePlural: WordTest;
+  labelPlural: WordTest;
+  /** «Документи» / «documents» — документи одного замовлення за номером (w:doc; фінальний огляд, E5). */
+  document: WordTest;
+  /** Заперечення дії («не створюй», «don't send»): фраза із запереченою дією — не команда (фінальний огляд, C12). */
+  negation: WordTest;
   order: WordTest;
   parcel: WordTest;
   where: WordTest;

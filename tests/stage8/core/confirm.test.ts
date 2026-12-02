@@ -13,10 +13,11 @@ import { z } from "zod";
 import { jobs, messengerConfirmations, messengerJournal } from "~/db/schema";
 import { DomainError } from "~/lib/errors";
 import type { JobRow } from "~/modules/jobs/queue.server";
-import { confirmationReply, startDeferredAction } from "~/modules/messenger/confirm.server";
+import { confirmationReply, DEFERRED_JOB_DELAY_MS, startDeferredAction } from "~/modules/messenger/confirm.server";
 import { processInbound, type CoreDeps } from "~/modules/messenger/core.server";
 import { MESSENGER_LIMITS } from "~/modules/messenger/constants";
 import { createMessengerJobHandlers, MESSENGER_JOB } from "~/modules/messenger/jobs.server";
+import { CLEARED_PAYLOAD_SHA256 } from "~/modules/messenger/journal.server";
 import { esc } from "~/modules/messenger/render";
 import type { ActionDefinition, Screen } from "~/modules/messenger/types";
 import { createTestEnv, type TestEnv } from "../../helpers";
@@ -45,6 +46,8 @@ import {
 } from "./helpers";
 
 const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+/** B7: завершене підтвердження — payload {} і SHA-256 саме «{}» (введене значення не відновити перебором хешу). */
+const CLEARED = { payload: {}, payloadSha256: sha("{}") };
 const executed: string[] = [];
 const nPayload = z.object({ n: z.number().int() }).strict();
 
@@ -168,7 +171,8 @@ describe("messenger confirmations and deferred actions", () => {
     expect(r.actions[0]).toMatchObject({ kind: "answer" });
     expect(r.actions[1]).toMatchObject({ kind: "edit", messageId, html: "test.write done 7", buttons: [[{ text: "Menu", callback: "m:m" }]] });
     expect(executed).toEqual(["test.write:7:demo-owner"]);
-    expect(await confirmationRow(env, id)).toMatchObject({ status: "done", resultCode: "written", version: 3 });
+    expect(await confirmationRow(env, id)).toMatchObject({ status: "done", resultCode: "written", version: 3, ...CLEARED });
+    expect(CLEARED_PAYLOAD_SHA256).toBe(sha("{}"));
     expect(await lastJournal(env)).toMatchObject({ kind: "callback", action: "test.write", outcome: "ok", targetType: "confirmation", targetId: id });
 
     // Повторне натискання (подвійний клік / старе повідомлення) — нічого.
@@ -184,7 +188,7 @@ describe("messenger confirmations and deferred actions", () => {
     const r = await press(d, A, "n", id, messageId);
     expect(r.outcome).toBe("cancelled");
     expect(r.actions[1]).toMatchObject({ kind: "edit", messageId, html: "Скасовано — нічого не змінено." });
-    expect(await confirmationRow(env, id)).toMatchObject({ status: "cancelled", resultCode: "cancelled" });
+    expect(await confirmationRow(env, id)).toMatchObject({ status: "cancelled", resultCode: "cancelled", ...CLEARED });
     expect((await press(d, A, "y", id, messageId)).outcome).toBe("ignored");
     expect(executed).toHaveLength(0);
   });
@@ -196,7 +200,7 @@ describe("messenger confirmations and deferred actions", () => {
     const r = await press(d, A, "y", id, messageId);
     expect(r.outcome).toBe("expired");
     expect(joined(r.actions)).toContain("Строк підтвердження минув");
-    expect(await confirmationRow(env, id)).toMatchObject({ status: "expired", resultCode: "expired" });
+    expect(await confirmationRow(env, id)).toMatchObject({ status: "expired", resultCode: "expired", ...CLEARED });
     expect(executed).toHaveLength(0);
   });
 
@@ -222,7 +226,7 @@ describe("messenger confirmations and deferred actions", () => {
       const r = await press(prod, PS, "y", id, messageId);
       expect(r.outcome).toBe("forbidden");
       expect(joined(r.actions)).toContain("Немає прав");
-      expect(await confirmationRow(env, id)).toMatchObject({ status: "cancelled", resultCode: "forbidden" });
+      expect(await confirmationRow(env, id)).toMatchObject({ status: "cancelled", resultCode: "forbidden", ...CLEARED });
       expect(executed).toHaveLength(0);
     } finally {
       await addStaff(env, STAFF_SUB);
@@ -264,13 +268,17 @@ describe("messenger confirmations and deferred actions", () => {
     const queued = await env.handle.db.select().from(jobs).where(eq(jobs.dedupeKey, `msgr-act:${id}`));
     expect(queued).toHaveLength(1);
     expect(queued[0]).toMatchObject({ type: "messenger.action", status: "queued", payload: { confirmationId: id } });
-    expect(await confirmationRow(env, id)).toMatchObject({ status: "executing" });
+    // D2: завдання — не раніше ніж через DEFERRED_JOB_DELAY_MS: спершу «⏳ Виконую…», потім результат (не навпаки).
+    expect(queued[0]!.runAt.getTime() - time.now().getTime()).toBe(DEFERRED_JOB_DELAY_MS);
+    expect(DEFERRED_JOB_DELAY_MS).toBeGreaterThanOrEqual(2_000);
+    // Поки виконується — payload потрібен завданню (B7 очищує лише завершений стан).
+    expect(await confirmationRow(env, id)).toMatchObject({ status: "executing", payload: { n: 4 }, payloadSha256: sha('{"n":4}') });
 
     transport.reset();
     await handlers()[MESSENGER_JOB.action]!.run(job(id));
     expect(executed).toEqual([`test.async:4:${SHOP_OWNER.id}`]);
     expect(transport.sent(P)).toEqual([expect.objectContaining({ kind: "edit", messageId, html: "test.async done 4" })]);
-    expect(await confirmationRow(env, id)).toMatchObject({ status: "done" });
+    expect(await confirmationRow(env, id)).toMatchObject({ status: "done", ...CLEARED });
     // Повтор завдання — нічого (рядок уже done).
     await handlers()[MESSENGER_JOB.action]!.run(job(id));
     expect(executed).toHaveLength(1);
@@ -281,13 +289,13 @@ describe("messenger confirmations and deferred actions", () => {
     const r1 = await press(d, A, "y", fail.id, fail.messageId);
     expect(r1.outcome).toBe("refused");
     expect(joined(r1.actions)).toContain("Дані змінилися");
-    expect(await confirmationRow(env, fail.id)).toMatchObject({ status: "failed", resultCode: "error.conflict" });
+    expect(await confirmationRow(env, fail.id)).toMatchObject({ status: "failed", resultCode: "error.conflict", ...CLEARED });
     const boom = await preview(d, A, "boom");
     const r2 = await press(d, A, "y", boom.id, boom.messageId);
     expect(r2.outcome).toBe("error");
     expect(joined(r2.actions)).toContain("Сталася помилка");
     expect(joined(r2.actions)).not.toContain("SECRET-TEXT");
-    expect(await confirmationRow(env, boom.id)).toMatchObject({ status: "failed", resultCode: "error" });
+    expect(await confirmationRow(env, boom.id)).toMatchObject({ status: "failed", resultCode: "error", ...CLEARED });
   });
 
   it("a stored payload that no longer matches its SHA-256 is refused (failed «invalid_payload»), nothing executed", async () => {
@@ -343,8 +351,47 @@ describe("messenger confirmations and deferred actions", () => {
     expect(sent.map((a) => a.kind)).toEqual(["edit", "document"]);
     expect(sent[0]).toMatchObject({ messageId: row.messageId, html: "documents ready" });
     expect(sent[1]).toMatchObject({ kind: "document", protect: true, file: expect.objectContaining({ name: "fictional.pdf" }) });
-    expect(await confirmationRow(env, id)).toMatchObject({ status: "done", resultCode: "sent" });
+    expect(await confirmationRow(env, id)).toMatchObject({ status: "done", resultCode: "sent", ...CLEARED });
     expect(executed).toEqual([`test.doc:2048:${SHOP_OWNER.id}`]);
+  });
+
+  it("deferred heavy read: tapping again while the same request still runs → «already running», no second row or job (A4)", async () => {
+    executed.length = 0;
+    const docRows = async (size: number) =>
+      (await env.handle.db.select().from(messengerConfirmations).where(and(eq(messengerConfirmations.action, "test.doc"), eq(messengerConfirmations.payloadSha256, sha(`{"size":${size}}`)))));
+    const first = await processInbound(prod, envelope(P, ev.callback("zt:doc:777", 1)));
+    expect(first.outcome).toBe("ok");
+    const id = (first.actions.find((a) => a.kind === "message") as { confirmationId: string }).confirmationId;
+
+    // Ще раз (і ще) — поки рядок «executing»: лише сповіщення-відповідь, жодного нового рядка чи завдання.
+    for (let i = 0; i < 2; i++) {
+      const cb = ev.callback("zt:doc:777", 1) as Extract<ReturnType<typeof ev.callback>, { kind: "callback" }>;
+      const again = await processInbound(prod, envelope(P, cb));
+      expect(again.outcome).toBe("ignored");
+      expect(again.actions).toEqual([{ kind: "answer", callbackId: cb.callbackId, text: "Дія вже виконується." }]);
+      expect(await lastJournal(env)).toMatchObject({ action: "test.doc", outcome: "ignored", targetType: "confirmation", targetId: id });
+    }
+    expect((await docRows(777)).map((r) => [r.id, r.status])).toEqual([[id, "executing"]]);
+    expect(await env.handle.db.select().from(jobs).where(eq(jobs.dedupeKey, `msgr-act:${id}`))).toHaveLength(1);
+    expect((await env.handle.db.select().from(jobs).where(eq(jobs.type, MESSENGER_JOB.action))).filter((j) => (j.payload as { confirmationId?: string }).confirmationId === id)).toHaveLength(1);
+
+    // Інший payload (інший документ) — окремий запуск.
+    expect((await processInbound(prod, envelope(P, ev.callback("zt:doc:778", 1)))).outcome).toBe("ok");
+    expect(await docRows(778)).toHaveLength(1);
+
+    // Після завершення — нове натискання знову запускає (новий рядок).
+    await handlers()[MESSENGER_JOB.action]!.run(job(id));
+    expect(executed).toEqual([`test.doc:777:${SHOP_OWNER.id}`]);
+    const next = await processInbound(prod, envelope(P, ev.callback("zt:doc:777", 1)));
+    expect(next.outcome).toBe("ok");
+    const rows = await docRows(777);
+    expect(rows.filter((r) => r.status === "executing").map((r) => r.id)).not.toContain(id);
+    expect(rows.filter((r) => r.status === "executing")).toHaveLength(1);
+
+    // «Завислий» рядок (процес упав) після строку не блокує нового запиту.
+    time.advance(MESSENGER_LIMITS.confirmationTtlMs + 1_000);
+    expect((await processInbound(prod, envelope(P, ev.callback("zt:doc:777", 1)))).outcome).toBe("ok");
+    expect((await docRows(777)).filter((r) => r.status === "executing")).toHaveLength(2);
   });
 
   it("the job re-checks everything: deactivated staff → failed «actor_forbidden» + message; unlinked chat → failed without a message", async () => {
@@ -380,13 +427,13 @@ describe("messenger confirmations and deferred actions", () => {
     const a = await preview(prod, P, "async");
     await press(prod, P, "y", a.id, a.messageId);
     await handlers(() => null)[MESSENGER_JOB.action]!.run(job(a.id));
-    expect(await confirmationRow(env, a.id)).toMatchObject({ status: "failed", resultCode: "transport_unavailable" });
+    expect(await confirmationRow(env, a.id)).toMatchObject({ status: "failed", resultCode: "transport_unavailable", ...CLEARED });
 
     const b = await preview(prod, P, "async");
     await press(prod, P, "y", b.id, b.messageId);
     transport.reset();
     await handlers()[MESSENGER_JOB.action]!.onDead!(job(b.id), "boom");
-    expect(await confirmationRow(env, b.id)).toMatchObject({ status: "failed", resultCode: "job_dead" });
+    expect(await confirmationRow(env, b.id)).toMatchObject({ status: "failed", resultCode: "job_dead", ...CLEARED });
     expect(transport.sent(P)).toEqual([expect.objectContaining({ kind: "edit", messageId: b.messageId, html: "Не вдалося виконати дію. Спробуйте ще раз." })]);
     expect(executed).toHaveLength(0);
     // Неправильний payload завдання — тихо нічого.
@@ -407,6 +454,38 @@ describe("messenger confirmations and deferred actions", () => {
     } finally {
       await setPolicy(env, { enabled: true });
     }
+  });
+
+  it("/cancel also cancels this chat's pending confirmations like «✖️ Cancel» (CAS, payload cleared, buttons removed) — E20", async () => {
+    executed.length = 0;
+    const a = await preview(d, A, "write", 11);
+    const b = await preview(d, A, "write", 12);
+    const other = await preview(d, B, "write", 13);
+    transport.reset();
+    const r = await processInbound(d, envelope(A, ev.command("cancel")));
+    expect(r.outcome).toBe("cancelled");
+    const edits = r.actions.filter((x) => x.kind === "edit");
+    expect(edits.map((x) => (x as { messageId: number }).messageId).sort((p, q) => p - q)).toEqual([a.messageId, b.messageId].sort((p, q) => p - q));
+    for (const e of edits) {
+      expect(e).toMatchObject({ kind: "edit", html: "Скасовано — нічого не змінено." });
+      expect(e).not.toHaveProperty("buttons");
+    }
+    expect(r.actions.at(-1)).toMatchObject({ kind: "message", html: "Скасовано — нічого не змінено." });
+    for (const c of [a, b]) expect(await confirmationRow(env, c.id)).toMatchObject({ status: "cancelled", resultCode: "cancelled", ...CLEARED });
+    expect(await lastJournal(env)).toMatchObject({ action: "cmd.cancel", outcome: "cancelled", kind: "command" });
+    // Інший чат / інший користувач — не зачеплено.
+    expect(await confirmationRow(env, other.id)).toMatchObject({ status: "pending", payload: { n: 13 } });
+    // «Підтвердити» на скасованому — нічого.
+    expect((await press(d, A, "y", a.id, a.messageId)).outcome).toBe("ignored");
+    expect(executed).toHaveLength(0);
+    // Нічого не лишилося — «Немає незавершеної дії»; прострочене підтвердження /cancel не «скасовує».
+    expect(joined((await processInbound(d, envelope(A, ev.command("cancel")))).actions)).toBe("Немає незавершеної дії.");
+    const late = await preview(d, A, "write", 14);
+    time.advance(MESSENGER_LIMITS.confirmationTtlMs + 1_000);
+    const r2 = await processInbound(d, envelope(A, ev.command("cancel")));
+    expect(joined(r2.actions)).toBe("Немає незавершеної дії.");
+    expect(await confirmationRow(env, late.id)).toMatchObject({ status: "pending" });
+    await press(d, B, "n", other.id, other.messageId);
   });
 
   it("/logout → confirmation «link.logout» → the chat is unlinked (audit via bot) and the keyboard removed", async () => {

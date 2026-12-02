@@ -54,10 +54,47 @@ describe("htmlVisibleLength (T67: after entity parsing)", () => {
 describe("splitHtmlMessage (≤ 4096, only at line breaks outside tags)", () => {
   const LIMIT = TELEGRAM_LIMITS.messageTextMax;
 
-  it("returns short text unchanged as one part", () => {
+  it("returns short text unchanged as one part; text with nothing visible gives no part at all (D14)", () => {
     const html = "<b>Замовлення #1001</b>\nDE · оплачено";
     expect(splitHtmlMessage(html)).toEqual([html]);
-    expect(splitHtmlMessage("")).toEqual([""]);
+    for (const blank of ["", "   ", "\n\n", "<b> </b>\n<i></i>", "&#32;&#x20;\u00a0", " ".repeat(5000)]) expect(splitHtmlMessage(blank), JSON.stringify(blank.slice(0, 20))).toEqual([]);
+    expect(splitHtmlMessage("&amp;")).toEqual(["&amp;"]);
+  });
+
+  it("never produces an empty or whitespace-only part: blank lines, space runs, tag-only and entity-space lines are dropped (D14)", () => {
+    const blankOf = (p: string) => p.replace(/<[^>]+>/g, "").replace(/&#(?:32|x20|160|xa0);/gi, " ").trim() === "";
+    const cases: Array<[string, number, string[]]> = [
+      // Рядок із самих пробілів між частинами.
+      [`${"a".repeat(90)}\n${" ".repeat(50)}\n${"b".repeat(90)}`, 100, ["a".repeat(90), "b".repeat(90)]],
+      // Рядок лише з тегом і пробілом, що не вміщається ні в попередню, ні в наступну частину.
+      [`<b>${"a".repeat(99)}</b>\n<i> </i>\n${"b".repeat(99)}`, 100, [`<b>${"a".repeat(99)}</b>`, "b".repeat(99)]],
+      // Пробіли сутностями.
+      [`${"a".repeat(90)}\n${"&#32;".repeat(40)}\n${"b".repeat(90)}`, 100, ["a".repeat(90), "b".repeat(90)]],
+    ];
+    for (const [html, limit, expected] of cases) expect(splitHtmlMessage(html, limit)).toEqual(expected);
+    // Довгий рядок, поділений посеред пробілів: жодна частина — не самі пробіли, текст не втрачено.
+    const long = `x${" ".repeat(250)}y`;
+    const parts = splitHtmlMessage(long, 100);
+    expect(parts.length).toBeGreaterThan(0);
+    for (const p of parts) {
+      expect(blankOf(p), JSON.stringify(p.slice(0, 10))).toBe(false);
+      expect(htmlVisibleLength(p)).toBeLessThanOrEqual(100);
+    }
+    expect(parts.join("").replace(/\s/g, "")).toBe("xy");
+    // Fuzz: випадкові рядки з пробілами й порожніми рядками — жодної порожньої частини.
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    for (let i = 0; i < 200; i++) {
+      const lines = Array.from({ length: 1 + Math.floor(rnd() * 30) }, () => {
+        const r = rnd();
+        return r < 0.3 ? " ".repeat(Math.floor(rnd() * 120)) : r < 0.4 ? "" : r < 0.5 ? `<b>${" ".repeat(Math.floor(rnd() * 5))}</b>` : "w".repeat(1 + Math.floor(rnd() * 60)) + " ".repeat(Math.floor(rnd() * 80));
+      });
+      for (const p of splitHtmlMessage(lines.join("\n"), 64)) {
+        expect(blankOf(p)).toBe(false);
+        expect(htmlVisibleLength(p)).toBeLessThanOrEqual(64);
+        expectWellFormed(p);
+      }
+    }
   });
 
   it("splits a long list at top-level line breaks into parts ≤ 4096 that rejoin into the original", () => {
@@ -126,6 +163,9 @@ describe("splitAtLastLineBreak", () => {
     expect(splitAtLastLineBreak("<b>a\nb</b>")).toBeNull();
     expect(splitAtLastLineBreak("одним рядком")).toBeNull();
     expect(splitAtLastLineBreak("a\n")).toBeNull();
+    // Частина з самих пробілів / тегів — не частина (D14).
+    expect(splitAtLastLineBreak("a\n   ")).toBeNull();
+    expect(splitAtLastLineBreak("a\nb\n<i> </i>")).toEqual(["a", "b\n<i> </i>"]);
   });
 });
 

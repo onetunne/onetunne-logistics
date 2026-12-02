@@ -3,15 +3,21 @@
  *
  * - Бот: стан (токен задано / ні — НІКОЛИ не значення; підключено; @ім'я; адреса вебхука й остання помилка — лише
  *   власнику), «Підключити бота» / «Відключити» / «Перевірити зараз» — лише власник (settings.manage І роль owner;
- *   сервіс connectTelegramBot перевіряє те саме). Публічна адреса: робочий режим — SHOPIFY_APP_URL, демо — origin запиту
- *   (не https → зрозуміле «потрібна адреса HTTPS»).
+ *   сервіс connectTelegramBot перевіряє те саме). Публічна адреса (A1, choosePublicUrl): робочий режим — SHOPIFY_APP_URL;
+ *   демо — RENDER_EXTERNAL_URL (Render задає сам), origin запиту — лише локально (немає RENDER_EXTERNAL_URL і TRUST_PROXY),
+ *   бо за проксі хост і протокол запиту приходять від клієнта (X-Forwarded-*); не https → «потрібна адреса HTTPS».
+ *   Демо з токеном, але без DEMO_PASSWORD (кожен відвідувач — «власник»): ці три дії сервер відхиляє, кнопки вимкнено
+ *   (realBotBlock); симулятор працює.
  * - «Мій Telegram»: одноразовий код (createLinkCode; показується лише в результаті дії, у базі — SHA-256), посилання
  *   t.me (коли ім'я бота відоме), строк дії (Київ), інструкція; моя прив'язка й «Відв'язати» (unlinkOwn).
  * - Мої сповіщення: перемикачі типів, видимих актору, і час / день щоденного звіту (лише власник) — updateNotificationPrefs (S8-3A) з
- *   expectedVersion (версія прив'язки).
- * - Політика бота (власник): enabled, personalData (on_request | off), allowStaff — updateSetting("telegram", …,
- *   expectedVersion).
- * - Прив'язані облікові записи (власник, staff.manage): роль, мітка, дати, стан; «Вимкнути» / «Увімкнути».
+ *   expectedVersion (версія прив'язки); тихі години QUIET_HOURS (Київ) — без звуку, не затримуються.
+ * - Правила бота (власник): enabled, personalData (on_request | off), allowStaff — updateSetting("telegram", …,
+ *   expectedVersion); підказка: після видалення застосунку з Shopify бот вимикається сам — після повторного встановлення
+ *   власник вмикає його тут.
+ * - «Що вміє бот»: коротка інструкція BotFather / Render — лише власнику.
+ * - Прив'язані облікові записи (власник, staff.manage): роль, мітка, дати, стан; «Вимкнути» / «Увімкнути» (власний рядок —
+ *   без «Вимкнути», сервер теж відмовляє); попередження: видалення працівника в Shopify не вимикає його Telegram.
  * - Демо: посилання на симулятор чату (/demo/telegram/simulator).
  *
  * Права перевіряє СЕРВЕР (дії нижче й сервіси links.server / setup.server / settings.server); інтерфейс лише ховає кнопки.
@@ -36,12 +42,19 @@ import {
 } from "~/modules/messenger/constants";
 import { createLinkCode, disableLink, enableLink, listLinks, unlinkOwn, type LinkListItem } from "~/modules/messenger/links.server";
 import { updateNotificationPrefs, type NotificationPrefsPatch } from "~/modules/messenger/notifications/prefs.server";
-import { defaultEnabled, visibleNotificationTypes } from "~/modules/messenger/notifications/types";
+import { defaultEnabled, QUIET_HOURS, visibleNotificationTypes } from "~/modules/messenger/notifications/types";
 import { loadSettings, updateSetting } from "~/modules/settings/settings.server";
-import { connectTelegramBot, disconnectTelegramBot, telegramStatus, telegramStatusMessage, telegramWebhookUrl } from "~/modules/telegram/setup.server";
+import {
+  connectTelegramBot,
+  disconnectTelegramBot,
+  telegramBotToken,
+  telegramStatus,
+  telegramStatusMessage,
+  telegramWebhookUrl,
+} from "~/modules/telegram/setup.server";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
-import type { RequestContext } from "~/server/types";
+import type { AppMode, RequestContext } from "~/server/types";
 import {
   Badge,
   Banner,
@@ -103,12 +116,79 @@ export function linkingBlock(
   return null;
 }
 
-/** Публічна адреса застосунку для вебхука: робочий режим — SHOPIFY_APP_URL, демо — адреса, з якої відкрито сторінку. */
-function publicUrlFor(ctx: Pick<RequestContext, "mode">, request: Request): string {
-  return ctx.mode === "production" ? (getEnv().SHOPIFY_APP_URL ?? "").trim() : new URL(request.url).origin;
+// ---------------------------------------------------------------- справжній бот: публічна адреса й керування (A1)
+
+/**
+ * Чи довіряє сервер проксі — те саме правило, що trustProxySetting у server.mjs: не задано, "", "false" або 0 — ні;
+ * будь-яке інше значення — так (у сумнівному випадку вважаємо, що довіряє: тоді адресу із запиту не беремо).
+ */
+export function trustsProxy(value: string | undefined): boolean {
+  const v = (value ?? "").trim();
+  return v !== "" && v !== "false" && !/^0+$/.test(v);
 }
 
-function webhookPreview(publicUrl: string): string | null {
+/** Звідки взято публічну адресу застосунку; url null — безпечної адреси немає (підключення відмовляє). */
+export interface PublicUrlChoice {
+  url: string | null;
+  source: "shopify_app_url" | "render_external_url" | "request" | "none";
+}
+
+/**
+ * Публічна адреса застосунку для вебхука (чиста функція; значення середовища передає сервер):
+ * - робочий режим — SHOPIFY_APP_URL (без змін);
+ * - демо — RENDER_EXTERNAL_URL (Render задає її сам для web-сервісу, R6);
+ * - origin запиту — ЛИШЕ коли RENDER_EXTERNAL_URL немає І TRUST_PROXY не задано (локальна розробка). За проксі
+ *   (TRUST_PROXY=1, як у render.yaml) хост і протокол запиту беруться із заголовків X-Forwarded-Host / X-Forwarded-Proto,
+ *   які надсилає клієнт: відвідувач спрямував би вебхук (разом із секретом) на свій сервер (A1). Тоді адреси немає.
+ */
+export function choosePublicUrl(input: {
+  mode: AppMode;
+  requestUrl: string;
+  shopifyAppUrl?: string | undefined;
+  renderExternalUrl?: string | undefined;
+  trustProxy?: string | undefined;
+}): PublicUrlChoice {
+  if (input.mode === "production") return { url: (input.shopifyAppUrl ?? "").trim(), source: "shopify_app_url" };
+  const configured = (input.renderExternalUrl ?? "").trim();
+  if (configured) return { url: configured, source: "render_external_url" };
+  if (trustsProxy(input.trustProxy)) return { url: null, source: "none" };
+  return { url: new URL(input.requestUrl).origin, source: "request" };
+}
+
+/** Чому власник зараз не може керувати СПРАВЖНІМ ботом зі сторінки (null — може). */
+export type RealBotBlock = "demo_password";
+
+/**
+ * Демо з токеном справжнього бота, але без DEMO_PASSWORD: кожен відвідувач демо — «власник», тож «Підключити бота»,
+ * «Відключити» й «Перевірити зараз» відхиляє сервер (інтерфейс вимикає кнопки й пояснює чому). Симулятор працює.
+ */
+export function realBotBlock(input: { mode: AppMode; tokenConfigured: boolean; demoPasswordSet: boolean }): RealBotBlock | null {
+  return input.mode === "demo" && input.tokenConfigured && !input.demoPasswordSet ? "demo_password" : null;
+}
+
+/** Сервер: публічна адреса за поточним середовищем (TRUST_PROXY читає й server.mjs — його немає в схемі env). */
+function publicUrlFor(ctx: Pick<RequestContext, "mode">, request: Request): PublicUrlChoice {
+  const env = getEnv();
+  return choosePublicUrl({
+    mode: ctx.mode,
+    requestUrl: request.url,
+    shopifyAppUrl: env.SHOPIFY_APP_URL,
+    renderExternalUrl: env.RENDER_EXTERNAL_URL,
+    trustProxy: process.env.TRUST_PROXY,
+  });
+}
+
+function realBotBlockFor(ctx: Pick<RequestContext, "mode">, tokenConfigured: boolean): RealBotBlock | null {
+  return realBotBlock({ mode: ctx.mode, tokenConfigured, demoPasswordSet: Boolean(getEnv().DEMO_PASSWORD) });
+}
+
+/** Підключити / відключити / перевірити справжнього бота: відмова ДО будь-якого запиту до Telegram. */
+function requireRealBotManagement(ctx: Pick<RequestContext, "mode">): void {
+  if (realBotBlockFor(ctx, telegramBotToken() !== null) !== null) throw new DomainError("telegramPage.bot.demoPasswordRequired", 403);
+}
+
+function webhookPreview(publicUrl: string | null): string | null {
+  if (publicUrl === null) return null;
   try {
     return telegramWebhookUrl(publicUrl);
   } catch {
@@ -128,7 +208,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const policy = values.telegram;
   // listLinks: власник бачить усіх, інші — лише свої (active / disabled; активна — першою).
   const mine = links.find((l) => l.actorId === ctx.actor.id) ?? null;
-  const publicUrl = owner ? publicUrlFor(ctx, request) : "";
+  const publicUrl = owner ? publicUrlFor(ctx, request) : null;
   const types = notificationTypesFor(ctx.actor);
 
   return {
@@ -146,7 +226,16 @@ export async function loader({ request }: LoaderFunctionArgs) {
       checkedAt: owner ? status.checkedAt : null,
       lastError: owner && status.lastErrorCode ? telegramStatusMessage(status.lastErrorCode) : null,
     },
-    connect: owner ? { webhookUrl: webhookPreview(publicUrl) } : null,
+    // Лише власнику: адреса вебхука, яку попросить «Підключити бота»; urlUnknown — демо за проксі без RENDER_EXTERNAL_URL;
+    // block — керування справжнім ботом зараз заборонено (демо з токеном без DEMO_PASSWORD).
+    connect:
+      owner && publicUrl
+        ? {
+            webhookUrl: webhookPreview(publicUrl.url),
+            urlUnknown: publicUrl.source === "none",
+            block: realBotBlockFor(ctx, status.tokenConfigured),
+          }
+        : null,
     policy: { enabled: policy.enabled, personalData: policy.personalData, allowStaff: policy.allowStaff },
     policyVersion: owner ? versions.telegram : null,
     personalDataModes: [...PERSONAL_DATA_MODES],
@@ -265,7 +354,14 @@ async function runIntent(ctx: RequestContext, request: Request, intent: Telegram
   switch (intent) {
     case "connect": {
       requireBotOwner(ctx.actor);
-      const r = await connectTelegramBot(ctx, { publicUrl: publicUrlFor(ctx, request) });
+      requireRealBotManagement(ctx);
+      const target = publicUrlFor(ctx, request);
+      if (target.url === null) {
+        // Демо за проксі без RENDER_EXTERNAL_URL: адресу із запиту (X-Forwarded-*) не беремо — жодного запиту до Telegram.
+        if (telegramBotToken() === null) throw new DomainError("bot.telegram.setup.noToken", 409);
+        throw new DomainError("telegramPage.bot.publicUrlUnknownDemo", 409);
+      }
+      const r = await connectTelegramBot(ctx, { publicUrl: target.url });
       return {
         message: "telegramPage.bot.connected",
         params: { bot: `@${r.botUsername}` },
@@ -275,11 +371,13 @@ async function runIntent(ctx: RequestContext, request: Request, intent: Telegram
     }
     case "disconnect": {
       requireBotOwner(ctx.actor);
+      requireRealBotManagement(ctx);
       const r = await disconnectTelegramBot(ctx);
       return { message: "telegramPage.bot.disconnected", extra: r.webhookRemoved ? [] : ["telegramPage.bot.disconnectedNoToken"], tone: "success" };
     }
     case "check": {
       requireBotOwner(ctx.actor);
+      requireRealBotManagement(ctx);
       const s = await telegramStatus(ctx, { live: true });
       if (!s.tokenConfigured || !s.live) throw new DomainError("bot.telegram.setup.noToken", 409);
       const live: LiveResult = {
@@ -325,7 +423,12 @@ async function runIntent(ctx: RequestContext, request: Request, intent: Telegram
     }
     case "disableLink": {
       requireLinkManager(ctx.actor);
-      await disableLink(ctx, linkIdOf(form));
+      const linkId = linkIdOf(form);
+      // Власний доступ власник не вимикає (інакше відрізав би себе); свій Telegram від'єднує «Відв'язати».
+      if ((await listLinks(ctx)).some((l) => l.id === linkId && l.actorId === ctx.actor.id)) {
+        throw new DomainError("telegramPage.links.ownDisableRefused", 409);
+      }
+      await disableLink(ctx, linkId);
       return { message: "telegramPage.links.disabledDone", tone: "success" };
     }
     case "enableLink": {
@@ -477,6 +580,8 @@ function BotCard({ data }: { data: LoaderData }) {
   const locale = useLocale();
   const busy = useNavigation().state !== "idle";
   const { status } = data;
+  // Демо з токеном без DEMO_PASSWORD: керувати справжнім ботом не можна (сервер теж відмовляє).
+  const blocked = data.connect?.block != null;
   const items: Array<{ key: string; label: string; value: ReactNode }> = [
     {
       key: "token",
@@ -508,23 +613,17 @@ function BotCard({ data }: { data: LoaderData }) {
         <KeyValueList items={items} />
         {data.owner && data.connect ? (
           <Stack gap={3}>
-            {data.connect.webhookUrl ? (
-              <Text variant="body-sm" tone="subdued">
-                {t("telegramPage.bot.connectHelp", { url: data.connect.webhookUrl })}
-              </Text>
-            ) : (
-              <Banner tone="warning">{t(data.mode === "demo" ? "telegramPage.bot.httpsRequiredDemo" : "telegramPage.bot.httpsRequired")}</Banner>
-            )}
+            <ConnectNote mode={data.mode} connect={data.connect} />
             <Stack direction="horizontal" gap={2} wrap>
               <Form method="post">
                 <input type="hidden" name="intent" value="connect" />
-                <Button type="submit" variant="primary" loading={busy} disabled={!status.tokenConfigured || !data.connect.webhookUrl}>
+                <Button type="submit" variant="primary" loading={busy} disabled={blocked || !status.tokenConfigured || !data.connect.webhookUrl}>
                   {status.connected ? t("telegramPage.bot.reconnect") : t("telegramPage.bot.connect")}
                 </Button>
               </Form>
               <Form method="post">
                 <input type="hidden" name="intent" value="check" />
-                <Button type="submit" loading={busy} disabled={!status.tokenConfigured}>
+                <Button type="submit" loading={busy} disabled={blocked || !status.tokenConfigured}>
                   {t("telegramPage.bot.check")}
                 </Button>
               </Form>
@@ -532,13 +631,19 @@ function BotCard({ data }: { data: LoaderData }) {
                 <Form method="post">
                   <ConfirmSubmitButton
                     title={t("telegramPage.bot.disconnectTitle")}
-                    message={t("telegramPage.bot.disconnectConfirm")}
+                    message={
+                      <Stack gap={2}>
+                        <Text>{t("telegramPage.bot.disconnectConfirm")}</Text>
+                        <Text>{t("telegramPage.bot.disconnectPauseHint")}</Text>
+                      </Stack>
+                    }
                     confirmLabel={t("telegramPage.bot.disconnect")}
                     cancelLabel={t("common.cancel")}
                     variant="critical"
                     name="intent"
                     value="disconnect"
                     loading={busy}
+                    disabled={blocked}
                   >
                     {t("telegramPage.bot.disconnect")}
                   </ConfirmSubmitButton>
@@ -553,6 +658,32 @@ function BotCard({ data }: { data: LoaderData }) {
       </Stack>
     </Card>
   );
+}
+
+/** Що станеться після «Підключити бота» — або чому зараз не можна (демо без пароля, невідома адреса, не https). */
+function ConnectNote({ mode, connect }: { mode: LoaderData["mode"]; connect: NonNullable<LoaderData["connect"]> }) {
+  const t = useT();
+  if (connect.block === "demo_password") {
+    return (
+      <Banner tone="warning" title={t("telegramPage.bot.demoPasswordTitle")}>
+        <p>{t("telegramPage.bot.demoPasswordRequired")}</p>
+        <p>{t("telegramPage.bot.demoPasswordSimulator")}</p>
+      </Banner>
+    );
+  }
+  if (connect.webhookUrl) {
+    return (
+      <Text variant="body-sm" tone="subdued">
+        {t("telegramPage.bot.connectHelp", { url: connect.webhookUrl })}
+      </Text>
+    );
+  }
+  const key = connect.urlUnknown
+    ? "telegramPage.bot.publicUrlUnknownDemo"
+    : mode === "demo"
+      ? "telegramPage.bot.httpsRequiredDemo"
+      : "telegramPage.bot.httpsRequired";
+  return <Banner tone="warning">{t(key)}</Banner>;
 }
 
 function MyTelegramCard({ data, result }: { data: LoaderData; result: TelegramActionResult | undefined }) {
@@ -655,7 +786,8 @@ function CodePanel({ code, mode, simulatorHref }: { code: CodeResult; mode: Load
         )}
         {mode === "demo" && simulatorHref ? (
           <p>
-            {t("telegramPage.code.demoSimulator")}{" "}
+            {/* Без посилання t.me про «Прив'язати цей чат» уже сказав noBotDemo — не повторюємо (E17). */}
+            {code.deepLink ? `${t("telegramPage.code.demoSimulator")} ` : null}
             <a href={simulatorHref}>{t("telegramPage.demo.open")}</a>
           </p>
         ) : null}
@@ -690,11 +822,11 @@ function NotificationsCard({ data, result }: { data: LoaderData; result: Telegra
           ))}
           {n.report ? (
             <Stack gap={2}>
+              {/* Без inputMode="numeric": на цифровій клавіатурі iPhone немає «:» (E15); type="time" UI-кіт не підтримує. */}
               <TextField
                 label={t("telegramPage.notify.reportTime")}
                 name="dailyReportTime"
                 defaultValue={n.report.time}
-                inputMode="numeric"
                 pattern="([01][0-9]|2[0-3]):[0-5][0-9]"
                 maxLength={5}
                 placeholder="21:00"
@@ -713,6 +845,9 @@ function NotificationsCard({ data, result }: { data: LoaderData; result: Telegra
             {t("telegramPage.notify.noPersonalData")}
           </Text>
           <Text variant="body-sm" tone="subdued">
+            {t("telegramPage.notify.quietHours", { from: hourLabel(QUIET_HOURS.from), to: hourLabel(QUIET_HOURS.to) })}
+          </Text>
+          <Text variant="body-sm" tone="subdued">
             {t(data.mode === "demo" ? "telegramPage.notify.demoHint" : "telegramPage.notify.sleepHint")}
           </Text>
           <div>
@@ -726,6 +861,11 @@ function NotificationsCard({ data, result }: { data: LoaderData; result: Telegra
   );
 }
 
+/** Година тихих годин як "22:00" / "08:00" (QUIET_HOURS — цілі години за Києвом). */
+function hourLabel(hour: number): string {
+  return `${String(hour).padStart(2, "0")}:00`;
+}
+
 function PolicyCard({ data, result }: { data: LoaderData; result: TelegramActionResult | undefined }) {
   const t = useT();
   const busy = useNavigation().state !== "idle";
@@ -736,7 +876,12 @@ function PolicyCard({ data, result }: { data: LoaderData; result: TelegramAction
         <input type="hidden" name="intent" value="savePolicy" />
         <input type="hidden" name="expectedVersion" value={String(data.policyVersion ?? 0)} />
         <Stack gap={4}>
-          <Checkbox id="policy-enabled" name="enabled" label={t("telegramPage.policy.enabled")} helpText={t("telegramPage.policy.enabledHelp")} defaultChecked={data.policy.enabled} />
+          <Stack gap={2}>
+            <Checkbox id="policy-enabled" name="enabled" label={t("telegramPage.policy.enabled")} helpText={t("telegramPage.policy.enabledHelp")} defaultChecked={data.policy.enabled} />
+            <Text variant="body-sm" tone="subdued">
+              {t("telegramPage.policy.reinstallHint")}
+            </Text>
+          </Stack>
           <Select
             label={t("telegramPage.policy.personalData")}
             name="personalData"
@@ -799,35 +944,42 @@ function LinksCard({ data }: { data: LoaderData }) {
     {
       key: "action",
       header: t("common.actions"),
-      render: (r) => (
-        <Form method="post">
-          <input type="hidden" name="linkId" value={r.id} />
-          {r.status === "active" ? (
-            <ConfirmSubmitButton
-              title={t("telegramPage.links.disableTitle")}
-              message={t("telegramPage.links.disableConfirm")}
-              confirmLabel={t("telegramPage.links.disable")}
-              cancelLabel={t("common.cancel")}
-              variant="critical"
-              size="sm"
-              name="intent"
-              value="disableLink"
-              loading={busy}
-            >
-              {t("telegramPage.links.disable")}
-            </ConfirmSubmitButton>
-          ) : (
-            <Button type="submit" size="sm" name="intent" value="enableLink" loading={busy}>
-              {t("telegramPage.links.enable")}
-            </Button>
-          )}
-        </Form>
-      ),
+      // Власний активний рядок — без «Вимкнути»: власник не відрізає себе (сервер теж відмовляє); свій Telegram від'єднує
+      // «Відв'язати» в «Мій Telegram». Власний вимкнений рядок — «Увімкнути», щоб повернути доступ.
+      render: (r) =>
+        r.me && r.status === "active" ? (
+          "—"
+        ) : (
+          <Form method="post">
+            <input type="hidden" name="linkId" value={r.id} />
+            {r.status === "active" ? (
+              <ConfirmSubmitButton
+                title={t("telegramPage.links.disableTitle")}
+                message={t("telegramPage.links.disableConfirm")}
+                confirmLabel={t("telegramPage.links.disable")}
+                cancelLabel={t("common.cancel")}
+                variant="critical"
+                size="sm"
+                name="intent"
+                value="disableLink"
+                loading={busy}
+              >
+                {t("telegramPage.links.disable")}
+              </ConfirmSubmitButton>
+            ) : (
+              <Button type="submit" size="sm" name="intent" value="enableLink" loading={busy}>
+                {t("telegramPage.links.enable")}
+              </Button>
+            )}
+          </Form>
+        ),
     },
   ];
   return (
     <Card title={t("telegramPage.links.title")} description={t("telegramPage.links.description")}>
       <Stack gap={3}>
+        {/* A3: доступ до бота не залежить від Shopify — звільненого працівника вимикають тут або в «Працівники». */}
+        <Banner tone="warning">{t("telegramPage.links.offboardingWarning")}</Banner>
         <DataTable
           columns={columns}
           rows={data.links}
@@ -852,17 +1004,20 @@ function AboutCard({ data }: { data: LoaderData }) {
         <Text>{t("telegramPage.about.what")}</Text>
         <Text>{t("telegramPage.about.notConnected")}</Text>
         <Text>{t(`telegramPage.about.privacy.${data.policy.personalData}`)}</Text>
-        <Disclosure summary={t("telegramPage.about.guideTitle")}>
-          <Stack gap={1}>
-            <Text variant="body-sm">{t("telegramPage.about.guide1")}</Text>
-            <Text variant="body-sm">{t("telegramPage.about.guide2")}</Text>
-            <Text variant="body-sm">{t("telegramPage.about.guide3")}</Text>
-            <Text variant="body-sm">{t("telegramPage.about.guide4")}</Text>
-            <Text variant="body-sm" tone="subdued">
-              {t("telegramPage.about.guideFile")}
-            </Text>
-          </Stack>
-        </Disclosure>
+        {/* Як підключити бота (BotFather, Render) — лише власнику: працівник бота не підключає. */}
+        {data.owner ? (
+          <Disclosure summary={t("telegramPage.about.guideTitle")}>
+            <Stack gap={1}>
+              <Text variant="body-sm">{t("telegramPage.about.guide1")}</Text>
+              <Text variant="body-sm">{t("telegramPage.about.guide2")}</Text>
+              <Text variant="body-sm">{t("telegramPage.about.guide3")}</Text>
+              <Text variant="body-sm">{t("telegramPage.about.guide4")}</Text>
+              <Text variant="body-sm" tone="subdued">
+                {t("telegramPage.about.guideFile")}
+              </Text>
+            </Stack>
+          </Disclosure>
+        ) : null}
         {data.role === "owner" ? (
           <div>
             <Button to={href("staff")} size="sm">

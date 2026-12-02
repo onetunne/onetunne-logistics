@@ -7,7 +7,12 @@
  *  - перший прохід (курсора немає) лише ставить курсор = зараз: старі події (історія) не надсилаються;
  *  - після проходу в момент T курсор = max(курсор, T − 10 хв): кожен прохід перечитує 10 хв перекриття, тож рядок,
  *    закомічений пізніше за момент своєї події (довга транзакція), знаходиться наступним проходом;
- *  - понад SOURCE_SCAN_LIMIT подій за прохід → курсор = момент останньої прочитаної (решта — наступним проходом);
+ *  - запит упорався в SOURCE_SCAN_LIMIT рядків (сторінка повна) → ДОБІР усіх рядків тієї самої мілісекунди, що й останній
+ *    прочитаний (readKeyed), і курсор = кінець цієї мілісекунди — СТРОГО далі за прочитане (огляд D1: понад 500 подій з
+ *    однаковим моментом — напр., попередження складу, вставлені однією транзакцією з created_at = now(), — раніше
+ *    тримали курсор на місці назавжди). Мілісекунда рахується в базі (date_trunc): мікросекунди PostgreSQL не
+ *    округлюються драйвером. Добір обмежено SOURCE_BOUNDARY_LIMIT: понад — попередження в журналі (лише кількості), решта
+ *    рядків цієї мілісекунди пропускається, але курсор однаково просувається. У такому проході перекриття 10 хв не діє;
  *  - немає жодного одержувача → курсори просто переводяться на «зараз» (fastForwardCursors), без читання таблиць.
  *
  * Ключі ідемпотентності: new_order:<замовлення>; issue:<проблема>; waybill:<відправлення>:<стан>;
@@ -15,7 +20,8 @@
  * receipt:<надходження>; refund:<факт повернення коштів>; job:<завдання>; carrier:<проблема>; bulk:<масова операція>.
  * Payload — лише дані без персональних даних (payloads.ts; суми — лише refund).
  */
-import { and, asc, eq, gte, inArray, isNotNull, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNotNull, lt, ne, sql, type SQL } from "drizzle-orm";
+import type { PgColumn } from "drizzle-orm/pg-core";
 import type { DbOrTx } from "~/db/client.server";
 import {
   auditLog,
@@ -42,6 +48,7 @@ import {
 import { delayCondition } from "~/modules/bulk-operations/filter.server";
 import { DELAY_THRESHOLD_HOURS } from "~/modules/commands/limits";
 import { BULK_KINDS, BULK_STATUSES, type BulkCounts, type DelayKind } from "~/modules/commands/types";
+import { logger } from "~/lib/logger.server";
 import { categoryCodeFilter } from "~/modules/problems/categories";
 import { NOTIFICATION_SOURCES, type NotificationSource, type OutboxKind } from "../constants";
 import type { ActionResultPayload } from "./payloads";
@@ -50,8 +57,10 @@ import { kyivClock } from "./time";
 
 /** Перекриття вікна: рядок, закомічений до 10 хв пізніше за момент своєї події, не губиться. */
 export const SOURCE_OVERLAP_MS = 10 * 60 * 1000;
-/** Найбільше рядків одного запиту за прохід (понад — курсор стає на останній прочитаний). */
+/** Рядків сторінки одного запиту за прохід (повна сторінка → добір мілісекунди останнього рядка, курсор — за нею). */
 export const SOURCE_SCAN_LIMIT = 500;
+/** Найбільше рядків добору однієї мілісекунди межі (понад — попередження з кількостями; курсор однаково просувається). */
+export const SOURCE_BOUNDARY_LIMIT = 10_000;
 /** «Нове замовлення» — оформлене не раніше ніж за 3 доби до появи в застосунку (імпорт старих замовлень — не нові). */
 export const NEW_ORDER_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 /** Повернення коштів, створене в Shopify раніше за 3 доби до вікна (повторна синхронізація старого факту), — не нове. */
@@ -74,27 +83,82 @@ export interface ScanWindow {
   /** Початок вікна (курсор джерела), включно. */
   from: Date;
   now: Date;
+  /** Рядків сторінки одного запиту. */
   limit: number;
+  /** Межа добору мілісекунди останнього рядка повної сторінки (типово SOURCE_BOUNDARY_LIMIT). */
+  boundaryLimit?: number;
 }
 
 export interface ScanResult {
   events: NotificationEvent[];
-  /** Запит обрізано межею: момент останнього прочитаного рядка (курсор стане сюди), інакше null. */
+  /**
+   * Сторінку якогось запиту заповнено: кінець мілісекунди його останнього рядка (усі рядки до неї включно прочитано —
+   * курсор стане сюди, строго далі за прочитане), інакше null.
+   */
   truncatedAt: Date | null;
 }
 
 const ts = (d: Date): SQL => sql`${d.toISOString()}::timestamptz`;
 const epochMs = (expr: SQL): SQL<number> => sql<number>`(extract(epoch from (${expr})) * 1000)::float8`.mapWith(Number);
 
+/**
+ * Мілісекунда ключа курсора (епоха, мс) — обрізання в БАЗІ (date_trunc): timestamptz PostgreSQL має мікросекунди, а дата
+ * JS — мілісекунди; мілісекунда межі не залежить від того, як драйвер перетворює значення. round — після date_trunc
+ * значення ціле число мс (і для версій, де extract повертає double).
+ */
+const keyMsOf = (expr: SQL | PgColumn): SQL<number> =>
+  sql<number>`round(extract(epoch from date_trunc('milliseconds', ${expr})) * 1000)::float8`.mapWith(Number);
+
+/** Діапазон ключа курсора одного запиту. */
+export interface KeyRange {
+  /** Початок (включно): курсор джерела (сторінка) або початок мілісекунди межі (добір). */
+  from: Date;
+  /** Кінець (не включно) — лише для добору мілісекунди межі; null — без верхньої межі. */
+  before: Date | null;
+  limit: number;
+}
+
+/** Умова діапазону для стовпця-ключа. */
+function columnRange(column: PgColumn, r: KeyRange): SQL | undefined {
+  return and(gte(column, r.from), r.before ? lt(column, r.before) : undefined);
+}
+
+/** Умова діапазону для обчисленого ключа (момент початку затримки, max(...) групи). */
+function exprRange(expr: SQL, r: KeyRange): SQL | undefined {
+  return and(sql`(${expr}) >= ${ts(r.from)}`, r.before ? sql`(${expr}) < ${ts(r.before)}` : undefined);
+}
+
+/**
+ * Читання одного запиту джерела з гарантованим просуванням курсора (огляд D1).
+ * 1. Сторінка: рядки з ключем ≥ курсора за зростанням ключа, ≤ limit.
+ * 2. Сторінку заповнено → B = мілісекунда ключа її останнього рядка; ДОБІР усіх рядків із ключем у [B, B + 1 мс) — ті, що
+ *    вже на сторінці, і ті, що не вмістилися (одна транзакція — один now(), тож рядків з однаковим моментом може бути
+ *    скільки завгодно); рядки сторінки з ключем < B прочитано всі (порядок за ключем). Наступний курсор = B + 1 мс > курсора.
+ * 3. Добір обмежено boundaryLimit: понад — попередження в журналі (лише назва запиту й кількості), решта рядків цієї
+ *    мілісекунди не надсилається, а курсор однаково просувається (без вічного застрягання).
+ */
+async function readKeyed<T extends { keyMs: number }>(
+  query: string,
+  w: ScanWindow,
+  read: (r: KeyRange) => Promise<T[]>,
+): Promise<{ rows: T[]; next: Date | null }> {
+  const page = await read({ from: w.from, before: null, limit: w.limit });
+  if (page.length === 0 || page.length < w.limit) return { rows: page, next: null };
+  const boundaryMs = page[page.length - 1]!.keyMs;
+  const cap = Math.max(1, w.boundaryLimit ?? SOURCE_BOUNDARY_LIMIT);
+  const tied = await read({ from: new Date(boundaryMs), before: new Date(boundaryMs + 1), limit: cap + 1 });
+  if (tied.length > cap) {
+    // Лише назва запиту й кількості (без даних рядків): понад cap рядків однієї мілісекунди; надіслано перші cap.
+    logger.warn("messenger.notify_boundary_capped", { query, pageRows: page.length, kept: cap, cap });
+    tied.length = cap;
+  }
+  return { rows: [...page.filter((r) => r.keyMs < boundaryMs), ...tied], next: new Date(boundaryMs + 1) };
+}
+
 /** Код країни ISO (2 латинські літери) або null. */
 function countryOf(value: string | null | undefined): string | null {
   const v = (value ?? "").trim().toUpperCase();
   return /^[A-Z]{2}$/.test(v) ? v : null;
-}
-
-/** Момент останнього рядка, якщо запит упорався в межу. */
-function truncation<T>(rows: readonly T[], limit: number, at: (row: T) => Date): Date | null {
-  return rows.length >= limit && rows.length > 0 ? at(rows[rows.length - 1]!) : null;
 }
 
 /** Найраніший момент обрізання серед запитів джерела (решта — наступним проходом). */
@@ -121,28 +185,31 @@ const qualified = (column: SQL | typeof orders.id): SQL => sql`${column}`;
 
 /** Нові замовлення: orders.created_at у вікні; не скасовані, не імпорт старих (аудит shopify.order_imported). */
 async function scanOrders(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
-  const rows = await db
-    .select({
-      orderId: orders.id,
-      orderNumber: orders.orderNumber,
-      country: orders.shipCountryCode,
-      test: orders.shopifyTest,
-      at: orders.createdAt,
-      items: sql<number>`(select count(*)::int from ${orderLineItems} li where li.order_id = ${qualified(orders.id)})`.mapWith(Number),
-    })
-    .from(orders)
-    .where(
-      and(
-        gte(orders.createdAt, w.from),
-        // Надлишкова межа за placed_at (є індекс orders_placed_at_idx; created_at індексу не має) — та сама вибірка.
-        gte(orders.placedAt, new Date(w.from.getTime() - NEW_ORDER_MAX_AGE_MS)),
-        ne(orders.status, "cancelled"),
-        sql`${orders.placedAt} >= ${orders.createdAt} - make_interval(secs => ${NEW_ORDER_MAX_AGE_MS / 1000}::int)`,
-        sql`not exists (select 1 from ${auditLog} a where a.entity_type = 'order' and a.entity_id = ${orders.id}::text and a.action = 'shopify.order_imported')`,
-      ),
-    )
-    .orderBy(asc(orders.createdAt))
-    .limit(w.limit);
+  const { rows, next } = await readKeyed("orders", w, (r) =>
+    db
+      .select({
+        orderId: orders.id,
+        orderNumber: orders.orderNumber,
+        country: orders.shipCountryCode,
+        test: orders.shopifyTest,
+        at: orders.createdAt,
+        keyMs: keyMsOf(orders.createdAt),
+        items: sql<number>`(select count(*)::int from ${orderLineItems} li where li.order_id = ${qualified(orders.id)})`.mapWith(Number),
+      })
+      .from(orders)
+      .where(
+        and(
+          columnRange(orders.createdAt, r),
+          // Надлишкова межа за placed_at (є індекс orders_placed_at_idx; created_at індексу не має) — та сама вибірка.
+          gte(orders.placedAt, new Date(w.from.getTime() - NEW_ORDER_MAX_AGE_MS)),
+          ne(orders.status, "cancelled"),
+          sql`${orders.placedAt} >= ${orders.createdAt} - make_interval(secs => ${NEW_ORDER_MAX_AGE_MS / 1000}::int)`,
+          sql`not exists (select 1 from ${auditLog} a where a.entity_type = 'order' and a.entity_id = ${orders.id}::text and a.action = 'shopify.order_imported')`,
+        ),
+      )
+      .orderBy(asc(orders.createdAt))
+      .limit(r.limit),
+  );
   return {
     events: rows.map((r) => ({
       kind: "new_order" as const,
@@ -150,7 +217,7 @@ async function scanOrders(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
       payload: { ...orderRef(r), items: r.items, test: r.test },
       at: r.at,
     })),
-    truncatedAt: truncation(rows, w.limit, (r) => r.at),
+    truncatedAt: next,
   };
 }
 
@@ -162,21 +229,31 @@ export const ADDRESS_PROBLEM_CODES: readonly string[] = (["address", "phone", "c
 
 /** Нові ВІДКРИТІ проблеми рівня «помилка» з адресою / телефоном / контактом (issues.created_at у вікні). */
 async function scanIssues(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
-  const rows = await db
-    .select({ issueId: issues.id, code: issues.code, at: issues.createdAt, orderId: orders.id, orderNumber: orders.orderNumber, country: orders.shipCountryCode })
-    .from(issues)
-    .innerJoin(orders, eq(orders.id, issues.orderId))
-    .where(
-      and(
-        gte(issues.createdAt, w.from),
-        eq(issues.status, "open"),
-        eq(issues.severity, "error"),
-        inArray(issues.code, [...ADDRESS_PROBLEM_CODES]),
-        ne(orders.status, "cancelled"),
-      ),
-    )
-    .orderBy(asc(issues.createdAt))
-    .limit(w.limit);
+  const { rows, next } = await readKeyed("issues", w, (r) =>
+    db
+      .select({
+        issueId: issues.id,
+        code: issues.code,
+        at: issues.createdAt,
+        keyMs: keyMsOf(issues.createdAt),
+        orderId: orders.id,
+        orderNumber: orders.orderNumber,
+        country: orders.shipCountryCode,
+      })
+      .from(issues)
+      .innerJoin(orders, eq(orders.id, issues.orderId))
+      .where(
+        and(
+          columnRange(issues.createdAt, r),
+          eq(issues.status, "open"),
+          eq(issues.severity, "error"),
+          inArray(issues.code, [...ADDRESS_PROBLEM_CODES]),
+          ne(orders.status, "cancelled"),
+        ),
+      )
+      .orderBy(asc(issues.createdAt))
+      .limit(r.limit),
+  );
   return {
     events: rows.map((r) => ({
       kind: "address_problem" as const,
@@ -184,7 +261,7 @@ async function scanIssues(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
       payload: { ...orderRef(r), issueId: r.issueId, code: r.code },
       at: r.at,
     })),
-    truncatedAt: truncation(rows, w.limit, (r) => r.at),
+    truncatedAt: next,
   };
 }
 
@@ -196,27 +273,30 @@ async function scanIssues(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
 async function scanShipments(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
   const hasEvent = (type: string) =>
     sql<boolean>`exists (select 1 from ${shipmentEvents} e where e.shipment_id = ${shipments.id} and e.type = ${type})`.mapWith(Boolean);
-  const rows = await db
-    .select({
-      shipmentId: shipments.id,
-      status: shipments.status,
-      at: shipments.updatedAt,
-      orderId: orders.id,
-      orderNumber: orders.orderNumber,
-      country: orders.shipCountryCode,
-      rejected: hasEvent("rejected"),
-      manualReview: hasEvent("manual_review_required"),
-    })
-    .from(shipments)
-    .innerJoin(orders, eq(orders.id, shipments.orderId))
-    .where(
-      and(
-        gte(shipments.updatedAt, w.from),
-        sql`((${shipments.status} = 'failed' and coalesce(${shipments.lastError}, '') <> 'confirmed_not_created_manually') or ${shipments.status} = 'unknown')`,
-      ),
-    )
-    .orderBy(asc(shipments.updatedAt))
-    .limit(w.limit);
+  const { rows, next } = await readKeyed("shipments", w, (r) =>
+    db
+      .select({
+        shipmentId: shipments.id,
+        status: shipments.status,
+        at: shipments.updatedAt,
+        keyMs: keyMsOf(shipments.updatedAt),
+        orderId: orders.id,
+        orderNumber: orders.orderNumber,
+        country: orders.shipCountryCode,
+        rejected: hasEvent("rejected"),
+        manualReview: hasEvent("manual_review_required"),
+      })
+      .from(shipments)
+      .innerJoin(orders, eq(orders.id, shipments.orderId))
+      .where(
+        and(
+          columnRange(shipments.updatedAt, r),
+          sql`((${shipments.status} = 'failed' and coalesce(${shipments.lastError}, '') <> 'confirmed_not_created_manually') or ${shipments.status} = 'unknown')`,
+        ),
+      )
+      .orderBy(asc(shipments.updatedAt))
+      .limit(r.limit),
+  );
   const events: NotificationEvent[] = [];
   for (const r of rows) {
     if (r.status === "unknown" && !r.manualReview) continue;
@@ -228,7 +308,7 @@ async function scanShipments(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
       at: r.at,
     });
   }
-  return { events, truncatedAt: truncation(rows, w.limit, (r) => r.at) };
+  return { events, truncatedAt: next };
 }
 
 /**
@@ -263,14 +343,17 @@ async function scanDelays(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
   const truncated: Array<Date | null> = [];
   for (const kind of DELAY_SCAN_KINDS) {
     const start = delayStartSql(kind);
-    const rows = await db
-      .select({ orderId: orders.id, orderNumber: orders.orderNumber, country: orders.shipCountryCode, atMs: epochMs(start) })
-      .from(orders)
-      .where(and(delayCondition(kind, w.now), sql`(${start}) >= ${ts(w.from)}`))
-      .orderBy(sql`(${start}) asc`)
-      .limit(w.limit);
+    const { rows, next } = await readKeyed(`delays.${kind}`, w, (r) =>
+      db
+        .select({ orderId: orders.id, orderNumber: orders.orderNumber, country: orders.shipCountryCode, keyMs: keyMsOf(start) })
+        .from(orders)
+        .where(and(delayCondition(kind, w.now), exprRange(start, r)))
+        .orderBy(sql`(${start}) asc`)
+        .limit(r.limit),
+    );
     for (const r of rows) {
-      const at = new Date(r.atMs);
+      // Момент початку затримки до мілісекунди (як і раніше: дата JS) — доба Києва ключа ідемпотентності.
+      const at = new Date(r.keyMs);
       events.push({
         kind: "delivery_delay",
         dedupeKey: `delay:${r.orderId}:${kind}:${kyivClock(at).date}`,
@@ -278,7 +361,7 @@ async function scanDelays(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
         at,
       });
     }
-    truncated.push(truncation(rows, w.limit, (r) => new Date(r.atMs)));
+    truncated.push(next);
   }
   return { events, truncatedAt: earliest(...truncated) };
 }
@@ -289,57 +372,58 @@ const PARCEL_RETURN_KINDS = ["customer_return", "carrier_return", "refused", "ot
 /** Повернення посилок: статус замовлення «Повернено» (аудит переходу) і нові випадки повернення з посилкою. */
 async function scanReturns(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
   const lastAt = sql`max(${auditLog.createdAt})`;
-  const byTracking = await db
-    .select({ orderId: orders.id, orderNumber: orders.orderNumber, country: orders.shipCountryCode, atMs: epochMs(lastAt) })
-    .from(auditLog)
-    .innerJoin(orders, sql`${orders.id}::text = ${auditLog.entityId}`)
-    .where(
-      and(
-        eq(auditLog.entityType, "order"),
-        eq(auditLog.action, "order.status_changed"),
-        sql`${auditLog.details}->>'to' = 'returned'`,
-        gte(auditLog.createdAt, w.from),
-      ),
-    )
-    .groupBy(orders.id, orders.orderNumber, orders.shipCountryCode)
-    .orderBy(sql`${lastAt} asc`)
-    .limit(w.limit);
-  const cases = await db
-    .select({
-      caseId: orderReturns.id,
-      kind: orderReturns.kind,
-      reason: orderReturns.reasonCode,
-      at: orderReturns.createdAt,
-      orderId: orders.id,
-      orderNumber: orders.orderNumber,
-      country: orders.shipCountryCode,
-    })
-    .from(orderReturns)
-    .innerJoin(orders, eq(orders.id, orderReturns.orderId))
-    .where(and(gte(orderReturns.createdAt, w.from), inArray(orderReturns.kind, [...PARCEL_RETURN_KINDS])))
-    .orderBy(asc(orderReturns.createdAt))
-    .limit(w.limit);
+  // Ключ групи — останній перехід у «Повернено» серед рядків аудиту вікна; межа добору — на агрегаті (HAVING).
+  const byTracking = await readKeyed("returns.tracking", w, (r) =>
+    db
+      .select({ orderId: orders.id, orderNumber: orders.orderNumber, country: orders.shipCountryCode, keyMs: keyMsOf(lastAt) })
+      .from(auditLog)
+      .innerJoin(orders, sql`${orders.id}::text = ${auditLog.entityId}`)
+      .where(
+        and(
+          eq(auditLog.entityType, "order"),
+          eq(auditLog.action, "order.status_changed"),
+          sql`${auditLog.details}->>'to' = 'returned'`,
+          gte(auditLog.createdAt, w.from),
+        ),
+      )
+      .groupBy(orders.id, orders.orderNumber, orders.shipCountryCode)
+      .having(exprRange(lastAt, r))
+      .orderBy(sql`${lastAt} asc`)
+      .limit(r.limit),
+  );
+  const cases = await readKeyed("returns.cases", w, (r) =>
+    db
+      .select({
+        caseId: orderReturns.id,
+        kind: orderReturns.kind,
+        reason: orderReturns.reasonCode,
+        at: orderReturns.createdAt,
+        keyMs: keyMsOf(orderReturns.createdAt),
+        orderId: orders.id,
+        orderNumber: orders.orderNumber,
+        country: orders.shipCountryCode,
+      })
+      .from(orderReturns)
+      .innerJoin(orders, eq(orders.id, orderReturns.orderId))
+      .where(and(columnRange(orderReturns.createdAt, r), inArray(orderReturns.kind, [...PARCEL_RETURN_KINDS])))
+      .orderBy(asc(orderReturns.createdAt))
+      .limit(r.limit),
+  );
   const events: NotificationEvent[] = [
-    ...byTracking.map((r) => ({
+    ...byTracking.rows.map((r) => ({
       kind: "parcel_returned" as const,
       dedupeKey: `returned:${r.orderId}`,
       payload: { ...orderRef(r), source: "tracking" },
-      at: new Date(r.atMs),
+      at: new Date(r.keyMs),
     })),
-    ...cases.map((r) => ({
+    ...cases.rows.map((r) => ({
       kind: "parcel_returned" as const,
       dedupeKey: `return_case:${r.caseId}`,
       payload: { ...orderRef(r), source: "case", caseId: r.caseId, kind: r.kind, reason: r.reason },
       at: r.at,
     })),
   ];
-  return {
-    events,
-    truncatedAt: earliest(
-      truncation(byTracking, w.limit, (r) => new Date(r.atMs)),
-      truncation(cases, w.limit, (r) => r.at),
-    ),
-  };
+  return { events, truncatedAt: earliest(byTracking.next, cases.next) };
 }
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : null);
@@ -356,27 +440,32 @@ function stockItemLabel(r: { productTitle: string | null; variantTitle: string |
 
 /** Низькі залишки: нові ВІДКРИТІ попередження складу (stock_alerts.created_at у вікні; одне відкрите на позицію й вид). */
 async function scanStockAlerts(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
-  const rows = await db
-    .select({
-      alertId: stockAlerts.id,
-      stockItemId: stockAlerts.stockItemId,
-      alertKind: stockAlerts.kind,
-      details: stockAlerts.details,
-      at: stockAlerts.createdAt,
-      productTitle: products.title,
-      variantTitle: productVariants.title,
-      sku: productVariants.sku,
-      materialName: packagingMaterials.name,
-      materialCode: packagingMaterials.code,
-    })
-    .from(stockAlerts)
-    .innerJoin(stockItems, eq(stockItems.id, stockAlerts.stockItemId))
-    .leftJoin(productVariants, eq(productVariants.id, stockItems.variantId))
-    .leftJoin(products, eq(products.id, productVariants.productId))
-    .leftJoin(packagingMaterials, eq(packagingMaterials.id, stockItems.materialId))
-    .where(and(gte(stockAlerts.createdAt, w.from), eq(stockAlerts.status, "open")))
-    .orderBy(asc(stockAlerts.createdAt))
-    .limit(w.limit);
+  // Відкриття обліку вставляє попередження всіх позицій однією транзакцією (created_at = now()) — типовий випадок
+  // сотень рядків з однаковим моментом (readKeyed добирає їх усі й переводить курсор за них).
+  const { rows, next } = await readKeyed("stock_alerts", w, (r) =>
+    db
+      .select({
+        alertId: stockAlerts.id,
+        stockItemId: stockAlerts.stockItemId,
+        alertKind: stockAlerts.kind,
+        details: stockAlerts.details,
+        at: stockAlerts.createdAt,
+        keyMs: keyMsOf(stockAlerts.createdAt),
+        productTitle: products.title,
+        variantTitle: productVariants.title,
+        sku: productVariants.sku,
+        materialName: packagingMaterials.name,
+        materialCode: packagingMaterials.code,
+      })
+      .from(stockAlerts)
+      .innerJoin(stockItems, eq(stockItems.id, stockAlerts.stockItemId))
+      .leftJoin(productVariants, eq(productVariants.id, stockItems.variantId))
+      .leftJoin(products, eq(products.id, productVariants.productId))
+      .leftJoin(packagingMaterials, eq(packagingMaterials.id, stockItems.materialId))
+      .where(and(columnRange(stockAlerts.createdAt, r), eq(stockAlerts.status, "open")))
+      .orderBy(asc(stockAlerts.createdAt))
+      .limit(r.limit),
+  );
   return {
     events: rows.map((r) => {
       const d = r.details ?? {};
@@ -399,28 +488,31 @@ async function scanStockAlerts(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
         at: r.at,
       };
     }),
-    truncatedAt: truncation(rows, w.limit, (r) => r.at),
+    truncatedAt: next,
   };
 }
 
 /** Надходження з виробництва (production_receipts.received_at у вікні): номер партії, прийнято / брак, стан партії. */
 async function scanProduction(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
   const qty = (col: SQL) => sql<number>`coalesce((select sum(${col})::int from ${productionReceiptLines} l where l.receipt_id = ${productionReceipts.id}), 0)`.mapWith(Number);
-  const rows = await db
-    .select({
-      receiptId: productionReceipts.id,
-      batchId: productionBatches.id,
-      batchNumber: productionBatches.number,
-      status: productionBatches.status,
-      at: productionReceipts.receivedAt,
-      good: qty(sql`l.good_qty`),
-      defective: qty(sql`l.defective_qty`),
-    })
-    .from(productionReceipts)
-    .innerJoin(productionBatches, eq(productionBatches.id, productionReceipts.batchId))
-    .where(gte(productionReceipts.receivedAt, w.from))
-    .orderBy(asc(productionReceipts.receivedAt))
-    .limit(w.limit);
+  const { rows, next } = await readKeyed("production", w, (r) =>
+    db
+      .select({
+        receiptId: productionReceipts.id,
+        batchId: productionBatches.id,
+        batchNumber: productionBatches.number,
+        status: productionBatches.status,
+        at: productionReceipts.receivedAt,
+        keyMs: keyMsOf(productionReceipts.receivedAt),
+        good: qty(sql`l.good_qty`),
+        defective: qty(sql`l.defective_qty`),
+      })
+      .from(productionReceipts)
+      .innerJoin(productionBatches, eq(productionBatches.id, productionReceipts.batchId))
+      .where(columnRange(productionReceipts.receivedAt, r))
+      .orderBy(asc(productionReceipts.receivedAt))
+      .limit(r.limit),
+  );
   return {
     events: rows.map((r) => ({
       kind: "production_ready" as const,
@@ -428,7 +520,7 @@ async function scanProduction(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
       payload: { receiptId: r.receiptId, batchId: r.batchId, batchNumber: r.batchNumber, good: r.good, defective: r.defective, status: r.status },
       at: r.at,
     })),
-    truncatedAt: truncation(rows, w.limit, (r) => r.at),
+    truncatedAt: next,
   };
 }
 
@@ -438,22 +530,25 @@ async function scanProduction(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
  */
 async function scanRefunds(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
   const happened = sql`coalesce(${orderRefunds.createdAtShopify}, ${orderRefunds.processedAt}, ${orderRefunds.fetchedAt})`;
-  const rows = await db
-    .select({
-      refundId: orderRefunds.id,
-      amount: orderRefunds.total,
-      currency: orderRefunds.currency,
-      fetchedAt: orderRefunds.fetchedAt,
-      atMs: epochMs(happened),
-      orderId: orders.id,
-      orderNumber: orders.orderNumber,
-      country: orders.shipCountryCode,
-    })
-    .from(orderRefunds)
-    .innerJoin(orders, eq(orders.id, orderRefunds.orderId))
-    .where(and(gte(orderRefunds.fetchedAt, w.from), sql`${happened} >= ${ts(new Date(w.from.getTime() - REFUND_MAX_AGE_MS))}`))
-    .orderBy(asc(orderRefunds.fetchedAt))
-    .limit(w.limit);
+  // Ключ курсора — fetched_at (момент отримання факту); момент події для прив'язки — happened.
+  const { rows, next } = await readKeyed("refunds", w, (r) =>
+    db
+      .select({
+        refundId: orderRefunds.id,
+        amount: orderRefunds.total,
+        currency: orderRefunds.currency,
+        keyMs: keyMsOf(orderRefunds.fetchedAt),
+        atMs: epochMs(happened),
+        orderId: orders.id,
+        orderNumber: orders.orderNumber,
+        country: orders.shipCountryCode,
+      })
+      .from(orderRefunds)
+      .innerJoin(orders, eq(orders.id, orderRefunds.orderId))
+      .where(and(columnRange(orderRefunds.fetchedAt, r), sql`${happened} >= ${ts(new Date(w.from.getTime() - REFUND_MAX_AGE_MS))}`))
+      .orderBy(asc(orderRefunds.fetchedAt))
+      .limit(r.limit),
+  );
   return {
     events: rows.map((r) => ({
       kind: "refund" as const,
@@ -461,7 +556,7 @@ async function scanRefunds(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
       payload: { ...orderRef(r), refundId: r.refundId, amount: String(r.amount), currency: String(r.currency).trim().toUpperCase() },
       at: new Date(r.atMs),
     })),
-    truncatedAt: truncation(rows, w.limit, (r) => r.fetchedAt),
+    truncatedAt: next,
   };
 }
 
@@ -470,20 +565,34 @@ const CARRIER_CODE_RE = /^[a-z][a-z0-9_.-]{0,40}$/;
 
 /** Критичні помилки (лише власник): фонові завдання, що остаточно не вдалися (dead), і недоступний перевізник. */
 async function scanSystem(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
-  const dead = await db
-    .select({ jobId: jobs.id, type: jobs.type, attempts: jobs.attempts, at: jobs.updatedAt })
-    .from(jobs)
-    .where(and(eq(jobs.status, "dead"), gte(jobs.updatedAt, w.from)))
-    .orderBy(asc(jobs.updatedAt))
-    .limit(w.limit);
-  const carrier = await db
-    .select({ issueId: issues.id, at: issues.createdAt, carrier: shipments.carrierCode, orderId: orders.id, orderNumber: orders.orderNumber, country: orders.shipCountryCode })
-    .from(issues)
-    .innerJoin(orders, eq(orders.id, issues.orderId))
-    .leftJoin(shipments, eq(shipments.id, issues.shipmentId))
-    .where(and(eq(issues.code, "CARRIER_UNAVAILABLE"), eq(issues.status, "open"), gte(issues.createdAt, w.from)))
-    .orderBy(asc(issues.createdAt))
-    .limit(w.limit);
+  const deadJobs = await readKeyed("system.jobs", w, (r) =>
+    db
+      .select({ jobId: jobs.id, type: jobs.type, attempts: jobs.attempts, at: jobs.updatedAt, keyMs: keyMsOf(jobs.updatedAt) })
+      .from(jobs)
+      .where(and(eq(jobs.status, "dead"), columnRange(jobs.updatedAt, r)))
+      .orderBy(asc(jobs.updatedAt))
+      .limit(r.limit),
+  );
+  const carrierIssues = await readKeyed("system.carrier", w, (r) =>
+    db
+      .select({
+        issueId: issues.id,
+        at: issues.createdAt,
+        keyMs: keyMsOf(issues.createdAt),
+        carrier: shipments.carrierCode,
+        orderId: orders.id,
+        orderNumber: orders.orderNumber,
+        country: orders.shipCountryCode,
+      })
+      .from(issues)
+      .innerJoin(orders, eq(orders.id, issues.orderId))
+      .leftJoin(shipments, eq(shipments.id, issues.shipmentId))
+      .where(and(eq(issues.code, "CARRIER_UNAVAILABLE"), eq(issues.status, "open"), columnRange(issues.createdAt, r)))
+      .orderBy(asc(issues.createdAt))
+      .limit(r.limit),
+  );
+  const dead = deadJobs.rows;
+  const carrier = carrierIssues.rows;
   const events: NotificationEvent[] = [
     ...dead.map((r) => ({
       kind: "system_error" as const,
@@ -498,13 +607,7 @@ async function scanSystem(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
       at: r.at,
     })),
   ];
-  return {
-    events,
-    truncatedAt: earliest(
-      truncation(dead, w.limit, (r) => r.at),
-      truncation(carrier, w.limit, (r) => r.at),
-    ),
-  };
+  return { events, truncatedAt: earliest(deadJobs.next, carrierIssues.next) };
 }
 
 export const SOURCE_SCANNERS: Readonly<Record<NotificationSource, (db: DbOrTx, w: ScanWindow) => Promise<ScanResult>>> = {
@@ -622,14 +725,24 @@ export type SourceScan =
   | { initialized: true; events: []; nextCursor: null }
   | { initialized: false; events: NotificationEvent[]; nextCursor: Date };
 
-/** Один прохід джерела: перший — лише курсор; інакше події вікна [курсор, …) і наступний курсор (запис — після черги). */
-export async function scanSource(db: DbOrTx, source: NotificationSource, now: Date, limit = SOURCE_SCAN_LIMIT): Promise<SourceScan> {
+/**
+ * Один прохід джерела: перший — лише курсор; інакше події вікна [курсор, …) і наступний курсор (запис — після черги):
+ * повна сторінка → кінець мілісекунди її останнього рядка (строго далі за курсор — прохід завжди просувається);
+ * інакше — зараз − перекриття (курсор не відступає: advanceCursor — greatest).
+ */
+export async function scanSource(
+  db: DbOrTx,
+  source: NotificationSource,
+  now: Date,
+  limit = SOURCE_SCAN_LIMIT,
+  boundaryLimit = SOURCE_BOUNDARY_LIMIT,
+): Promise<SourceScan> {
   const cursor = await readCursor(db, source);
   if (!cursor) {
     await initCursor(db, source, now);
     return { initialized: true, events: [], nextCursor: null };
   }
-  const result = await SOURCE_SCANNERS[source](db, { from: cursor, now, limit });
+  const result = await SOURCE_SCANNERS[source](db, { from: cursor, now, limit, boundaryLimit });
   const nextCursor = result.truncatedAt ?? new Date(now.getTime() - SOURCE_OVERLAP_MS);
   return { initialized: false, events: result.events, nextCursor };
 }

@@ -26,9 +26,10 @@ import {
 import { exportFinanceDataset } from "~/modules/finance-reports/export.server";
 import { encodeRoute, NS, VERBS } from "../callbacks";
 import { startDeferredAction } from "../confirm.server";
-import { button, card, esc, hideButton, kv, layoutButtons, note, pageLabel, paginate, pagerRow, parsePage, respond } from "../render";
+import { button, card, esc, hideButton, kv, layoutButtons, note, pageLabel, paginate, pagerRow, parsePage } from "../render";
 import type { ActionDefinition, BotReply, BotRequest, OutButton } from "../types";
 import { botCommandPeriod, type BotFinancePeriod } from "./periods";
+import { financeRespond } from "./protect";
 
 export const FINANCE_EXPORT_ACTION_NAME = "finance.export";
 /** Періоди експорту в кнопках. */
@@ -73,7 +74,7 @@ function datasetList(req: BotRequest, page: number): BotReply {
   const p = paginate(FINANCE_EXPORT_DATASET_NAMES, page, DATASETS_PER_PAGE);
   const label = pageLabel(t, p.page, p.pageCount);
   const buttons = p.items.map((d) => button(datasetLabel(req, d), encodeRoute(NS.finance, VERBS.finance.exportMenu, d)));
-  return respond(
+  return financeRespond(
     req,
     card(t("bot.finance.exp.title"), [esc(t("bot.finance.exp.chooseDataset")), esc(t("bot.finance.exp.limits", { csv: formatNumber(FINANCE_EXPORT_MAX_ROWS, req.locale), xlsx: formatNumber(FINANCE_EXPORT_XLSX_MAX_ROWS, req.locale) })), label ? esc(label) : null]),
     [...layoutButtons(buttons, req.caps, 2), pagerRow(t, { ns: NS.finance, verb: VERBS.finance.exportMenu }, p.page, p.pageCount), [financeHome(req)]],
@@ -88,7 +89,7 @@ function formatChoice(req: BotRequest, dataset: FinanceExportDataset): BotReply 
       button(t("bot.finance.exp.button", { format: format.toUpperCase(), period: t(`bot.finance.period.${period}`) }), encodeRoute(NS.finance, VERBS.finance.exportMenu, dataset, format, period)),
     ),
   );
-  return respond(req, card(t("bot.finance.exp.title"), [esc(t("bot.finance.exp.chooseFormat", { dataset: datasetLabel(req, dataset) }))]), [...rows, [exportHome(req), financeHome(req)]], note("f.exp"));
+  return financeRespond(req, card(t("bot.finance.exp.title"), [esc(t("bot.finance.exp.chooseFormat", { dataset: datasetLabel(req, dataset) }))]), [...rows, [exportHome(req), financeHome(req)]], note("f.exp"));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

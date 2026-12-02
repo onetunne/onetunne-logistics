@@ -239,8 +239,16 @@ export const DEMO_PII = [
   "@",
 ];
 
+/** id (uuid) у тексті й даних кнопок — випадкові hex-символи, не персональні дані. */
+const UUID_ANYWHERE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+/**
+ * Жодного значення DEMO_PII у тексті. id (uuid, напр. у даних кнопок «o:c:<uuid>») спершу замінюються: випадковий
+ * uuid міг містити «1512» — фрагмент вигаданого телефону — і тест зрідка падав (фінальний огляд, C §2).
+ */
 export function expectNoPii(text: string, context = ""): void {
-  for (const value of DEMO_PII) expect(text, `${context}: «${value}»`).not.toContain(value);
+  const scrubbed = text.replace(UUID_ANYWHERE, "<uuid>");
+  for (const value of DEMO_PII) expect(scrubbed, `${context}: «${value}»`).not.toContain(value);
 }
 
 /** Тексти всіх потоків PDF (FlateDecode розпаковано) — шрифти, карта ToUnicode, об'єкти. */

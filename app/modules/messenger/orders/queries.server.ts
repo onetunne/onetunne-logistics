@@ -8,9 +8,9 @@
  * ACTIVE_SHIPMENT_STATUSES, затримка — delayKindSql (той самий CASE, що фільтр масових операцій), сухий прогін —
  * computeBulkCandidates (масові операції етапу 7) + чиста перевірка validateOrder з тими самими правилами країн.
  */
-import { and, asc, count, desc, eq, gte, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, ne, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
-import { bulkOperations, issues, messengerJournal, orders, shipments, shipmentTrackingEvents } from "~/db/schema";
+import { auditLog, bulkOperations, issues, messengerJournal, orders, shipments, shipmentTrackingEvents } from "~/db/schema";
 import type { OrderStatus } from "~/domain/order-status";
 import { requirePermission } from "~/domain/permissions";
 import { computeBulkCandidates, type BulkCandidates } from "~/modules/bulk-operations/candidates.server";
@@ -34,11 +34,16 @@ import { validateOrder } from "~/modules/validation";
 import type { AutoFixRuleId, IssueSeverity } from "~/modules/validation/types";
 import type { ServiceContext } from "~/server/types";
 import { MESSENGER_LIMITS } from "../constants";
-import { WAYBILL_ACTION } from "./names";
+import { NEW_ORDER_MAX_AGE_MS } from "../notifications/sources.server";
+import { BULK_CONFIRM_ACTIONS } from "./names";
 
 const HOUR_MS = 60 * 60 * 1000;
 
-/** «Нові» — отримані застосунком за останні 24 год (orders.created_at). */
+/**
+ * «Нові» — отримані застосунком за останні 24 год (orders.created_at) за ТИМ САМИМ правилом, що сповіщення «Нове
+ * замовлення» (notifications/sources.server.ts, scanOrders; фінальний огляд, C6): без скасованих, без імпорту старих
+ * замовлень (аудит shopify.order_imported) і без оформлених понад NEW_ORDER_MAX_AGE_MS (3 доби) до появи в застосунку.
+ */
 export const NEWEST_WINDOW_MS = 24 * HOUR_MS;
 /** «Чекають накладної» — оплачені / очікують перевірки / потребують виправлення (VALIDATABLE_STATUSES). */
 export const WAITING_STATUSES: readonly OrderStatus[] = VALIDATABLE_STATUSES;
@@ -80,8 +85,17 @@ export interface OrderListPage {
 
 function scopeCondition(scope: OrderListScope, now: Date): SQL {
   switch (scope.kind) {
-    case "newest":
-      return gte(orders.createdAt, new Date(now.getTime() - NEWEST_WINDOW_MS));
+    case "newest": {
+      const from = new Date(now.getTime() - NEWEST_WINDOW_MS);
+      return and(
+        gte(orders.createdAt, from),
+        // Надлишкова межа за placed_at (є індекс orders_placed_at_idx; created_at індексу не має) — та сама вибірка.
+        gte(orders.placedAt, new Date(from.getTime() - NEW_ORDER_MAX_AGE_MS)),
+        ne(orders.status, "cancelled"),
+        sql`${orders.placedAt} >= ${orders.createdAt} - make_interval(secs => ${NEW_ORDER_MAX_AGE_MS / 1000}::int)`,
+        sql`not exists (select 1 from ${auditLog} a where a.entity_type = 'order' and a.entity_id = ${orders.id}::text and a.action = 'shopify.order_imported')`,
+      )!;
+    }
     case "waiting":
       return inArray(orders.status, [...WAITING_STATUSES]);
     case "country":
@@ -312,7 +326,8 @@ export async function checkDryRun(ctx: ServiceContext, orderId: string): Promise
 export interface WaybillDryRun {
   order: OrderRow;
   active: ShipmentRow | null;
-  carrier: { name: string; mode: string; canCreate: boolean } | null;
+  /** Перевізник за замовчуванням: код (для перекладу назви — present.ts carrierLabel), назва адаптера, режим. */
+  carrier: { code: string; displayName: string; mode: string; canCreate: boolean } | null;
   missingShipper: string[];
   /**
    * Відкрита відмова перевізника (CARRIER_REJECTED): перевірка даних (validateOrderInTx) вважає її блокуючою — повтор із
@@ -345,7 +360,7 @@ export async function waybillDryRun(ctx: ServiceContext, orderId: string): Promi
   return {
     order,
     active,
-    carrier: adapter ? { name: adapter.displayName, mode: adapter.mode, canCreate: adapter.capabilities.createShipment } : null,
+    carrier: adapter ? { code: adapter.code, displayName: adapter.displayName, mode: adapter.mode, canCreate: adapter.capabilities.createShipment } : null,
     missingShipper,
     carrierRejected: Boolean(rejection),
     revalidate: { ...readiness(revalidate), stillBlocking: (revalidate.forecast?.stillBlocking ?? 0) > 0 },
@@ -361,9 +376,10 @@ export async function waybillDryRun(ctx: ServiceContext, orderId: string): Promi
 const PUMP_LOOKBACK_MS = 24 * HOUR_MS;
 
 /**
- * id масових операцій у стані queued / running, підтверджених через бота (рядок журналу дії bulk.waybills з ціллю
- * bulk_operation) — для кроку насоса демо. Системний запит без актора: обробка однаково визначає ЗБЕРЕЖЕНОГО актора
- * операції з поточними правами (processBulkOperationChunk). Повертає лише id (без персональних даних).
+ * id масових операцій у стані queued / running, підтверджених через бота (рядок журналу дії BULK_CONFIRM_ACTIONS —
+ * bulk.waybills або bulk.revalidate — з ціллю bulk_operation) — для кроку насоса демо. Системний запит без актора:
+ * обробка однаково визначає ЗБЕРЕЖЕНОГО актора операції з поточними правами (processBulkOperationChunk). Повертає лише
+ * id (без персональних даних).
  */
 export async function botBulkOperationsToPump(db: DbOrTx, now: Date, limit: number): Promise<string[]> {
   const rows = await db
@@ -373,7 +389,7 @@ export async function botBulkOperationsToPump(db: DbOrTx, now: Date, limit: numb
     .where(
       and(
         eq(messengerJournal.targetType, "bulk_operation"),
-        eq(messengerJournal.action, WAYBILL_ACTION.bulkCreate),
+        inArray(messengerJournal.action, [...BULK_CONFIRM_ACTIONS]),
         eq(messengerJournal.outcome, "ok"),
         gte(messengerJournal.at, new Date(now.getTime() - PUMP_LOOKBACK_MS)),
         inArray(bulkOperations.status, ["queued", "running"]),

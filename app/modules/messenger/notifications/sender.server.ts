@@ -5,11 +5,16 @@
  *  1. Захоплення ≤ MESSENGER_LIMITS.outboxBatch готових рядків (pending, next_attempt_at ≤ зараз) — FOR UPDATE SKIP LOCKED
  *     + оренда (next_attempt_at = зараз + 5 хв): паралельний відправник їх не візьме (без подвійного надсилання).
  *  2. Події одного виду для однієї прив'язки — ОДНЕ повідомлення-перелік (render.ts); щоденний звіт, результат дії й подія
- *     прив'язки — окремо.
+ *     прив'язки — окремо. Для таких пар (прив'язка, вид-перелік) прохід ДОБИРАЄ решту їхніх готових рядків (огляд D7:
+ *     пачка подій — одне повідомлення, а не по одному на кожні 25 рядків) — тим самим FOR UPDATE SKIP LOCKED з орендою, не
+ *     більше OUTBOX_GROUP_EXTRA_MAX рядків за прохід.
  *  3. Перед надсиланням ЗНОВУ: прив'язка активна; бот увімкнено; актор (resolveStoredActor) активний і дозволений
- *     політикою; вид доступний актору (фінансові / критичні / link_event — лише власник); тип увімкнено → інакше skipped
- *     з кодом причини.
- *  4. Текст будується ЗАРАЗ мовою прив'язки з payload (без персональних даних); з 22:00 до 08:00 за Києвом — без звуку.
+ *     політикою; вид доступний актору (фінансові / критичні / link_event — лише власник); тип увімкнено; канал адреси
+ *     підключено (deps.connected: бот Telegram «Відключено» на сторінці «Telegram» → «bot_disconnected», огляд E2) →
+ *     інакше skipped з кодом причини (транспорт не викликається).
+ *  4. Текст будується ЗАРАЗ мовою прив'язки з payload (без персональних даних); з 22:00 до 08:00 за Києвом — без звуку
+ *     (тихі години — для БУДЬ-ЯКОГО виду черги); види із сумами (правило типу amounts: повернення коштів, щоденний
+ *     фінансовий звіт) — із protect (заборона пересилання й збереження, огляд B3).
  *  5. Транспорт за адресою (симулятор демо / Telegram із токеном; немає — failed «transport_unavailable»). Темп для
  *     Telegram: ≥ 50 мс між повідомленнями й ≈ 1 повідомлення / с на чат (T128); бюджет проходу — 20 с (решта —
  *     наступним проходом).
@@ -37,7 +42,7 @@ import type { BotPolicy, MessengerTransport } from "../types";
 import { parsePayload, type OutboxPayloads } from "./payloads";
 import { GROUPABLE_KINDS, renderNotification, type RenderedNotification } from "./render";
 import { isQuietHours } from "./time";
-import { canReceiveKind, isNotificationType, typeEnabledFor } from "./types";
+import { canReceiveKind, isNotificationType, NOTIFICATION_RULES, typeEnabledFor } from "./types";
 
 export type OutboxRow = typeof messengerOutbox.$inferSelect;
 
@@ -53,6 +58,12 @@ export const OUTBOX_PACING = {
   passBudgetMs: 20_000,
 } as const;
 
+/**
+ * Найбільше рядків, які прохід добирає до пар (прив'язка, вид-перелік), уже захоплених першим запитом (D7): обмежує
+ * записи журналу й оновлення одного проходу (бюджет 20 с), решта пачки — наступним проходом.
+ */
+export const OUTBOX_GROUP_EXTRA_MAX = 500;
+
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_MAX_MS = 30 * 60 * 1000;
 
@@ -67,6 +78,11 @@ export interface SenderDeps {
   ownerIds: ReadonlySet<string>;
   /** Транспорт для адреси чату (симулятор / Telegram) або null — доставити неможливо. */
   transportFor: (address: string) => MessengerTransport | null;
+  /**
+   * Чи підключено канал адреси зараз (Telegram — бот підключений на сторінці «Telegram»; симулятор — завжди). false →
+   * рядки skipped «bot_disconnected», транспорт не викликається. Типово — так.
+   */
+  connected?: (address: string) => boolean | Promise<boolean>;
   /** Чи дотримуватися темпу для адреси (Telegram — так; симулятор демо — ні). Типово — для всіх, крім "sim-…". */
   paced?: (address: string) => boolean;
   /** Час для записів у базі (типово new Date()). */
@@ -76,6 +92,8 @@ export interface SenderDeps {
   sleep?: (ms: number) => Promise<void>;
   batch?: number;
   passBudgetMs?: number;
+  /** Межа добору рядків пар-переліків (типово OUTBOX_GROUP_EXTRA_MAX; 0 — без добору). */
+  groupExtraMax?: number;
 }
 
 export interface SendResult {
@@ -112,6 +130,12 @@ export function classifySendError(e: unknown): SendErrorClass {
   return { code, retryAfterMs: null, permanent: /^api_4\d\d$/.test(code) && code !== "api_429" };
 }
 
+/** id рядків результату `update … returning id` (PGlite / node-postgres). */
+function returnedIds(result: unknown): string[] {
+  const r = result as { rows?: Array<{ id: string }> } | Array<{ id: string }>;
+  return (Array.isArray(r) ? r : (r.rows ?? [])).map((x) => String(x.id));
+}
+
 /** Захоплення готових рядків з орендою (паралельний відправник їх не візьме). */
 async function claimRows(db: DbOrTx, now: Date, batch: number): Promise<OutboxRow[]> {
   const leaseUntil = new Date(now.getTime() + OUTBOX_PACING.leaseMs);
@@ -125,10 +149,42 @@ async function claimRows(db: DbOrTx, now: Date, batch: number): Promise<OutboxRo
       for update skip locked
     )
     returning id`);
-  const r = result as unknown as { rows?: Array<{ id: string }> } | Array<{ id: string }>;
-  const ids = (Array.isArray(r) ? r : (r.rows ?? [])).map((x) => String(x.id));
+  const ids = returnedIds(result);
   if (ids.length === 0) return [];
   return db.select().from(messengerOutbox).where(inArray(messengerOutbox.id, ids)).orderBy(asc(messengerOutbox.createdAt), asc(messengerOutbox.id));
+}
+
+/**
+ * Добір (D7): для кожної пари (прив'язка, вид-перелік) серед захоплених — решта ГОТОВИХ рядків цієї пари (не більше maxExtra
+ * за прохід загалом), з тим самим FOR UPDATE SKIP LOCKED і орендою, що claimRows: рядки, взяті іншим відправником, або
+ * вже захоплені (оренда — next_attempt_at у майбутньому) сюди не потрапляють; відкладені (429, повтор) — теж.
+ */
+async function claimGroupRest(db: DbOrTx, claimed: readonly OutboxRow[], now: Date, maxExtra: number): Promise<OutboxRow[]> {
+  let left = Math.max(0, Math.floor(maxExtra));
+  if (left === 0) return [];
+  const leaseUntil = new Date(now.getTime() + OUTBOX_PACING.leaseMs);
+  const pairs = new Map<string, { linkId: string; kind: OutboxKind }>();
+  for (const r of claimed) if (GROUPABLE_KINDS.has(r.kind)) pairs.set(`${r.linkId}|${r.kind}`, { linkId: r.linkId, kind: r.kind });
+  const ids: string[] = [];
+  for (const { linkId, kind } of pairs.values()) {
+    if (left <= 0) break;
+    const result = await db.execute(sql`
+      update ${messengerOutbox} set next_attempt_at = ${leaseUntil.toISOString()}::timestamptz
+      where id in (
+        select id from ${messengerOutbox}
+        where status = 'pending' and next_attempt_at <= ${now.toISOString()}::timestamptz
+          and link_id = ${linkId}::uuid and kind = ${kind}
+        order by next_attempt_at, created_at
+        limit ${left}
+        for update skip locked
+      )
+      returning id`);
+    const got = returnedIds(result);
+    ids.push(...got);
+    left -= got.length;
+  }
+  if (ids.length === 0) return [];
+  return db.select().from(messengerOutbox).where(inArray(messengerOutbox.id, ids));
 }
 
 interface Group {
@@ -181,6 +237,11 @@ function skipReason(kind: OutboxKind, link: LinkRow | undefined, actor: Actor | 
 
 const OUTCOME: Readonly<Record<Exclude<FinalState, "deferred">, MessengerOutcome>> = { sent: "ok", skipped: "ignored", failed: "error" };
 
+/** Вид із сумами (правило типу amounts — лише типи власника): повідомлення з protect (огляд B3). */
+export function withAmounts(kind: OutboxKind): boolean {
+  return isNotificationType(kind) && NOTIFICATION_RULES[kind].amounts;
+}
+
 export async function sendOutboxBatch(deps: SenderDeps): Promise<SendResult> {
   const db = deps.db;
   const nowFn = deps.now ?? (() => new Date());
@@ -190,7 +251,11 @@ export async function sendOutboxBatch(deps: SenderDeps): Promise<SendResult> {
   const budget = deps.passBudgetMs ?? OUTBOX_PACING.passBudgetMs;
   const result: SendResult = { claimed: 0, sent: 0, failed: 0, skipped: 0, deferred: 0, messages: 0, pending: 0 };
 
-  const rows = await claimRows(db, nowFn(), Math.max(1, Math.min(deps.batch ?? MESSENGER_LIMITS.outboxBatch, MESSENGER_LIMITS.outboxBatch)));
+  const claimNow = nowFn();
+  const first = await claimRows(db, claimNow, Math.max(1, Math.min(deps.batch ?? MESSENGER_LIMITS.outboxBatch, MESSENGER_LIMITS.outboxBatch)));
+  const extra = first.length > 0 ? await claimGroupRest(db, first, claimNow, deps.groupExtraMax ?? OUTBOX_GROUP_EXTRA_MAX) : [];
+  // Хронологічний порядок (перелік у повідомленні — за моментом постановки в чергу).
+  const rows = [...first, ...extra].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   result.claimed = rows.length;
   if (rows.length > 0) {
     const policy = await loadBotPolicy(db);
@@ -233,6 +298,10 @@ export async function sendOutboxBatch(deps: SenderDeps): Promise<SendResult> {
       const reason = skipReason(group.kind, link, actor, policy, nowFn());
       if (reason !== null || !link) {
         await settle(group.rows, { status: "skipped", code: reason ?? "link_inactive" });
+        continue;
+      }
+      if (deps.connected && !(await deps.connected(link.address))) {
+        await settle(group.rows, { status: "skipped", code: "bot_disconnected" });
         continue;
       }
       const transport = deps.transportFor(link.address);
@@ -285,6 +354,7 @@ export async function sendOutboxBatch(deps: SenderDeps): Promise<SendResult> {
             kind: "message",
             html: rendered.html,
             ...(rendered.buttons?.length ? { buttons: rendered.buttons } : {}),
+            ...(withAmounts(group.kind) ? { protect: true } : {}),
             ...(isQuietHours(nowFn()) ? { silent: true } : {}),
           },
         ]);

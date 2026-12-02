@@ -12,8 +12,10 @@
  *   «Не змінено» (той самий вміст) — успіх. Інша відмова 400 (повідомлення видалене / недоступне — T46, з постійною
  *   клавіатурою — T72) → результат надсилається НОВИМ повідомленням (захищеним: невідомо, чи був захищений оригінал).
  * - document → sendDocument multipart (T61, T80 ≤ 50 МБ), підпис — HTML, обрізаний до 1024 (T82), protect_content.
- * - answer → answerCallbackQuery (T47, текст ≤ 200 — T78); delete → deleteMessage (T76: лише молодші за 48 год —
- *   відмову ігноруємо); typing → sendChatAction (T85 / T86). Ці три — «за можливості»: помилка API не зриває решту дій.
+ * - answer → answerCallbackQuery (T47, текст ≤ 200 — T78); delete → deleteMessage (T76: лише молодші за 48 год; відмова
+ *   400 + fallbackHtml → editMessageText цим текстом без кнопок — «🙈 Приховано.» замість даних, D5; документ так не
+ *   змінити — відмову лише журналюємо кодом); typing → sendChatAction (T85 / T86). Ці три — «за можливості»: помилка API
+ *   не зриває решту дій.
  * - 429 (T6): retry_after ≤ 5 с → очікування й одна повторна спроба; інакше помилка з error.retryAfter (черга).
  * Повертає в порядку дій id НОВИХ повідомлень, надісланих дією (як симулятор): message / document — id (останньої
  * частини); edit — null, якщо лише відредаговано, або id останнього нового повідомлення (запасне надсилання /
@@ -31,6 +33,7 @@ import type {
   MessengerTransport,
   OutAction,
   OutButton,
+  OutDelete,
   OutDocument,
   OutEdit,
   OutMessage,
@@ -146,7 +149,7 @@ export class TelegramTransport implements MessengerTransport {
         return null;
       }
       case "delete":
-        await this.bestEffort("delete", () => this.client.deleteMessage({ chat_id: chatId, message_id: action.messageId }));
+        await this.deleteOrHide(chatId, action);
         return null;
       case "typing":
         await this.bestEffort("typing", () => this.client.sendChatAction({ chat_id: chatId, action: action.action }));
@@ -154,8 +157,28 @@ export class TelegramTransport implements MessengerTransport {
     }
   }
 
+  /**
+   * deleteMessage; відмова 400 (T76: старше 48 год) і є fallbackHtml → той самий вміст замінюється цим текстом без
+   * кнопок (editMessageText без reply_markup). Документ так не змінити (теж 400) — лише код у журналі логера.
+   */
+  private async deleteOrHide(chatId: number, action: OutDelete): Promise<void> {
+    try {
+      await this.retry(() => this.client.deleteMessage({ chat_id: chatId, message_id: action.messageId }));
+      return;
+    } catch (e) {
+      if (!(e instanceof TelegramApiError)) throw e;
+      logger.warn("telegram.transport_ignored", { kind: "delete", code: e.code });
+      if (!isBadRequest(e) || !action.fallbackHtml) return;
+    }
+    const text = splitHtmlMessage(action.fallbackHtml, TELEGRAM_LIMITS.messageTextMax)[0];
+    if (!text) return;
+    await this.bestEffort("hide", () =>
+      this.client.editMessageText({ chat_id: chatId, message_id: action.messageId, text, parse_mode: "HTML", link_preview_options: NO_PREVIEW }),
+    );
+  }
+
   /** Дія «за можливості»: відмова / недоступність Telegram (після політики 429) лише журналюється кодом. */
-  private async bestEffort(kind: "answer" | "delete" | "typing", fn: () => Promise<unknown>): Promise<void> {
+  private async bestEffort(kind: "answer" | "delete" | "hide" | "typing", fn: () => Promise<unknown>): Promise<void> {
     try {
       await this.retry(fn);
     } catch (e) {
@@ -182,6 +205,11 @@ export class TelegramTransport implements MessengerTransport {
     }
 
     let parts = splitHtmlMessage(m.html, TELEGRAM_LIMITS.messageTextMax);
+    if (parts.length === 0) {
+      // Текст без видимих символів Telegram не прийме (400) — не надсилаємо, решта дій доставляється.
+      logger.warn("telegram.empty_text_skipped", { kind: "message" });
+      return null;
+    }
     if (markup.first && parts.length === 1) {
       const two = splitAtLastLineBreak(parts[0]!);
       if (two) parts = two;
@@ -218,6 +246,10 @@ export class TelegramTransport implements MessengerTransport {
     const inline = inlineKeyboard(e.buttons);
     const markup: InlineKeyboardMarkup | undefined = inline ? { inline_keyboard: inline } : undefined;
     const parts = splitHtmlMessage(e.html, TELEGRAM_LIMITS.messageTextMax);
+    if (parts.length === 0) {
+      logger.warn("telegram.empty_text_skipped", { kind: "edit" });
+      return null;
+    }
     try {
       await this.retry(() =>
         this.client.editMessageText({

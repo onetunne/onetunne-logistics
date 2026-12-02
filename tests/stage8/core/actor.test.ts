@@ -135,13 +135,15 @@ describe("messenger core: actor re-resolution and menu visibility (production mo
       expect(first.outcome).toBe("refused");
       expect(joined(first.actions)).toBe("Бот вимкнено власником.");
       expect(await lastJournal(env)).toMatchObject({ action: "policy.notice", outcome: "refused", linkId: ownerLink, kind: "command" });
-      // Протягом години — мовчки (і на кнопку теж), розділ не викликається.
+      // Протягом години — мовчки, розділ не викликається; натискання отримує лише ПОРОЖНЮ відповідь (D4: кнопка не «крутиться»).
       for (const e of [ev.text("1001"), ev.callback("o:m", 3), ev.command("menu")]) {
         const r = await processInbound(d, envelope(OWNER_CHAT, e));
-        expect(r).toMatchObject({ outcome: "refused", actions: [] });
+        expect(r).toMatchObject({ outcome: "refused", actions: e.kind === "callback" ? [{ kind: "answer", callbackId: e.callbackId }] : [] });
         expect(await lastJournal(env)).toMatchObject({ action: "policy.silent", linkId: ownerLink });
       }
-      expect(transport.sent(OWNER_CHAT)).toHaveLength(1);
+      expect(transport.sent(OWNER_CHAT).filter((a) => a.kind !== "answer")).toHaveLength(1);
+      expect(transport.sent(OWNER_CHAT).filter((a) => a.kind === "answer")).toEqual([expect.objectContaining({ kind: "answer" })]);
+      expect(transport.sent(OWNER_CHAT).find((a) => a.kind === "answer")).not.toHaveProperty("text");
       // Інший прив'язаний чат — своє сповіщення; дедуплікація працює як завжди.
       const upd = envelope(STAFF_CHAT, ev.command("menu"));
       expect(joined((await processInbound(d, upd)).actions)).toBe("Бот вимкнено власником.");

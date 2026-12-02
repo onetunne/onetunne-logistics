@@ -3,7 +3,8 @@
  * messenger_sim_messages (лише адреси "sim-…", CHECK у базі): повідомлення — новий рядок із номером у межах чату
  * (зростає, як message_id Telegram), редагування / видалення змінюють рядок, відповіді на кнопку з текстом — рядок
  * виду "answer" (сповіщення-підказка), документи — base64 у payload лише до 2 МБ (інакше опис із розміром і
- * "too_large"). Ніколи не звертається до мережі. Межі — ті самі числа, що в Telegram (§2).
+ * "too_large"). Видалення («🙈 Приховати») позначає рядок і стирає збережений вміст (текст, підпис, base64 файлу — B8).
+ * Ніколи не звертається до мережі. Межі — ті самі числа, що в Telegram (§2).
  */
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
@@ -119,10 +120,7 @@ export class SimulatorTransport implements MessengerTransport {
           ids.push(null);
           break;
         case "delete":
-          await this.db
-            .update(messengerSimMessages)
-            .set({ deletedAt: this.now() })
-            .where(and(eq(messengerSimMessages.address, address), eq(messengerSimMessages.messageId, a.messageId), isNull(messengerSimMessages.deletedAt)));
+          await this.delete(address, a.messageId);
           ids.push(null);
           break;
         default:
@@ -130,6 +128,29 @@ export class SimulatorTransport implements MessengerTransport {
       }
     }
     return ids;
+  }
+
+  /**
+   * Як deleteMessage: рядок позначено видаленим, а вміст (HTML повідомлення, підпис і base64 документа) стерто — у демо-базі
+   * не лишається прихованих персональних даних (B8). Кнопки, вид і постійна клавіатура лишаються (сторінка симулятора
+   * будує з них поточну клавіатуру й підписи натискань).
+   */
+  private async delete(address: string, messageId: number): Promise<void> {
+    const [row] = await this.db
+      .select()
+      .from(messengerSimMessages)
+      .where(and(eq(messengerSimMessages.address, address), eq(messengerSimMessages.messageId, messageId), isNull(messengerSimMessages.deletedAt)));
+    if (!row) return;
+    const p = row.payload;
+    const blanked: Record<string, unknown> = { ...p };
+    if ("html" in p) blanked.html = "";
+    if ("caption" in p) blanked.caption = null;
+    if ("data" in p) blanked.data = null;
+    if ("text" in p) blanked.text = "";
+    await this.db
+      .update(messengerSimMessages)
+      .set({ deletedAt: this.now(), payload: blanked })
+      .where(and(eq(messengerSimMessages.id, row.id), isNull(messengerSimMessages.deletedAt)));
   }
 
   /** Як editMessageText: текст і кнопки замінюються (без кнопок — клавіатура під повідомленням зникає). */

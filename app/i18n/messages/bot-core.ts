@@ -13,7 +13,7 @@ const messages: MessageModule = {
       "Щоб прив'язати Telegram: відкрийте застосунок → сторінка «Telegram» → «Прив'язати мій Telegram» і перейдіть за посиланням (або надішліть сюди /start з кодом). Код діє 10 хвилин і використовується один раз.",
     "bot.core.disabledByOwner": "Бот вимкнено власником.",
     "bot.core.accessDisabled": "Доступ до бота вимкнено. Зверніться до власника.",
-    "bot.core.staffNotAllowed": "Власник вимкнув бот для працівників.",
+    "bot.core.staffNotAllowed": "Власник вимкнув бота для працівників.",
     "bot.core.forbidden": "Немає прав для цієї дії.",
     "bot.core.ownerOnly": "Доступно лише власнику.",
     "bot.core.notFound": "Не знайдено.",
@@ -37,7 +37,7 @@ const messages: MessageModule = {
     "bot.common.next": "›",
     "bot.common.page": "Сторінка {page} з {pages}",
     "bot.common.hide": "🙈 Приховати",
-    "bot.common.hidden": "Приховано.",
+    "bot.common.hidden": "🙈 Приховано.",
 
     "bot.link.done": "✅ Telegram прив'язано. Роль: {role}.",
     "bot.link.alreadyLinked": "Цей чат уже прив'язано до вашого облікового запису.",
@@ -115,7 +115,7 @@ const messages: MessageModule = {
       "Дані доставки (ім'я, адреса, телефон) і документи з ними бот показує лише на ваш явний запит кнопкою, із забороною пересилання; таке повідомлення можна приховати. У сповіщеннях і списках персональних даних немає.",
     "bot.settings.pd.off":
       "Дані доставки в боті приховано (наприклад, «Індекс: 10•••»), документи з персональними даними не надсилаються — лише посилання на сторінку застосунку. У сповіщеннях і списках персональних даних немає.",
-    "bot.settings.pdOwnerHint": "Режим змінюється в застосунку: сторінка «Telegram» → політика бота.",
+    "bot.settings.pdOwnerHint": "Режим змінюється в застосунку: сторінка «Telegram» → «Правила бота».",
     "bot.settings.logoutButton": "🚪 Відв'язати цей чат",
     "bot.settings.logoutTitle": "Відв'язати цей чат?",
     "bot.settings.logoutConfirm":
@@ -130,7 +130,7 @@ const messages: MessageModule = {
   en: {
     "bot.core.private": "This bot is private: only ONE TUNNE Logistics staff can use it.",
     "bot.core.howToLink":
-      "To link Telegram: open the app → «Telegram» page → «Link my Telegram» and follow the link (or send /start with the code here). The code is valid for 10 minutes and works once.",
+      "To link Telegram: open the app → “Telegram” page → “Link my Telegram” and follow the link (or send /start with the code here). The code is valid for 10 minutes and works once.",
     "bot.core.disabledByOwner": "The bot is turned off by the owner.",
     "bot.core.accessDisabled": "Your access to the bot is turned off. Please contact the owner.",
     "bot.core.staffNotAllowed": "The owner has turned the bot off for staff.",
@@ -157,11 +157,11 @@ const messages: MessageModule = {
     "bot.common.next": "›",
     "bot.common.page": "Page {page} of {pages}",
     "bot.common.hide": "🙈 Hide",
-    "bot.common.hidden": "Hidden.",
+    "bot.common.hidden": "🙈 Hidden.",
 
     "bot.link.done": "✅ Telegram is linked. Role: {role}.",
     "bot.link.alreadyLinked": "This chat is already linked to your account.",
-    "bot.link.invalid": "The code is invalid or expired. Create a new code in the app on the «Telegram» page.",
+    "bot.link.invalid": "The code is invalid or expired. Create a new code in the app on the “Telegram” page.",
     "bot.link.chatTaken": "This chat is already linked to another user. Unlink it first (/logout).",
     "bot.link.staffNotAllowed": "The owner has turned off Telegram linking for staff.",
     "bot.link.actorInactive": "The account is deactivated. Please contact the owner.",
@@ -190,7 +190,7 @@ const messages: MessageModule = {
     "bot.menu.keyboard": "⌨️ The menu is on the keyboard below.",
     "bot.menu.orders": "📦 Orders",
     "bot.menu.waybills": "🚚 Waybills",
-    "bot.menu.stock": "🏭 Stock",
+    "bot.menu.stock": "🏭 Warehouse",
     "bot.menu.finance": "💰 Finance",
     "bot.menu.notify": "🔔 Notifications",
     "bot.menu.settings": "⚙️ Settings",
@@ -234,13 +234,13 @@ const messages: MessageModule = {
     "bot.settings.pd.on_request":
       "The bot shows delivery data (name, address, phone) and documents containing it only when you explicitly ask with a button, with forwarding disabled; such a message can be hidden. Notifications and lists contain no personal data.",
     "bot.settings.pd.off":
-      "Delivery data is hidden in the bot (for example, «Postcode: 10•••»), documents with personal data are not sent — only a link to the app page. Notifications and lists contain no personal data.",
-    "bot.settings.pdOwnerHint": "The mode is changed in the app: «Telegram» page → bot policy.",
+      "Delivery data is hidden in the bot (for example, “Postcode: 10•••”), documents with personal data are not sent — only a link to the app page. Notifications and lists contain no personal data.",
+    "bot.settings.pdOwnerHint": "The mode is changed in the app: “Telegram” page → “Bot rules”.",
     "bot.settings.logoutButton": "🚪 Unlink this chat",
     "bot.settings.logoutTitle": "Unlink this chat?",
     "bot.settings.logoutConfirm": "After unlinking, the bot will not answer in this chat until you link it again with a new code from the app.",
     "bot.settings.loggedOut": "The chat is unlinked.",
-    "bot.settings.loggedOutHint": "To use the bot again, create a code in the app on the «Telegram» page.",
+    "bot.settings.loggedOutHint": "To use the bot again, create a code in the app on the “Telegram” page.",
     "bot.settings.keyboardRemoved": "The bot keyboard has been removed.",
 
     "shopify.jobs.type.messenger.action": "Telegram bot background action (after a confirmation or a document request)",

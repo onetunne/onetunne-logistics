@@ -277,7 +277,7 @@ describe("notification sources (demo mode)", () => {
     expect((await pass(env, "demo", plus(t0, 5 * MIN_MS))).total).toBe(0);
   });
 
-  it("more events than the per-pass limit: the cursor stops at the last event read, the rest come next pass (none lost, none twice)", async () => {
+  it("more events than the per-pass limit: the cursor moves strictly past the last event read (end of its millisecond), the rest come next pass (none lost, none twice)", async () => {
     const t0 = nextDay();
     await pass(env, "demo", t0);
     const made: string[] = [];
@@ -286,11 +286,10 @@ describe("notification sources (demo mode)", () => {
     const first = await scanSource(db, "orders", plus(t0, MIN_MS), 3);
     expect(first.initialized).toBe(false);
     expect(first.events.map((e) => (e.payload as { orderId: string }).orderId)).toEqual(made.slice(0, 3));
-    expect(first.nextCursor!.getTime()).toBe(plus(t0, 3000).getTime());
+    expect(first.nextCursor!.getTime()).toBe(plus(t0, 3000).getTime() + 1);
     await db.update(messengerCursors).set({ cursorAt: first.nextCursor! }).where(eq(messengerCursors.source, "orders"));
     const second = await scanSource(db, "orders", plus(t0, MIN_MS), 3);
-    expect(second.events.map((e) => (e.payload as { orderId: string }).orderId)).toEqual(made.slice(2, 5));
-    // Решта рядків (крім уже записаних) — дедуплікація черги.
+    expect(second.events.map((e) => (e.payload as { orderId: string }).orderId)).toEqual(made.slice(3, 5));
     expect(new Set([...first.events, ...second.events].map((e) => e.dedupeKey)).size).toBe(5);
   });
 });

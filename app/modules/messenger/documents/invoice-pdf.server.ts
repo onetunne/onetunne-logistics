@@ -14,7 +14,9 @@
  * у нижньому колонтитулі — номер інвойсу й сторінка.
  *
  * Пакет (renderInvoicesPdf): один PDF на частину ≤ INVOICE_PDF_MAX_INVOICES інвойсів — кожен із нової сторінки, шрифти
- * спільні (файл малий). PDF містить персональні дані покупця — бот надсилає його лише на явний запит із protect.
+ * спільні (файл малий). Між інвойсами — поступка циклу подій (setImmediate): 50 інвойсів малюються ~1 с (на Render з
+ * 0,1 CPU — довше), а завдання бота працює у веб-процесі — інші запити не чекають на всю частину (фінальний огляд, D12).
+ * PDF містить персональні дані покупця — бот надсилає його лише на явний запит із protect.
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -392,9 +394,15 @@ async function loadFonts(): Promise<{ regular: Uint8Array; bold: Uint8Array }> {
   return { regular, bold };
 }
 
+/** Поступка циклу подій: інші запити (вебхук, сторінки) обробляються між інвойсами пакета. */
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 /**
  * Один PDF з кількома інвойсами (частина пакета, ≤ INVOICE_PDF_MAX_INVOICES): кожен інвойс — з нової сторінки,
- * шрифти вбудовано один раз (підмножина гліфів). Порожній або завеликий перелік — RangeError (помилка програміста).
+ * шрифти вбудовано один раз (підмножина гліфів); між інвойсами — поступка циклу подій. Порожній або завеликий перелік —
+ * RangeError (помилка програміста).
  */
 export async function renderInvoicesPdf(entries: readonly InvoicePdfEntry[]): Promise<Uint8Array> {
   if (entries.length === 0) throw new RangeError("invoice pdf: no invoices");
@@ -407,7 +415,10 @@ export async function renderInvoicesPdf(entries: readonly InvoicePdfEntry[]): Pr
     bold: await pdf.embedFont(bytes.bold, { subset: true }),
   };
   const w = new Writer(pdf, fonts);
-  for (const entry of entries) drawInvoice(w, entry);
+  for (const [i, entry] of entries.entries()) {
+    if (i > 0) await yieldToEventLoop();
+    drawInvoice(w, entry);
+  }
   const first = entries[0]!.invoice;
   pdf.setTitle(entries.length === 1 ? `${DOC_TITLE[first.type] ?? DOC_TITLE.commercial} ${first.number}` : "Commercial invoices");
   pdf.setCreator("ONE TUNNE Logistics");

@@ -109,6 +109,18 @@ function tokenize(html: string): Atom[] {
 }
 
 const atomLength = (a: Atom): number => (a.kind === "text" ? a.len : a.kind === "nl" ? 1 : 0);
+
+/** Чи атом — видимий непробільний символ (сутність — за її символом: &#32; — пробіл, &amp; — ні). */
+function isVisibleChar(a: Atom): boolean {
+  if (a.kind !== "text" || a.space) return false;
+  const m = a.raw.startsWith("&") ? ENTITY_RE.exec(a.raw) : null;
+  if (!m || (m[1] === undefined && m[2] === undefined)) return true;
+  const cp = m[1] !== undefined ? Number(m[1]) : Number.parseInt(m[2]!, 16);
+  return !(cp >= 0 && cp <= 0x10ffff && /^\s$/u.test(String.fromCodePoint(cp)));
+}
+
+/** Чи є в HTML хоч один видимий непробільний символ (Telegram не надсилає порожній текст і текст із самих пробілів). */
+const hasVisibleText = (atoms: readonly Atom[]): boolean => atoms.some(isVisibleChar);
 const lengthOf = (atoms: readonly Atom[]): number => atoms.reduce((sum, a) => sum + atomLength(a), 0);
 const serialize = (a: Atom): string => (a.kind === "nl" ? "\n" : a.raw);
 const join = (atoms: readonly Atom[]): string => atoms.map(serialize).join("");
@@ -200,11 +212,13 @@ function hardSplit(atoms: readonly Atom[], limit: number): string[] {
 /**
  * Поділ HTML-тексту на повідомлення, кожне ≤ limit видимих символів (T67). Ділиться лише на переносі рядка поза тегами;
  * перенос на межі частин не повторюється; порожні рядки на початку й у кінці частини відкидаються. Текст у межах ліміту
- * повертається без змін (один елемент).
+ * повертається без змін (один елемент). Порожньої частини чи частини з самих пробілів / тегів НІКОЛИ немає (D14):
+ * такі частини поділу відкидаються, а текст без жодного видимого символу дає [] (надсилати нічого).
  */
 export function splitHtmlMessage(html: string, limit: number = TELEGRAM_LIMITS.messageTextMax): string[] {
   if (!Number.isInteger(limit) || limit < 2) throw new RangeError("splitHtmlMessage: limit must be an integer ≥ 2");
   const atoms = tokenize(html);
+  if (!hasVisibleText(atoms)) return [];
   if (lengthOf(atoms) <= limit) return [html];
   const parts: string[] = [];
   let cur: Atom[][] = [];
@@ -235,19 +249,20 @@ export function splitHtmlMessage(html: string, limit: number = TELEGRAM_LIMITS.m
     }
   }
   flush();
-  return parts.length > 0 ? parts : [html];
+  return parts.filter((p) => hasVisibleText(tokenize(p)));
 }
 
 /**
  * Поділ на дві частини на ОСТАННЬОМУ переносі рядка поза тегами (для повідомлення, якому потрібні дві різні клавіатури:
- * у Telegram одне повідомлення має лише одну reply_markup — T71). null — переносу поза тегами немає.
+ * у Telegram одне повідомлення має лише одну reply_markup — T71). null — переносу поза тегами немає (або одна з частин
+ * була б без видимого тексту).
  */
 export function splitAtLastLineBreak(html: string): [string, string] | null {
   const lines = topLevelLines(tokenize(html));
   for (let k = lines.length - 1; k >= 1; k--) {
-    const head = lines.slice(0, k).map(join).join("\n");
-    const tail = lines.slice(k).map(join).join("\n");
-    if (htmlVisibleLength(head) > 0 && htmlVisibleLength(tail) > 0) return [head, tail];
+    const head = lines.slice(0, k);
+    const tail = lines.slice(k);
+    if (hasVisibleText(head.flat()) && hasVisibleText(tail.flat())) return [head.map(join).join("\n"), tail.map(join).join("\n")];
   }
   return null;
 }

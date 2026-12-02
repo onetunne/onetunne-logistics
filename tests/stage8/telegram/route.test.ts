@@ -1,12 +1,14 @@
 /**
  * Етап 8 (S8-1B): маршрут POST /telegram/webhook — docs/stage8-design.md §5.1: без TELEGRAM_BOT_TOKEN → 404 до будь-якої
- * обробки; GET → 405; робоче середовище без DATABASE_URL → 404 (telegram.enabled = false обробляє ядро); DEMO_MODE → демо-база;
- * ядро (processInbound S8-1A) підмінене. Справжнього Telegram і мережі немає.
+ * обробки (і GET, і POST — A2); з токеном GET → 405; робоче середовище без DATABASE_URL → 404 (telegram.enabled = false
+ * обробляє ядро); DEMO_MODE → демо-база; ядро не записало оновлення → 503 (D9); ядро (processInbound S8-1A) підмінене.
+ * Справжнього Telegram і мережі немає.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActionFunctionArgs } from "react-router";
 import routesConfig from "~/routes";
 import { webhookSecretFor } from "~/integrations/telegram/secret.server";
+import { InboundNotRecordedError } from "~/modules/messenger/errors.server";
 import { updateSetting } from "~/modules/settings/settings.server";
 import { TelegramTransport } from "~/modules/telegram/transport.server";
 import { createTestEnv, OWNER, type TestEnv } from "../../helpers";
@@ -82,10 +84,18 @@ describe("route registration", () => {
 });
 
 describe("POST /telegram/webhook", () => {
-  it("GET → 405", () => {
+  it("GET without TELEGRAM_BOT_TOKEN (or blank) → 404, the same as POST (A2); with a token → 405 (POST only)", () => {
+    for (const token of [undefined, "", "   "]) {
+      h.env = { ...h.env, DEMO_MODE: true, TELEGRAM_BOT_TOKEN: token };
+      const res = route.loader();
+      expect(res.status, JSON.stringify(token)).toBe(404);
+      expect(res.headers.get("Allow")).toBeNull();
+    }
+    h.env = { ...h.env, DEMO_MODE: true, TELEGRAM_BOT_TOKEN: TOKEN };
     const res = route.loader();
     expect(res.status).toBe(405);
     expect(res.headers.get("Allow")).toBe("POST");
+    expect(h.processInbound).not.toHaveBeenCalled();
   });
 
   it("no TELEGRAM_BOT_TOKEN (or blank) → 404 before any processing, even with a 'valid-looking' secret", async () => {
@@ -134,6 +144,18 @@ describe("POST /telegram/webhook", () => {
     expect(((await route.action(args(post(secret)))) as Response).status).toBe(200);
     expect(await webhook.loadTelegramCoreDeps(TOKEN)).not.toBeNull();
     expect(h.processInbound).toHaveBeenCalledTimes(1);
+  });
+
+  it("the core could not record the update → 503 (Telegram retries; a later duplicate is deduplicated) — D9", async () => {
+    h.env = { ...h.env, DEMO_MODE: true, TELEGRAM_BOT_TOKEN: TOKEN };
+    h.processInbound = vi.fn(async () => {
+      throw new InboundNotRecordedError(new Error("connection terminated"));
+    });
+    const { logger } = await import("~/lib/logger.server");
+    const error = vi.spyOn(logger, "error").mockImplementation(() => {});
+    expect(((await route.action(args(post(secret)))) as Response).status).toBe(503);
+    expect(error).toHaveBeenCalledWith("telegram.webhook_not_recorded", expect.objectContaining({ event: "command" }));
+    error.mockRestore();
   });
 
   it("the core throwing still yields 200 (Telegram must not retry forever)", async () => {

@@ -8,15 +8,22 @@
  * чату, ім'я / username, персональні дані, суми, текст помилки.
  *
  * Очищення (purgeMessenger, завдання messenger.purge): журнал — 180 днів; прострочені підтвердження → expired;
- * «завислі» executing (> 24 год) → failed; payload завершених підтверджень → {} через 24 год; черга (sent / skipped /
- * failed) — 30 днів; коди прив'язки (використані / відкликані / прострочені) — 7 днів.
+ * «завислі» executing (> 24 год) → failed (обидва — з очищеним payload); страховка для старих рядків: payload і його
+ * SHA-256 завершених підтверджень → {} / sha256("{}") через 24 год; черга (sent / skipped / failed) — 30 днів; коди
+ * прив'язки (використані / відкликані / прострочені) — 7 днів; відв'язані прив'язки — 180 днів після відв'язування
+ * (разом із їхніми підтвердженнями й чергою; журнал лишається без link_id); завершені завдання бота messenger.*
+ * (succeeded / failed / dead) у таблиці jobs — 7 днів (queued і running — ніколи).
+ *
+ * Payload підтвердження (B7 фінального огляду) очищується в ТІЙ САМІЙ інструкції, що перехід у завершений стан (done,
+ * failed, cancelled, expired): payload → {}, payload_sha256 → sha256("{}") — короткі введені значення (індекс,
+ * телефон) не відновити перебором хешу.
  */
-import { and, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, like, lt, ne, or, sql } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
-import { messengerConfirmations, messengerJournal, messengerLinkCodes, messengerOutbox } from "~/db/schema";
+import { jobs, messengerConfirmations, messengerJournal, messengerLinkCodes, messengerLinks, messengerOutbox } from "~/db/schema";
 import type { Actor } from "~/domain/permissions";
 import { logger } from "~/lib/logger.server";
-import { sha256Hex } from "~/modules/commands/journal.server";
+import { canonicalJson, sha256Hex } from "~/modules/commands/journal.server";
 import {
   ACTION_NAME_RE,
   JOURNAL_KINDS,
@@ -35,6 +42,20 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const STALE_EXECUTING_MS = DAY_MS;
 /** Скільки зберігаються використані / відкликані / прострочені коди прив'язки. */
 export const LINK_CODE_RETENTION_DAYS = 7;
+/** Скільки днів після відв'язування зберігається рядок прив'язки (B6 фінального огляду). */
+export const UNLINKED_LINK_RETENTION_DAYS = 180;
+/** Скільки днів зберігаються завершені завдання бота в таблиці jobs (D8 фінального огляду). */
+export const MESSENGER_JOB_RETENTION_DAYS = 7;
+/** Завершені стани завдань черги (queue.server.ts): лише їх очищення видаляє. */
+const FINISHED_JOB_STATUSES = ["succeeded", "failed", "dead"] as const;
+
+/** SHA-256 порожнього payload «{}» — payload_sha256 очищеного підтвердження (B7). */
+export const CLEARED_PAYLOAD_SHA256 = sha256Hex(canonicalJson({}));
+
+/** Стовпці очищеного payload підтвердження — у тій самій інструкції, що перехід у завершений стан (B7). */
+export function clearedPayloadColumns(): { payload: Record<string, unknown>; payloadSha256: string } {
+  return { payload: {}, payloadSha256: CLEARED_PAYLOAD_SHA256 };
+}
 
 /** Види рядків вхідних оновлень (без фонових дій і сповіщень) — для обмеження частоти з чату. */
 export const INBOUND_JOURNAL_KINDS: readonly JournalKind[] = JOURNAL_KINDS.filter((k) => k !== "job" && k !== "notification");
@@ -197,6 +218,15 @@ export interface MessengerPurgeResult {
   payloadsCleared: number;
   outbox: number;
   linkCodes: number;
+  /** Видалені відв'язані прив'язки (старші за UNLINKED_LINK_RETENTION_DAYS). */
+  links: number;
+  /** Видалені завершені завдання бота (старші за MESSENGER_JOB_RETENTION_DAYS). */
+  jobs: number;
+}
+
+/** Транзакція на Db або вкладена (savepoint) на Tx — обидва мають transaction(). */
+function inTransaction<T>(db: DbOrTx, fn: (tx: DbOrTx) => Promise<T>): Promise<T> {
+  return (db as { transaction: (cb: (tx: DbOrTx) => Promise<T>) => Promise<T> }).transaction(fn);
 }
 
 /** Щоденне очищення таблиць бота (§5.5). Повертає лічильники (без даних). */
@@ -204,23 +234,29 @@ export async function purgeMessenger(db: DbOrTx, now: Date): Promise<MessengerPu
   const journalCutoff = new Date(now.getTime() - MESSENGER_LIMITS.journalRetentionDays * DAY_MS);
   const journal = await db.delete(messengerJournal).where(lt(messengerJournal.at, journalCutoff)).returning({ id: messengerJournal.id });
 
-  // Непідтверджені після строку → expired (payload очиститься наступними проходами через 24 год).
+  // Непідтверджені після строку → expired; «завислі» виконання (процес упав посеред дії; завдання вже мертве або демо
+  // без обробника) → failed. Обидва переходи очищають payload у тій самій інструкції (B7).
   const expired = await db
     .update(messengerConfirmations)
-    .set({ status: "expired", resultCode: "expired", finishedAt: now, version: sql`${messengerConfirmations.version} + 1` })
+    .set({ status: "expired", resultCode: "expired", finishedAt: now, ...clearedPayloadColumns(), version: sql`${messengerConfirmations.version} + 1` })
     .where(and(eq(messengerConfirmations.status, "pending"), lt(messengerConfirmations.expiresAt, now)))
     .returning({ id: messengerConfirmations.id });
-  // «Завислі» виконання (процес упав посеред дії; завдання вже мертве або демо без обробника) → failed.
   const stale = await db
     .update(messengerConfirmations)
-    .set({ status: "failed", resultCode: "stale", finishedAt: now, version: sql`${messengerConfirmations.version} + 1` })
+    .set({ status: "failed", resultCode: "stale", finishedAt: now, ...clearedPayloadColumns(), version: sql`${messengerConfirmations.version} + 1` })
     .where(and(eq(messengerConfirmations.status, "executing"), lt(messengerConfirmations.createdAt, new Date(now.getTime() - STALE_EXECUTING_MS))))
     .returning({ id: messengerConfirmations.id });
+  // Страховка для рядків, завершених до B7 (payload або його хеш ще не очищено).
   const payloadCutoff = new Date(now.getTime() - MESSENGER_LIMITS.confirmationPayloadRetentionHours * HOUR_MS);
   const cleared = await db
     .update(messengerConfirmations)
-    .set({ payload: {} })
-    .where(and(lt(messengerConfirmations.finishedAt, payloadCutoff), sql`${messengerConfirmations.payload} <> '{}'::jsonb`))
+    .set(clearedPayloadColumns())
+    .where(
+      and(
+        lt(messengerConfirmations.finishedAt, payloadCutoff),
+        or(sql`${messengerConfirmations.payload} <> '{}'::jsonb`, ne(messengerConfirmations.payloadSha256, CLEARED_PAYLOAD_SHA256)),
+      ),
+    )
     .returning({ id: messengerConfirmations.id });
 
   const outboxCutoff = new Date(now.getTime() - MESSENGER_LIMITS.outboxRetentionDays * DAY_MS);
@@ -235,12 +271,34 @@ export async function purgeMessenger(db: DbOrTx, now: Date): Promise<MessengerPu
     .where(sql`coalesce(${messengerLinkCodes.usedAt}, ${messengerLinkCodes.revokedAt}, ${messengerLinkCodes.expiresAt}) < ${codeCutoff.toISOString()}::timestamptz`)
     .returning({ id: messengerLinkCodes.id });
 
+  // Відв'язані прив'язки (B6): підтвердження й черга видаляються каскадом, журнал лишається (link_id → null). Використаний
+  // код посилається на прив'язку (CHECK link_id) — такі коди видаляються першими, в одній транзакції з прив'язками.
+  const linkCutoff = new Date(now.getTime() - UNLINKED_LINK_RETENTION_DAYS * DAY_MS);
+  const purgedLinks = await inTransaction(db, async (tx) => {
+    const old = and(eq(messengerLinks.status, "unlinked"), lt(messengerLinks.unlinkedAt, linkCutoff));
+    const linkedCodes = await tx
+      .delete(messengerLinkCodes)
+      .where(inArray(messengerLinkCodes.linkId, tx.select({ id: messengerLinks.id }).from(messengerLinks).where(old)))
+      .returning({ id: messengerLinkCodes.id });
+    const links = await tx.delete(messengerLinks).where(old).returning({ id: messengerLinks.id });
+    return { links: links.length, codes: linkedCodes.length };
+  });
+
+  // Завершені завдання бота (D8): лише succeeded / failed / dead, старші за тиждень; queued і running не чіпаються.
+  const jobCutoff = new Date(now.getTime() - MESSENGER_JOB_RETENTION_DAYS * DAY_MS);
+  const oldJobs = await db
+    .delete(jobs)
+    .where(and(like(jobs.type, "messenger.%"), inArray(jobs.status, [...FINISHED_JOB_STATUSES]), lt(jobs.updatedAt, jobCutoff)))
+    .returning({ id: jobs.id });
+
   return {
     journal: journal.length,
     confirmationsExpired: expired.length,
     confirmationsStale: stale.length,
     payloadsCleared: cleared.length,
     outbox: outbox.length,
-    linkCodes: codes.length,
+    linkCodes: codes.length + purgedLinks.codes,
+    links: purgedLinks.links,
+    jobs: oldJobs.length,
   };
 }

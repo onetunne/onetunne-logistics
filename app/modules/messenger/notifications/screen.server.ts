@@ -1,7 +1,8 @@
 /**
  * Етап 8 (S8-3A): розділ бота «🔔 Сповіщення» (простір n, docs/stage8-design.md §7, §10) — для всіх прив'язаних:
  *  - n:m — типи, доступні актору, з перемикачами ✅ / ⬜ (n:t <тип> → updateNotificationPrefs з версією прив'язки — CAS;
- *    паралельна зміна → «налаштування щойно змінилися», екран із поточним станом);
+ *    паралельна зміна → «налаштування щойно змінилися», екран із поточним станом) і пояснення тихих годин (22:00–08:00
+ *    за Києвом, QUIET_HOURS: усі автоматичні сповіщення — без звуку; відповіді на команди — як завжди);
  *  - лише власник (може отримувати щоденний фінансовий звіт): n:time — час звіту (готові варіанти, «інший час» →
  *    покрокове введення ГГ:ХХ, REPORT_TIME_RE) і день звіту n:day today | yesterday.
  * Рішення про доступ — сервер (updateNotificationPrefs: недоступний тип / час звіту не власнику → ForbiddenError).
@@ -44,6 +45,8 @@ function homeReply(req: BotRequest, extra: OutAction[] = []): BotReply {
   const t = req.t;
   const eff = effectivePrefs(req.link.prefs, req.actor);
   const lines: string[] = [esc(t(eff.visible.length ? "bot.notify.intro" : "bot.notify.none"))];
+  // Тихі години (QUIET_HOURS, Київ; sender.server.ts) — для будь-якого виду черги, оцінюються в момент надсилання.
+  if (eff.visible.length > 0) lines.push(esc(t("bot.notify.quiet")));
   if (ownsReport(req)) {
     lines.push(kv(t("bot.notify.reportLabel"), t("bot.notify.reportValue", { time: eff.dailyReportTime, day: dayLabel(req, eff.dailyReportDay) })));
   }

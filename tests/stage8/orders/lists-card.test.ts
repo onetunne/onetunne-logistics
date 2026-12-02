@@ -3,11 +3,13 @@
  * категоріями), пошук за номером, картка й товари (docs/stage8-design.md §5.6, §8.1). Через справжнє ядро й симулятор
  * (PGlite; PostgreSQL — з TEST_DATABASE_URL). Перевіряє: 10 рядків на сторінку + «‹ ›», межі кнопок каналу, БЕЗ
  * персональних даних у списках і картці, номер накладної за політикою (on_request — повністю, off — «•••1234»),
- * кнопки картки за дозволами, працівник без problems.view (робочий режим), журнал (o.<дієслово>, ціль — замовлення).
+ * кнопки картки за дозволами («📄 Документи» — на кожній картці, E5), працівник без problems.view (робочий режим), журнал
+ * (o.<дієслово>, ціль — замовлення); «Нові» — без скасованих, імпорту й старих замовлень (як сповіщення, C6); перевірка
+ * персональних даних не плутає id (uuid) з фрагментом телефону (C §2).
  */
 import { and, desc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { messengerJournal, messengerLinks, orders, shipments } from "~/db/schema";
+import { auditLog, messengerJournal, messengerLinks, orders, shipments } from "~/db/schema";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
 import { processInbound } from "~/modules/messenger/core.server";
 import { validateOrderById } from "~/modules/orders/workflow.server";
@@ -27,6 +29,15 @@ import {
   setPolicy,
 } from "../core/helpers";
 import { buttonTexts, buttonsOf, expectNoPii, harness, plain, type BotChat, type OrdersHarness } from "./helpers";
+
+describe("expectNoPii (test helper)", () => {
+  it("ignores ids (uuid) that happen to contain a phone fragment, but still catches personal data", () => {
+    expect(() => expectNoPii("• #1001 · DE · Оплачено", "list")).not.toThrow();
+    expect(() => expectNoPii('[{"text":"#1001 · DE","callback":"o:c:15120000-aaaa-4bbb-8ccc-0000001512ab"}]', "buttons")).not.toThrow();
+    expect(() => expectNoPii("Телефон: +49 1512 3456789", "phone")).toThrow();
+    expect(() => expectNoPii("o:c:15120000-aaaa-4bbb-8ccc-000000000000 Berlin", "city next to an id")).toThrow();
+  });
+});
 
 describe("bot orders: lists, search, card", () => {
   let env: TestEnv;
@@ -209,7 +220,9 @@ describe("bot orders: lists, search, card", () => {
     expect(buttonTexts(m)).toEqual(
       expect.arrayContaining(["📋 Товари", "📍 Дані доставки", "✅ Перевірити", "✏️ Редагувати", "🚚 Створити накладну", "🔄 Синхронізувати з Shopify"]),
     );
-    expect(buttonTexts(m)).not.toContain("📄 Документи");
+    // «📄 Документи» — на кожній картці: власний PDF-інвойс застосунку є й без накладної (E5).
+    expect(buttonsOf(m)).toEqual(expect.arrayContaining([["📄 Документи", `w:doc:${await env.orderId("#1013")}`]]));
+    expect(m.buttons.length).toBeLessThanOrEqual(8);
   });
 
   it("card with a waybill: number in full only with personalData=on_request, last 4 characters when off", async () => {
@@ -237,6 +250,11 @@ describe("bot orders: lists, search, card", () => {
     expect(staffCard).toEqual(expect.arrayContaining(["📄 Документи", "📡 Відстеження"]));
     expect(staffCard).not.toContain("🔁 Переоформити");
     expect(staffCard).not.toContain("✖️ Скасувати накладну");
+    // Кнопка документів — рівно одна на будь-якій картці (без накладної, з накладною, відправлене).
+    for (const n of ["#1013", "#0998", "#1001"]) {
+      await owner.tap(`o:c:${await env.orderId(n)}`, null);
+      expect(buttonTexts(await owner.latest()).filter((t) => t === "📄 Документи"), n).toHaveLength(1);
+    }
   });
 
   it("card shows the delay kind (same rule as bulk filters): waiting for a waybill for more than 48 h", async () => {
@@ -289,6 +307,42 @@ describe("bot orders: lists, search, card", () => {
     } finally {
       await owner.tap("cfg:lang:uk", null);
     }
+  });
+
+  it("«New (24 h)» uses the new-order notification rule: no cancelled, no imported, no order placed > 3 days before it appeared", async () => {
+    const now = h.time.now();
+    const hour = 3600_000;
+    const insert = async (number: string, values: { status?: "paid" | "cancelled"; placedAt: Date; createdAt: Date }) => {
+      const [o] = await env.handle.db
+        .insert(orders)
+        .values({ source: "demo", orderNumber: number, status: values.status ?? "paid", currency: "EUR", subtotal: "10.00", total: "10.00", shipCountryCode: "DE", placedAt: values.placedAt, createdAt: values.createdAt })
+        .returning({ id: orders.id });
+      return o!.id;
+    };
+    await insert("#7801", { placedAt: new Date(now.getTime() - hour), createdAt: new Date(now.getTime() - hour) });
+    await insert("#7802", { status: "cancelled", placedAt: new Date(now.getTime() - hour), createdAt: new Date(now.getTime() - hour) });
+    // Імпорт старого замовлення: оформлене 10 діб тому, у застосунку — щойно.
+    await insert("#7803", { placedAt: new Date(now.getTime() - 240 * hour), createdAt: new Date(now.getTime() - hour) });
+    // Імпорт (аудит shopify.order_imported) свіжого замовлення — теж не «нове» (як сповіщення).
+    const imported = await insert("#7804", { placedAt: new Date(now.getTime() - 2 * hour), createdAt: new Date(now.getTime() - hour) });
+    await env.handle.db.insert(auditLog).values({ actorType: "system", actorId: "system", action: "shopify.order_imported", entityType: "order", entityId: imported, details: {} });
+    // Оформлене 2 доби тому й отримане зараз (у межах 3 діб) — нове.
+    await insert("#7805", { placedAt: new Date(now.getTime() - 48 * hour), createdAt: new Date(now.getTime() - hour) });
+
+    const seen: string[] = [];
+    let page = 0;
+    for (;;) {
+      await owner.tap(page === 0 ? "o:new" : `o:new:${page}`, null);
+      const m = await owner.latest();
+      seen.push(plain(m.html));
+      if (!buttonsOf(m).some(([t]) => t === "›")) break;
+      page++;
+    }
+    const all = seen.join("\n");
+    expect(all).toContain("#7801 · DE");
+    expect(all).toContain("#7805 · DE");
+    for (const n of ["#7802", "#7803", "#7804"]) expect(all, n).not.toContain(`${n} ·`);
+    expect(all).toContain("15 замовлень");
   });
 
   it("stale / forged buttons: bad id or extra args → «button is out of date» (nothing read)", async () => {

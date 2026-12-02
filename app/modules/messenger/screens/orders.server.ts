@@ -7,7 +7,8 @@
  * - o:num — точний пошук за номером (normalizeOrderNumber: 1001 / #1001); o:find — запит номера текстом (стан розмови).
  * - o:c — картка: номер, статус, країна, дата (Київ), кількість товарів, накладна (номер — повністю лише при
  *   personalData = on_request, інакше «•••1234»), відкриті проблеми (коди + короткі тексти без значень), затримка;
- *   кнопки — за дозволами й станом замовлення (сервер однаково перевіряє кожну дію).
+ *   кнопки — за дозволами й станом замовлення (сервер однаково перевіряє кожну дію); «📄 Документи» — на КОЖНІЙ картці
+ *   (власний інвойс застосунку є завжди; документи перевізника — лише зі створеною накладною; фінальний огляд, E5).
  * - o:it — товари (назва ≤ 40, варіант, кількість); o:dlv — дані доставки: off → замасковано, on_request → повністю,
  *   новим повідомленням із protect і «Приховати».
  * - o:chk — сухий прогін перевірки (нічого не змінює) → «Застосувати перевірку» → підтвердження order.validate.
@@ -381,20 +382,19 @@ function cardButtons(req: BotRequest, c: OrderCard): OutButton[][] {
   const o = c.order;
   const id = o.id;
   const rows: OutButton[][] = [[button(t("bot.orders.btn.items"), route(V.items, id)), button(t("bot.orders.btn.delivery"), route(V.delivery, id))]];
+  // Документи — на кожній картці: власний PDF-інвойс застосунку доступний завжди (w:doc сам показує, що є).
+  const documents = button(t("bot.orders.btn.documents"), encodeRoute(NS.waybills, VERBS.waybills.documents, id));
+  const tracking = button(t("bot.orders.btn.tracking"), encodeRoute(NS.waybills, VERBS.waybills.tracking, id));
   const editable = canEditData(o, c.active);
+  const s = c.active;
   if (editable) {
     rows.push([
       button(t("bot.orders.btn.check"), route(V.check, id)),
       ...(can(a, "orders.edit") ? [button(t("bot.orders.btn.edit"), route(V.editMenu, id))] : []),
     ]);
-    if (can(a, "waybills.create")) rows.push([button(t("bot.orders.btn.createWaybill"), encodeRoute(NS.waybills, VERBS.waybills.createOne, id))]);
-  }
-  const s = c.active;
-  if (s && s.status === "created") {
-    rows.push([
-      button(t("bot.orders.btn.documents"), encodeRoute(NS.waybills, VERBS.waybills.documents, id)),
-      button(t("bot.orders.btn.tracking"), encodeRoute(NS.waybills, VERBS.waybills.tracking, id)),
-    ]);
+    rows.push([...(can(a, "waybills.create") ? [button(t("bot.orders.btn.createWaybill"), encodeRoute(NS.waybills, VERBS.waybills.createOne, id))] : []), documents]);
+  } else if (s && s.status === "created") {
+    rows.push([documents, tracking]);
     const change: OutButton[] = [];
     if (can(a, "waybills.manage") && can(a, "waybills.create") && isReissuable(s, o.status)) {
       change.push(button(t("bot.orders.btn.reissue"), encodeRoute(NS.waybills, VERBS.waybills.reissue, s.id)));
@@ -404,7 +404,9 @@ function cardButtons(req: BotRequest, c: OrderCard): OutButton[][] {
     }
     if (change.length > 0) rows.push(change);
   } else if (!s && isShipped(o.status)) {
-    rows.push([button(t("bot.orders.btn.tracking"), encodeRoute(NS.waybills, VERBS.waybills.tracking, id))]);
+    rows.push([documents, tracking]);
+  } else {
+    rows.push([documents]);
   }
   if (can(a, "orders.edit")) rows.push([button(t("bot.orders.btn.sync"), route(V.resync, id))]);
   rows.push([backButton(t, homeRoute()), menuButton(t)]);

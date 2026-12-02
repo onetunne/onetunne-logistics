@@ -1,7 +1,8 @@
 /**
  * Етап 8 (S8-2A): спільні тексти екранів і дій розділів «Замовлення» й «Накладні» (docs/stage8-design.md §8.1, §8.2):
  * причини, з яких накладну не створено, відомі відмови сервісів (DomainError) — людським текстом без номерів накладних
- * і тексту перевізника, вид відстеження (стан, події; вільний текст перевізника — лише при personalData = on_request).
+ * і тексту перевізника, назва перевізника мовою прив'язки, вид відстеження (стан, події; вільний текст перевізника —
+ * лише при personalData = on_request і лише НОВИМ повідомленням із protect і «Приховати» — фінальний огляд, B2).
  *
  * Без бази й мережі (лише типи даних із запитів).
  */
@@ -13,8 +14,8 @@ import { DomainError, NotFoundError } from "~/lib/errors";
 import type { BlockedReason } from "~/modules/shipments/waybill.server";
 import { encodeRoute, NS, VERBS } from "../callbacks";
 import type { PersonalDataMode } from "../constants";
-import { bold, card, code, esc, formatDateKyiv, kv } from "../render";
-import type { ActionResult, OutButton } from "../types";
+import { bold, card, code, esc, formatDateKyiv, hideButton, kv } from "../render";
+import type { ActionResult, OutButton, OutMessage } from "../types";
 import type { TrackingView } from "./queries.server";
 import { shipmentStatusLabel, statusLabel, trackingStatusLabel, waybillNumberText } from "./view";
 
@@ -24,6 +25,15 @@ export const shipmentTarget = (id: string) => ({ targetType: "shipment" as const
 /** Кнопка «📦 Картка замовлення». */
 export function cardButton(t: TFunction, orderId: string): OutButton {
   return { text: t("bot.orders.btn.card"), callback: encodeRoute(NS.orders, VERBS.orders.card, orderId) };
+}
+
+/**
+ * Назва перевізника для тексту бота: переклад застосунку `waybills.carrierName.<код>` (як сторінка «Накладні»: тестовий
+ * перевізник — мовою прив'язки), інакше — назва адаптера (Nova Post, Nova Global). Фінальний огляд, E13.
+ */
+export function carrierLabel(t: TFunction, carrier: { code: string; displayName: string }): string {
+  const key = `waybills.carrierName.${carrier.code}`;
+  return hasKey(key) ? t(key) : carrier.displayName;
 }
 
 /**
@@ -134,6 +144,25 @@ export function trackingHtml(t: TFunction, locale: Locale, mode: PersonalDataMod
       ? [bold(t("bot.tracking.events")), ...events, mode === "on_request" ? null : esc(t("bot.tracking.eventsHidden"))].filter(Boolean).join("\n")
       : esc(t("bot.tracking.noEvents"));
   return `${card(title, lines)}\n\n${eventBlock}`;
+}
+
+/**
+ * Чи показує вид відстеження подробиці, що можуть бути персональними даними (лише при on_request): повний номер
+ * накладної, вільний текст перевізника («Статус перевізника»), місце й опис подій (напр. відділення одержувача).
+ */
+export function trackingShowsDetails(mode: PersonalDataMode, view: TrackingView): boolean {
+  const s = view.shipment;
+  if (mode !== "on_request" || !s) return false;
+  const filled = (v: string | null | undefined) => Boolean(v && v.trim());
+  return filled(s.waybillNumber) || filled(s.carrierStatusText) || view.events.some((e) => filled(e.location) || filled(e.description));
+}
+
+/**
+ * Вид відстеження з подробицями (trackingShowsDetails) — НОВЕ повідомлення з protect (заборона пересилання й
+ * збереження) і «🙈 Приховати», як дані доставки (§5.6): редагування наявного повідомлення protect не несе.
+ */
+export function protectedTrackingMessage(t: TFunction, html: string, buttons: OutButton[][]): OutMessage {
+  return { kind: "message", html: `${html}\n\n${esc(t("bot.tracking.protectNote"))}`, buttons: [...buttons, [hideButton(t)]], protect: true };
 }
 
 /** Кнопки відстеження: «Оновити» (активна створена накладна, waybills.create), картка замовлення. */

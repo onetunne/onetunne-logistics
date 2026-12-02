@@ -15,12 +15,16 @@
  *   як у масовій операції);
  * - bulk.waybills → confirmBulkOperation(…, { expectedKind: "waybills.create" }) (ціль журналу — bulk_operation: за нею
  *   сповіщення надсилає підсумок по завершенні);
- * - waybill.reissue / waybill.cancel (фоном) → reissueWaybill / cancelWaybillDetailed(…, { purpose: "correction" });
+ * - bulk.revalidate → confirmBulkOperation(…, { expectedKind: "orders.revalidate" }) — масова перевірка оплачених перед
+ *   накладними (w:all → «🔍 Перевірити оплачені»; фінальний огляд, C1); ціль журналу — так само bulk_operation;
+ * - waybill.reissue / waybill.cancel (фоном) → reissueWaybill(…, { trigger: "telegram" }) / cancelWaybillDetailed(…,
+ *   { purpose: "correction" }) (запаковане замовлення лишається «Запаковано» — текст про «Розпакувати» в застосунку);
  * - tracking.refresh (без підтвердження, фоном) → refreshShipmentTracking: читання статусу перевізника, як кнопка
- *   «Оновити» на сторінці замовлення (наслідки — ті самі, що в автоматичного опитування).
+ *   «Оновити» на сторінці замовлення (наслідки — ті самі, що в автоматичного опитування). Подробиці перевізника при
+ *   on_request — окремим повідомленням із protect і «Приховати» (фінальний огляд, B2).
  */
 import { z } from "zod";
-import { can } from "~/domain/permissions";
+import { can, type Actor } from "~/domain/permissions";
 import type { OrderStatus } from "~/domain/order-status";
 import { ConflictError } from "~/lib/errors";
 import { confirmBulkOperation } from "~/modules/bulk-operations/operations.server";
@@ -33,17 +37,19 @@ import { requestShopifyResync } from "~/modules/shopify-sync/pending-lines.serve
 import { refreshShipmentTracking } from "~/modules/tracking/tracking.server";
 import type { ShipmentRow } from "~/modules/orders/repository.server";
 import { encodeRoute, NS, VERBS } from "../callbacks";
-import { card, esc, kv } from "../render";
+import { button, card, esc, kv } from "../render";
 import type { ActionDefinition, ActionRequest, ActionResult, OutButton } from "../types";
 import { ORDER_ACTION, WAYBILL_ACTION } from "./names";
 import {
   blockedReasonText,
   cardButton,
   orderTarget,
+  protectedTrackingMessage,
   serviceErrorText,
   shipmentTarget,
   trackingButtons,
   trackingHtml,
+  trackingShowsDetails,
   withServiceErrors,
 } from "./present";
 import { loadOrderState, loadShipmentWithOrder, loadTrackingView } from "./queries.server";
@@ -332,6 +338,58 @@ export const BULK_WAYBILLS_ACTION: ActionDefinition<BulkPayload> = {
   },
 };
 
+/** Відмови підтвердження масової перевірки зі своїм текстом (решта — ті самі тексти, що в масового створення). */
+const REVALIDATE_REFUSAL_KEYS: ReadonlySet<string> = new Set(["forbidden", "busy"]);
+
+/** «🚚 Створити всі доступні» (w:all) — лише за дозволами масового створення накладних. */
+function createAllButtons(t: ActionRequest<unknown>["t"], actor: Actor): OutButton[][] {
+  return can(actor, "orders.bulk") && can(actor, "waybills.create")
+    ? [[button(t("bot.waybills.btn.createAll"), encodeRoute(NS.waybills, VERBS.waybills.createAll))]]
+    : [];
+}
+
+/**
+ * Масова перевірка оплачених замовлень (w:all → «🔍 Перевірити оплачені» → w:all:chk — перегляд orders.revalidate →
+ * одне підтвердження) — ставить операцію в чергу, як сторінка /bulk/orders.revalidate етапу 7. Ціль журналу —
+ * bulk_operation: за нею «насос» демо обробляє операцію, а сповіщення надсилає підсумок. Далі — «Створити всі доступні».
+ */
+export const BULK_REVALIDATE_ACTION: ActionDefinition<BulkPayload> = {
+  name: ORDER_ACTION.bulkRevalidate,
+  permissions: ["orders.view", "orders.bulk", "orders.edit"],
+  async: false,
+  parse: (p) => bulkPayload.parse(p),
+  execute: async (req) => {
+    const t = req.t;
+    const r = await confirmBulkOperation(req.ctx, { ...req.payload, expectedKind: "orders.revalidate" });
+    const menu: OutButton[][] = [[{ text: t("bot.waybills.title"), callback: encodeRoute(NS.waybills, VERBS.entry) }]];
+    if (!r.ok) {
+      const key = REVALIDATE_REFUSAL_KEYS.has(r.reason) ? `bot.waybills.checkPaid.refused.${r.reason}` : `bot.waybills.all.refused.${r.reason}`;
+      return {
+        html: card(t("bot.waybills.checkPaid.title"), [esc(t(key))]),
+        buttons: menu,
+        outcome: r.reason === "forbidden" ? "forbidden" : "refused",
+        code: `bulk.${r.reason}`,
+      };
+    }
+    const view = await getBulkOperationStatus(req.ctx, { operationId: r.operationId });
+    return {
+      html: card(t("bot.waybills.checkPaid.title"), [
+        esc(t("bot.waybills.checkPaid.queued", { count: view?.itemCount ?? 0 })),
+        esc(t("bot.waybills.checkPaid.queuedHint")),
+      ]),
+      buttons: [
+        [{ text: t("bot.waybills.bulk.open"), callback: encodeRoute(NS.waybills, VERBS.waybills.bulkStatus, r.operationId) }],
+        ...createAllButtons(t, req.actor),
+        ...menu,
+      ],
+      outcome: "ok",
+      code: "queued",
+      targetType: "bulk_operation",
+      targetId: r.operationId,
+    };
+  },
+};
+
 /** Причина, з якої нову накладну не створено під час переоформлення (ReissueBlockedNext / not_started). */
 function reissueNextText(req: ActionRequest<unknown>, next: Extract<ReissueResult, { kind: "cancelled_only" }>["next"]): string {
   const t = req.t;
@@ -370,7 +428,8 @@ export const REISSUE_ACTION: ActionDefinition<ShipmentPayload> = {
     return withServiceErrors(
       t,
       async () => {
-        const r = await reissueWaybill(req.ctx, shipment.id);
+        // Аудит переоформлення — з позначкою каналу (не «order_page»; фінальний огляд, C8).
+        const r = await reissueWaybill(req.ctx, shipment.id, { trigger: "telegram" });
         switch (r.kind) {
           case "reissued":
             return {
@@ -433,10 +492,14 @@ export const CANCEL_ACTION: ActionDefinition<ShipmentPayload> = {
         const r = await cancelWaybillDetailed(req.ctx, shipment.id, { purpose: "correction" });
         if (!r.transitioned) return { html: card(head, [esc(t("bot.waybills.cancel.already"))]), outcome: "ok", code: "already_cancelled", ...back };
         const { order } = await loadOrderState(req.ctx, orderId);
+        // Запаковане замовлення лишається «Запаковано» без накладної (сервіс повертає до «Очікує перевірки» лише
+        // waybill_created / awaiting_picking): виправлення й нова накладна — після «Розпакувати» (як сторінка замовлення).
+        const packed = order.status === "packed";
         return {
           html: card(head, [
             esc(t("bot.waybills.cancel.done")),
             kv(t("bot.orders.card.status"), statusLabel(t, order.status)),
+            packed ? esc(t("bot.waybills.cancel.packedResult")) : null,
             r.shopifyResync === "queued" ? esc(t("bot.waybills.cancel.shopifyResync")) : null,
           ]),
           outcome: "ok",
@@ -464,9 +527,23 @@ export const TRACKING_REFRESH_ACTION: ActionDefinition<ShipmentPayload> = {
     try {
       const summary = await refreshShipmentTracking(req.ctx, found.shipment.id);
       const view = await loadTrackingView(req.ctx, orderId);
+      const mode = req.policy.personalData;
+      const buttons = trackingButtons(t, req.actor, view);
+      if (trackingShowsDetails(mode, view)) {
+        // Подробиці перевізника (повний номер, місце подій) — НОВИМ повідомленням із protect; повідомлення про хід —
+        // лише короткий підсумок (редагування protect не несе).
+        return {
+          html: esc(t("bot.tracking.refreshedBelow", { updated: summary.updated })),
+          buttons: [[cardButton(t, orderId)]],
+          outcome: "ok",
+          code: "refreshed",
+          ...shipmentTarget(found.shipment.id),
+          extra: [protectedTrackingMessage(t, trackingHtml(t, req.locale, mode, view), buttons)],
+        };
+      }
       return {
-        html: trackingHtml(t, req.locale, req.policy.personalData, view, t("bot.tracking.refreshed", { updated: summary.updated })),
-        buttons: trackingButtons(t, req.actor, view),
+        html: trackingHtml(t, req.locale, mode, view, t("bot.tracking.refreshed", { updated: summary.updated })),
+        buttons,
         outcome: "ok",
         code: "refreshed",
         ...shipmentTarget(found.shipment.id),
@@ -479,7 +556,12 @@ export const TRACKING_REFRESH_ACTION: ActionDefinition<ShipmentPayload> = {
   },
 };
 
-export const ORDER_ACTIONS: readonly ActionDefinition[] = [erased(VALIDATE_ACTION), erased(UPDATE_FIELD_ACTION), erased(RESYNC_ACTION)];
+export const ORDER_ACTIONS: readonly ActionDefinition[] = [
+  erased(VALIDATE_ACTION),
+  erased(UPDATE_FIELD_ACTION),
+  erased(RESYNC_ACTION),
+  erased(BULK_REVALIDATE_ACTION),
+];
 export const WAYBILL_ACTIONS: readonly ActionDefinition[] = [
   erased(CREATE_WAYBILL_ACTION),
   erased(BULK_WAYBILLS_ACTION),

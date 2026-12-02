@@ -79,17 +79,38 @@ describe("messenger simulator", () => {
     expect(after.map((r) => r.messageId)).toEqual([3, 4]);
   });
 
-  it("edit replaces the text and the buttons (none → keyboard gone); delete marks the row; a deleted message is not edited", async () => {
+  it("edit replaces the text and the buttons (none → keyboard gone); delete marks the row AND blanks its content (B8); a deleted message is not edited", async () => {
     const t = new SimulatorTransport(env.handle.db);
-    await t.deliver("sim-test-3", [{ kind: "message", html: "before", buttons: [[{ text: "B", callback: "m:m" }]] }, { kind: "message", html: "second" }]);
+    await t.deliver("sim-test-3", [
+      { kind: "message", html: "before", buttons: [[{ text: "B", callback: "m:m" }]] },
+      { kind: "message", html: "Fictional Street 1, +49 000 0000", protect: true, buttons: [[{ text: "🙈 Приховати", callback: "m:hide" }]] },
+    ]);
     await t.deliver("sim-test-3", [{ kind: "edit", messageId: 1, html: "after" }]);
     let [first, second] = await listSimMessages(env.handle.db, "sim-test-3");
     expect(payloadOf(first!)).toMatchObject({ html: "after", buttons: [] });
     expect(first!.editedAt).not.toBeNull();
-    await t.deliver("sim-test-3", [{ kind: "delete", messageId: 2 }, { kind: "edit", messageId: 2, html: "ghost" }, { kind: "edit", messageId: 99, html: "none" }]);
+    await t.deliver("sim-test-3", [{ kind: "delete", messageId: 2, fallbackHtml: "🙈 Приховано." }, { kind: "edit", messageId: 2, html: "ghost" }, { kind: "edit", messageId: 99, html: "none" }]);
     [first, second] = await listSimMessages(env.handle.db, "sim-test-3");
     expect(second!.deletedAt).not.toBeNull();
-    expect(payloadOf(second!).html).toBe("second");
+    // Вміст стерто (у демо-базі не лишається прихованих даних); вид, захист і кнопки — як були (для подання чату).
+    expect(payloadOf(second!)).toMatchObject({ kind: "message", html: "", protect: true, buttons: [[{ text: "🙈 Приховати", callback: "m:hide" }]] });
+    expect(JSON.stringify(second!.payload)).not.toContain("Fictional Street");
+    // Повторне видалення того самого — нічого (рядок уже видалено).
+    const deletedAt = second!.deletedAt!.getTime();
+    await t.deliver("sim-test-3", [{ kind: "delete", messageId: 2 }]);
+    expect((await listSimMessages(env.handle.db, "sim-test-3"))[1]!.deletedAt!.getTime()).toBe(deletedAt);
+  });
+
+  it("deleting a document blanks its caption and the stored base64 (B8): nothing hidden stays downloadable", async () => {
+    const t = new SimulatorTransport(env.handle.db);
+    const [id] = await t.deliver("sim-test-5", [
+      { kind: "document", file: { name: "fictional-invoice.pdf", contentType: "application/pdf", bytes: new Uint8Array(64).fill(9) }, caption: "Інвойс #1001 · Fictional Name", protect: true, buttons: [[{ text: "🙈 Приховати", callback: "m:hide" }]] },
+    ]);
+    await t.deliver("sim-test-5", [{ kind: "delete", messageId: id! }]);
+    const [row] = await listSimMessages(env.handle.db, "sim-test-5");
+    expect(row!.deletedAt).not.toBeNull();
+    expect(payloadOf(row!)).toMatchObject({ kind: "document", caption: null, data: null, protect: true });
+    expect(JSON.stringify(row!.payload)).not.toContain("Fictional Name");
   });
 
   it("documents ≤ 2 MB are stored as base64; larger ones only as a «too_large» descriptor", async () => {

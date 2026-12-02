@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { webhookSecretFor } from "~/integrations/telegram/secret.server";
 import { logger } from "~/lib/logger.server";
 import type { CoreDeps } from "~/modules/messenger/core.server";
+import { InboundNotRecordedError } from "~/modules/messenger/errors.server";
 import type { InboundEnvelope, InboundResult, MessengerTransport } from "~/modules/messenger/types";
 import { TELEGRAM_CAPABILITIES } from "~/integrations/telegram/limits";
 import { TELEGRAM_WEBHOOK_MAX_BODY_BYTES, handleTelegramWebhook, type TelegramWebhookDeps } from "~/modules/telegram/webhook.server";
@@ -222,6 +223,22 @@ describe("handleTelegramWebhook: body and routing", () => {
     const h = harness({ loadDeps: vi.fn(async () => { throw new Error("database unavailable"); }) });
     expect((await handleTelegramWebhook(post(JSON.stringify(UPDATE), withSecret()), h.deps)).status).toBe(503);
     expect(h.processInbound).not.toHaveBeenCalled();
+  });
+
+  it("503 when the core could not record the update (InboundNotRecordedError — nothing processed): Telegram retries (D9)", async () => {
+    const error = vi.spyOn(logger, "error").mockImplementation(() => {});
+    const cause = Object.assign(new Error(`insert into messenger_journal failed for chat 111 bot${TOKEN}`), { code: "57P01" });
+    const failing = vi.fn(async (): Promise<InboundResult> => {
+      throw new InboundNotRecordedError(cause);
+    });
+    const h = harness({ processInbound: failing });
+    const res = await handleTelegramWebhook(post(JSON.stringify(UPDATE), withSecret()), h.deps);
+    expect(res.status).toBe(503);
+    expect(await res.text()).toBe("");
+    expect(failing).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith("telegram.webhook_not_recorded", { event: "command", errorType: "Error", errorCode: "57P01" });
+    const logged = JSON.stringify(error.mock.calls);
+    for (const v of ["/menu", "111", TOKEN, TOKEN_SECRET_PART, "messenger_journal"]) expect(logged).not.toContain(v);
   });
 
   it("ALWAYS 200 after the core ran, even if it threw (logged without request data or token)", async () => {

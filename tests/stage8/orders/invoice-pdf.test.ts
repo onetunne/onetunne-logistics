@@ -164,6 +164,41 @@ describe("invoice PDF (pdf-lib + DejaVu Sans)", () => {
     await expect(renderInvoicesPdf([...entries, entries[0]!])).rejects.toThrow(RangeError);
   });
 
+  it("a batch yields to the event loop between invoices (other requests are not blocked for the whole part; D12)", async () => {
+    // Лічильник «обертів» циклу подій: кожен setImmediate — один оберт. Без поступки всі інвойси малюються за один оберт.
+    let turn = 0;
+    let running = true;
+    const spin = () => {
+      turn++;
+      if (running) setImmediate(spin);
+    };
+    setImmediate(spin);
+    const drawnAt: number[] = [];
+    const entries = Array.from({ length: 5 }, (_, i) => {
+      const invoice = { ...fictionalInvoice(), number: `INV-${6000 + i}` };
+      let first = true;
+      return {
+        orderNumber: `#${6000 + i}`,
+        // Перше читання інвойсу — початок його малювання.
+        get invoice() {
+          if (first) {
+            first = false;
+            drawnAt.push(turn);
+          }
+          return invoice;
+        },
+      };
+    });
+    try {
+      const pdf = await PDFDocument.load(await renderInvoicesPdf(entries));
+      expect(pdf.getPageCount()).toBe(5);
+    } finally {
+      running = false;
+    }
+    expect(drawnAt).toHaveLength(5);
+    for (let i = 1; i < drawnAt.length; i++) expect(drawnAt[i], `invoice ${i + 1} drawn in a later event-loop turn`).toBeGreaterThan(drawnAt[i - 1]!);
+  });
+
   it("control characters and very long words in data do not break the layout", async () => {
     const invoice = fictionalInvoice();
     const odd: CommercialInvoice = {

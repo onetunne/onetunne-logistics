@@ -128,6 +128,7 @@ export async function receiveInput(req: BotRequest, state: ConversationState, te
         route: (r) => stockRoute(SV.receive, "st", r.variantId),
         onSingle: (r) => chooseStockItem(req, r.variantId),
         keepStateOnList: true,
+        stateOnNone: true,
       });
     }
     case STOCK_STEPS.rcvQty: {

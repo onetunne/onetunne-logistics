@@ -74,6 +74,7 @@ export async function newBatchInput(req: BotRequest, state: ConversationState, t
         route: (r) => stockRoute(SV.newBatch, "v", r.variantId),
         onSingle: (r) => chooseVariant(req, r.variantId),
         keepStateOnList: true,
+        stateOnNone: true,
       });
     }
     case STOCK_STEPS.nbQty: {

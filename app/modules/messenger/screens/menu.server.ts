@@ -60,10 +60,16 @@ export function mainMenuReply(req: Pick<BotRequest, "actor" | "t" | "caps">, int
   return { actions: [{ kind: "message", html, replyKeyboard: mainMenuKeyboard(req) }], journal: note("m.m") };
 }
 
-/** «🙈 Приховати»: видалити повідомлення з кнопкою (або замінити текстом «приховано», якщо видалення недоступне). */
+/**
+ * «🙈 Приховати»: видалити повідомлення з кнопкою (або замінити текстом «🙈 Приховано.», якщо видалення недоступне).
+ * Telegram не видаляє повідомлення, старші за 48 год (T76), — тоді транспорт замінює текст на fallbackHtml без кнопок
+ * (D5 / B9; документ так не змінити).
+ */
 async function hideMessage(req: BotRequest): Promise<BotReply> {
   if (req.event.kind === "callback" && req.messageId !== null) {
-    if (req.caps.supportsDelete) return { actions: [{ kind: "delete", messageId: req.messageId }], journal: note("m.hide") };
+    if (req.caps.supportsDelete) {
+      return { actions: [{ kind: "delete", messageId: req.messageId, fallbackHtml: esc(req.t("bot.common.hidden")) }], journal: note("m.hide") };
+    }
     if (req.caps.supportsEdit) return { actions: [{ kind: "edit", messageId: req.messageId, html: esc(req.t("bot.common.hidden")) }], journal: note("m.hide") };
   }
   return { actions: [{ kind: "answer", callbackId: "", text: req.t("bot.common.hidden") }], journal: note("m.hide", "ignored") };

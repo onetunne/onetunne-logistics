@@ -1,17 +1,24 @@
 /**
  * Етап 8 (S8-2A): відстеження й документи в боті (docs/stage8-design.md §5.6, §8.2, §8.4) — через справжнє ядро й
  * симулятор (PGlite; PostgreSQL — з TEST_DATABASE_URL), тестовий перевізник демо:
- * - відстеження: стан, події (вільний текст перевізника — лише при on_request), «Оновити» (демо — «не підтримує»);
+ * - відстеження: стан, події (вільний текст перевізника — лише при on_request і тоді НОВИМ повідомленням із protect і
+ *   «Приховати»; фінальний огляд, B2), «Оновити» (демо — «не підтримує»; перевізник із відстеженням — підсумок у
+ *   повідомленні про хід, подробиці — окремим захищеним повідомленням);
  * - документи замовлення: етикетка тестового перевізника (PDF, protect), власний PDF-інвойс (кирилиця — DejaVu,
- *   перевірка pdf-lib і карти ToUnicode), personalData = off → лише пояснення (і екран, і сама дія);
- * - документи черги пакування частинами: інвойси (один PDF на частину ≤ 50), етикетки (mergeCarrierLabels ≤ 25,
- *   пропущені — з причиною), «Наступні частини», межа розміру файлу каналу.
+ *   перевірка pdf-lib і карти ToUnicode) — і для замовлення без накладної (E5), personalData = off → лише пояснення (і
+ *   екран, і сама дія);
+ * - документи черги пакування: без номера частини — ЛИШЕ перегляд (кількість замовлень і частин, попередження про
+ *   персональні дані, кнопка «📤 Надіслати»; згадка в однині / питання — «не зрозумів»; B1 / C2); частинами: інвойси
+ *   (один PDF на частину ≤ 50), етикетки (mergeCarrierLabels ≤ 25, пропущені — з причиною), «Наступні частини», межа
+ *   розміру файлу каналу.
  */
 import { and, eq, inArray } from "drizzle-orm";
 import { PDFDocument } from "pdf-lib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { messengerJournal, orders, shipments, shipmentTrackingEvents } from "~/db/schema";
+import { messengerConfirmations, messengerJournal, orders, shipments, shipmentTrackingEvents } from "~/db/schema";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
+import { createCarrierRegistry } from "~/integrations/carriers";
+import type { CarrierAdapter, CarrierCapabilities, CreatedShipment, LookupResult, TrackingSnapshot } from "~/integrations/carriers/types";
 import { makeT } from "~/i18n";
 import { validateOrderById } from "~/modules/orders/workflow.server";
 import { createWaybill } from "~/modules/shipments/waybill.server";
@@ -23,6 +30,45 @@ import { DEMO_OWNER, DEMO_STAFF, setPolicy } from "../core/helpers";
 import { buttonTexts, buttonsOf, harness, pdfStreams, plain, toUnicodeHas, type BotChat, type OrdersHarness, type SimOut } from "./helpers";
 
 const docBytes = (m: SimOut) => new Uint8Array(Buffer.from(m.data ?? "", "base64"));
+const T_UK = makeT("uk");
+
+/** Вигаданий перевізник із відстеженням (у демо тестовий перевізник статусів через API не віддає). */
+class FictionalTrackingCarrier implements CarrierAdapter {
+  readonly code = "trk";
+  readonly displayName = "Fictional tracking carrier";
+  readonly mode = "test" as const;
+  readonly capabilities: CarrierCapabilities = {
+    rates: false,
+    availability: false,
+    createShipment: false,
+    updateShipment: false,
+    cancelShipment: false,
+    documents: false,
+    tracking: true,
+    returns: false,
+    findByReference: false,
+    referenceLookupAuthoritative: false,
+  };
+  async createShipment(): Promise<CreatedShipment> {
+    throw new Error("not used");
+  }
+  async findShipmentByReference(): Promise<LookupResult> {
+    return { found: false, authoritative: false };
+  }
+  async cancelShipment() {
+    return { cancelled: false };
+  }
+  async getTracking(numbers: string[]): Promise<TrackingSnapshot[]> {
+    return numbers.map((n) => ({
+      waybillNumber: n,
+      status: "created" as const,
+      carrierStatusCode: "1",
+      carrierStatusText: "Fictional pickup branch 7",
+      statusAt: new Date("2026-12-01T10:00:00Z"),
+      events: [{ status: "created" as const, code: "1", occurredAt: new Date("2026-12-01T10:00:00Z"), location: "Fictional city, branch 7", description: "Fictional parcel registered" }],
+    }));
+  }
+}
 
 describe("bot tracking and documents", () => {
   let env: TestEnv;
@@ -88,6 +134,22 @@ describe("bot tracking and documents", () => {
     expect(text).not.toContain("Fictional event 1"); // лише 5 останніх
     expect(text.match(/^• /gm)).toHaveLength(5);
     expect(buttonsOf(m)).toEqual(expect.arrayContaining([["🔄 Оновити", `w:trf:${s.id}`]]));
+    // Подробиці перевізника (місце подій — відділення одержувача, повний номер) — захищене повідомлення з «Приховати».
+    expect(m.protect).toBe(true);
+    expect(buttonsOf(m)).toEqual(expect.arrayContaining([["🙈 Приховати", "m:hide"]]));
+    expect(text).toContain("пересилання заборонено");
+    // Натискання з картки (є id повідомлення) — однаково НОВЕ повідомлення: картка не стає захищеною копією.
+    const card = await owner.tap(`o:c:${await env.orderId("#1001")}`, null);
+    expect(card.outcome).toBe("ok");
+    const cardMessage = await owner.latest();
+    const before = await owner.mark();
+    await owner.tap(`w:trk:${await env.orderId("#1001")}`, cardMessage.messageId);
+    const fresh = (await owner.since(before)).filter((x) => x.kind === "message");
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]!.protect).toBe(true);
+    expect(fresh[0]!.messageId).not.toBe(cardMessage.messageId);
+    await owner.tap("m:hide", fresh[0]!.messageId);
+    expect((await owner.message(fresh[0]!.messageId)).deleted).toBe(true);
 
     await setPolicy(env, { personalData: "off" });
     await owner.tap(`w:trk:${await env.orderId("#1001")}`, null);
@@ -96,6 +158,9 @@ describe("bot tracking and documents", () => {
     expect(text).not.toContain("Fictional");
     expect(text).not.toContain(s.waybillNumber!);
     expect(text).toContain("Місце й опис подій приховано");
+    // off — без подробиць, тож і без окремого захищеного повідомлення (як раніше).
+    expect(m.protect).toBe(false);
+    expect(buttonsOf(m).some(([, d]) => d === "m:hide")).toBe(false);
 
     await owner.tap(`w:trf:${s.id}`, m.messageId);
     const result = await owner.latest();
@@ -108,7 +173,60 @@ describe("bot tracking and documents", () => {
     await owner.tap("w:trk:1001", null);
     expect(plain((await owner.latest()).html)).toContain("📡 Відстеження #1001");
     await owner.tap(`w:trk:${await env.orderId("#1005")}`, null);
-    expect(plain((await owner.latest()).html)).toContain("Накладної ще немає");
+    const none = await owner.latest();
+    expect(plain(none.html)).toContain("Накладної ще немає");
+    // Без накладної подробиць немає — звичайне повідомлення (без protect і «Приховати»).
+    expect(none.protect).toBe(false);
+    expect(buttonsOf(none).some(([, d]) => d === "m:hide")).toBe(false);
+  });
+
+  it("«Refresh» with a carrier that tracks: on_request → short result in the progress message + details as a NEW protected message with «Hide»; off → one masked message", async () => {
+    const carrier = new FictionalTrackingCarrier();
+    const tracked = harness(env, { carriers: createCarrierRegistry([carrier, ...env.ctx().carriers.list()], "test"), time: h.time });
+    const chat = tracked.chat(owner.address);
+    // Уже передане перевізнику (не в черзі пакування — інші тести рахують чергу).
+    const [o] = await env.handle.db
+      .insert(orders)
+      .values({ source: "demo", orderNumber: "#7690", status: "in_transit", currency: "EUR", subtotal: "10.00", total: "10.00", shipCountryCode: "DE", placedAt: new Date() })
+      .returning({ id: orders.id });
+    const [s] = await env.handle.db
+      .insert(shipments)
+      .values({
+        orderId: o!.id,
+        carrierCode: "trk",
+        mode: "test",
+        status: "created",
+        carrierReference: "OT-TRK-7690",
+        waybillNumber: "TRK7690000123",
+        handedOverAt: new Date(),
+        createdBy: "test",
+      })
+      .returning({ id: shipments.id });
+
+    let mark = await chat.mark();
+    expect((await chat.tap(`w:trf:${s!.id}`, null)).outcome).toBe("ok");
+    let out = (await chat.since(mark)).filter((x) => x.kind === "message");
+    const progress = out.find((x) => !x.protect)!;
+    expect(plain((await chat.message(progress.messageId)).html)).toContain("подробиці нижче окремим повідомленням");
+    expect(plain((await chat.message(progress.messageId)).html)).not.toContain("Fictional");
+    const details = out.filter((x) => x.protect);
+    expect(details).toHaveLength(1);
+    const detailsText = plain(details[0]!.html);
+    expect(detailsText).toContain("📡 Відстеження #7690");
+    expect(detailsText).toContain("TRK7690000123");
+    expect(detailsText).toContain("Fictional pickup branch 7");
+    expect(detailsText).toContain("Fictional city, branch 7");
+    expect(buttonsOf(details[0]!)).toEqual(expect.arrayContaining([["🙈 Приховати", "m:hide"], ["🔄 Оновити", `w:trf:${s!.id}`]]));
+
+    await setPolicy(env, { personalData: "off" });
+    mark = await chat.mark();
+    expect((await chat.tap(`w:trf:${s!.id}`, null)).outcome).toBe("ok");
+    out = (await chat.since(mark)).filter((x) => x.kind === "message");
+    expect(out.every((x) => !x.protect)).toBe(true);
+    const masked = plain((await chat.message(out[0]!.messageId)).html);
+    expect(masked).toMatch(/✅ Статус перевірено у перевізника \(змін: \d+\)\./);
+    expect(masked).not.toContain("Fictional");
+    expect(masked).not.toContain("TRK7690000123");
   });
 
   it("documents menu: carrier kinds of the active waybill + own invoice; label → protected PDF (test carrier, 1 page)", async () => {
@@ -136,6 +254,20 @@ describe("bot tracking and documents", () => {
     expect(plain((await owner.message(progress.messageId)).html)).toContain("📄 Етикетка замовлення #1009 — нижче");
     const [job] = await env.handle.db.select().from(messengerJournal).where(and(eq(messengerJournal.kind, "job"), eq(messengerJournal.action, "doc.send"))).limit(1);
     expect(job).toMatchObject({ outcome: "ok", targetType: "order", targetId: id });
+  });
+
+  it("documents of an order WITHOUT a waybill: the menu still offers the app's own invoice (carrier documents — none yet)", async () => {
+    const id = await env.orderId("#1012");
+    await owner.tap(`w:doc:${id}`, null);
+    const menu = await owner.latest();
+    expect(plain(menu.html)).toContain("📄 Документи #1012");
+    expect(plain(menu.html)).toContain("Документів перевізника немає");
+    expect(buttonsOf(menu)).toEqual(expect.arrayContaining([["🧾 Інвойс (PDF застосунку)", `w:dl:${id}:own_invoice`]]));
+    expect(buttonsOf(menu).some(([, d]) => d === `w:dl:${id}:label`)).toBe(false);
+    const mark = await owner.mark();
+    await owner.tap(`w:dl:${id}:own_invoice`, menu.messageId);
+    const doc = (await owner.since(mark)).find((x) => x.kind === "document");
+    expect(doc).toMatchObject({ name: "invoice-1012.pdf", protect: true });
   });
 
   it("own invoice: A4 PDF from loadOrderInvoice with Cyrillic seller data (DejaVu embedded, ToUnicode has Cyrillic)", async () => {
@@ -189,10 +321,63 @@ describe("bot tracking and documents", () => {
     expect(bulk).toMatchObject({ outcome: "refused", code: "personal_data_off" });
   });
 
+  it("queue documents without a part number → PREVIEW only (orders, parts, personal-data note, «📤 Надіслати»); nothing is sent before the button; a bare mention is not a command", async () => {
+    const confirmations = async () => (await env.handle.db.select().from(messengerConfirmations)).length;
+    const before = await confirmations();
+    const mark = await owner.mark();
+    for (const data of ["w:inv", "w:lbl"]) expect((await owner.tap(data, null)).outcome, data).toBe("ok");
+    // Явний запит текстом — той самий перегляд; згадка в однині, питання чи скарга — «не зрозумів».
+    for (const phrase of ["Надішли всі інвойси", "інвойси", "скільки інвойсів", "send all invoices", "роздрукуй етикетки"]) {
+      expect((await owner.text(phrase)).outcome, phrase).toBe("ok");
+      expect(plain((await owner.latest()).html), phrase).toMatch(/(Інвойси|Етикетки) черги пакування/);
+    }
+    for (const phrase of ["що таке інвойс?", "інвойс неправильний", "the invoice is wrong", "етикетка порвалась", "label?"]) {
+      expect((await owner.text(phrase)).outcome, phrase).toBe("invalid");
+      expect(plain((await owner.latest()).html), phrase).toContain(T_UK("bot.core.notUnderstood"));
+    }
+    expect((await owner.since(mark)).filter((x) => x.kind === "document")).toHaveLength(0);
+    // Жодної відкладеної дії (startDeferredAction вставляє рядок messenger_confirmations) і жодного запуску doc.bulk_*.
+    expect(await confirmations()).toBe(before);
+    expect(await env.handle.db.select().from(messengerJournal).where(inArray(messengerJournal.action, ["doc.bulk_invoices", "doc.bulk_labels"]))).toHaveLength(0);
+
+    await owner.tap("w:inv", null);
+    const inv = await owner.latest();
+    let text = plain(inv.html);
+    expect(text).toContain("🧾 Інвойси черги пакування");
+    expect(text).toContain("Замовлень у черзі: 4");
+    expect(text).toContain("Частин (PDF): 1 (до 50 замовлень у частині)");
+    expect(text).toContain("персональні дані покупців");
+    expect(text).toContain("лише після натискання «📤 Надіслати»");
+    expect(buttonsOf(inv)).toEqual(expect.arrayContaining([["📤 Надіслати (1 частину)", "w:inv:0"]]));
+    await owner.tap("w:lbl", null);
+    const lbl = await owner.latest();
+    expect(plain(lbl.html)).toContain("🏷 Етикетки черги пакування");
+    expect(plain(lbl.html)).toContain("Частин (PDF): 1 (до 25 замовлень у частині)");
+    expect(buttonsOf(lbl)).toEqual(expect.arrayContaining([["📤 Надіслати (1 частину)", "w:lbl:0"]]));
+
+    // Порожня черга — коротке пояснення без кнопки надсилання.
+    const queued = await env.handle.db
+      .select({ id: orders.id, status: orders.status })
+      .from(orders)
+      .where(inArray(orders.status, ["waybill_created", "awaiting_picking", "packed"]));
+    expect(queued.length).toBeGreaterThan(0);
+    await env.handle.db.update(orders).set({ status: "delivered" }).where(inArray(orders.id, queued.map((q) => q.id)));
+    try {
+      expect((await owner.tap("w:inv", null)).outcome).toBe("refused");
+      const empty = await owner.latest();
+      text = plain(empty.html);
+      expect(text).toContain("У черзі пакування немає замовлень зі створеною накладною.");
+      expect(buttonsOf(empty).some(([, d]) => d.startsWith("w:inv:"))).toBe(false);
+    } finally {
+      for (const q of queued) await env.handle.db.update(orders).set({ status: q.status }).where(eq(orders.id, q.id));
+    }
+  });
+
   it("packing queue invoices: one PDF per part (≤ 50), one invoice per page, protected, caption with the part range", async () => {
     await owner.command("waybills");
-    const mark = await owner.mark();
     await owner.press("Інвойси черги пакування");
+    const mark = await owner.mark();
+    await owner.press("📤 Надіслати");
     const out = await owner.since(mark);
     const docs = out.filter((x) => x.kind === "document");
     expect(docs).toHaveLength(1);
@@ -230,8 +415,12 @@ describe("bot tracking and documents", () => {
       });
     }
     await owner.command("waybills");
-    const mark = await owner.mark();
     await owner.press("Етикетки черги пакування");
+    const preview = plain((await owner.latest()).html);
+    expect(preview).toContain("Замовлень у черзі: 27");
+    expect(preview).toContain("Частин (PDF): 2 (до 25 замовлень у частині)");
+    const mark = await owner.mark();
+    await owner.press("📤 Надіслати (2 частини)");
     const out = await owner.since(mark);
     const docs = out.filter((x) => x.kind === "document");
     expect(docs).toHaveLength(1);
@@ -255,7 +444,7 @@ describe("bot tracking and documents", () => {
     let out = await chat.since(mark);
     expect(out.filter((x) => x.kind === "document")).toHaveLength(0);
     expect(plain((await chat.latest()).html)).toContain("Документ завеликий для Telegram");
-    await chat.tap("w:inv", null);
+    await chat.tap("w:inv:0", null);
     out = await chat.since(mark);
     expect(out.filter((x) => x.kind === "document")).toHaveLength(0);
     expect(plain((await chat.latest()).html)).toContain("Частина 1 завелика для Telegram");
@@ -266,6 +455,8 @@ describe("bot tracking and documents", () => {
     expect(idsOfPart({ path: "picking/print?ids=bad,,x&docs=invoice" })).toEqual([]);
     const mark = await staff.mark();
     await staff.tap("w:inv", null);
+    expect((await staff.since(mark)).filter((x) => x.kind === "document")).toHaveLength(0);
+    await staff.press("📤 Надіслати");
     expect((await staff.since(mark)).filter((x) => x.kind === "document")).toHaveLength(1);
   });
 });

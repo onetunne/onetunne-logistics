@@ -162,6 +162,11 @@ export interface OutAnswer {
 export interface OutDelete {
   kind: "delete";
   messageId: number;
+  /**
+   * Якщо канал відмовився видаляти (Telegram — лише повідомлення, молодші за 48 год, T76): замінити текст повідомлення
+   * цим HTML (уже екранований) без кнопок. Документ так не змінити — тоді нічого (лише код у журналі логера).
+   */
+  fallbackHtml?: string;
 }
 
 /** Показати «друкує…» / «надсилає файл…» поки триває дія. */
@@ -254,6 +259,16 @@ export type ScreenHandler = (req: BotRequest, args: readonly string[]) => Promis
 export type StateInputHandler = (req: BotRequest, state: ConversationState, text: string) => Promise<BotReply>;
 
 /**
+ * Що чекає крок стану розмови (ядро, textInput — C3 фінального огляду):
+ * - "query" — запит / вибір (пошук товару, країна, номер для пошуку): фраза, яку розбір (interpreter) відносить до
+ *   ІНШОГО розділу, — навігація: стан скасовується, відкривається той розділ;
+ * - "value" — значення, яке людина вводить (поле доставки, кількість, дата, час): текст завжди отримує обробник стану.
+ * Номер замовлення окремим повідомленням («1001») завжди лишається обробнику стану: у кожному розділі число — можливе
+ * значення (номер у фінансах, кількість, час «2130», індекс, артикул).
+ */
+export type StateInputKind = "query" | "value";
+
+/**
  * Екран (розділ бота): простір імен у даних кнопок ("o" — замовлення, "w" — накладні, …), дієслова й обробник
  * тексту для власного стану розмови. Видимість у меню — requiredAny (будь-який із дозволів); сервери екранів однаково
  * перевіряють дозволи кожної дії (requirePermission наявних сервісів).
@@ -265,6 +280,11 @@ export interface Screen {
   ownerOnly?: boolean;
   verbs: Readonly<Record<string, ScreenHandler>>;
   onStateInput?: StateInputHandler;
+  /**
+   * Вид кроку стану (StateInputKind). Без цієї функції: "value", якщо екран зберіг у стані дані кроку (state.data не
+   * порожнє: замовлення й поле, позиція й кількість…), інакше "query".
+   */
+  stateInputKind?: (state: ConversationState) => StateInputKind;
 }
 
 /**

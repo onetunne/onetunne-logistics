@@ -18,6 +18,20 @@ import type { MessengerOutcome } from "./constants";
 /** Той самий шаблон, що CHECK result_code (messenger_confirmations, outbox). */
 export const RESULT_CODE_RE = /^[a-z][A-Za-z0-9_.]{0,79}$/;
 
+/**
+ * Ядро не змогло записати вхідне оновлення в журнал (збій бази ДО рядка messenger_journal — D9 фінального огляду):
+ * оновлення не оброблено й нічого не надіслано. Вебхук Telegram відповідає 503 — Telegram повторить доставку, а повтор
+ * після запису відсіче дедуплікація update_id. Після рядка журналу ядро цієї помилки не кидає (вебхук — завжди 200).
+ * Причина (cause) — лише для журналу логера (тип / код, без тексту).
+ */
+export class InboundNotRecordedError extends Error {
+  constructor(cause: unknown) {
+    super("messenger: the inbound update was not recorded");
+    this.name = "InboundNotRecordedError";
+    this.cause = cause;
+  }
+}
+
 export interface ErrorDescription {
   /** Звичайний текст (екранує той, хто вставляє в HTML). */
   text: string;

@@ -89,13 +89,22 @@ describe("bot orders: delivery data, edit, check, resync", () => {
     await owner.tap(`o:ed:${id}`, null);
     const menu = await owner.latest();
     expect(plain(menu.html)).toContain("Оберіть поле");
-    expect(buttonsOf(menu)).toEqual(expect.arrayContaining([["📮 Індекс", `o:edf:${id}:postalCode`], ["☎️ Контактний телефон", `o:edf:${id}:contactPhone`]]));
+    // Назви полів — як у картці доставки й застосунку (field.shipping.*: «Регіон / штат», «Поштовий індекс», «Телефон
+    // одержувача»; фінальний огляд, E12).
+    expect(buttonsOf(menu)).toEqual(
+      expect.arrayContaining([
+        ["📮 Поштовий індекс", `o:edf:${id}:postalCode`],
+        ["🗺 Регіон / штат", `o:edf:${id}:province`],
+        ["📞 Телефон одержувача", `o:edf:${id}:phone`],
+        ["☎️ Контактний телефон", `o:edf:${id}:contactPhone`],
+      ]),
+    );
     expect(menu.buttons.length).toBeLessThanOrEqual(8);
 
     const before = await orderRow("#1004");
     await owner.tap(`o:edf:${id}:postalCode`, menu.messageId);
     const prompt = await owner.last();
-    expect(plain(prompt.html)).toContain("Надішліть нове значення поля «Індекс»");
+    expect(plain(prompt.html)).toContain("Надішліть нове значення поля «Поштовий індекс»");
     expect(plain(prompt.html)).toContain("Зараз: —");
     expect(prompt.forceReply).toEqual({ placeholder: "Нове значення" });
     expect(prompt.protect).toBe(true);
@@ -105,7 +114,7 @@ describe("bot orders: delivery data, edit, check, resync", () => {
     await owner.text("69001");
     const confirm = await owner.last();
     const ct = plain(confirm.html);
-    expect(ct).toContain("Змінити «Індекс» у замовленні #1004?");
+    expect(ct).toContain("Змінити «Поштовий індекс» у замовленні #1004?");
     expect(ct).toContain("Було: —");
     expect(ct).toContain("Стане: 69001");
     expect(confirm.protect).toBe(true);
@@ -117,7 +126,7 @@ describe("bot orders: delivery data, edit, check, resync", () => {
     const r = await owner.tap(`cf:y:${cid}`, confirm.messageId);
     expect(r.outcome).toBe("ok");
     const result = plain((await owner.message(confirm.messageId)).html);
-    expect(result).toContain("✅ Збережено: Індекс");
+    expect(result).toContain("✅ Збережено: Поштовий індекс");
     expect(result).toContain("Статус: Очікує перевірки");
     expect(result).toContain("Shopify: демо");
     expect(await confirmation(cid)).toMatchObject({ status: "done", resultCode: "updated" });
@@ -221,7 +230,7 @@ describe("bot orders: delivery data, edit, check, resync", () => {
     const id = await env.orderId("#1009");
     await staff.tap(`o:edf:${id}:phone`, null);
     const prompt = await staff.last();
-    expect(plain(prompt.html)).toContain("Телефон отримувача");
+    expect(plain(prompt.html)).toContain("Телефон одержувача");
     await staff.command("cancel");
   });
 

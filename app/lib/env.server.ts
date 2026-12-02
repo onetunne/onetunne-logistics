@@ -37,6 +37,12 @@ const EnvSchema = z.object({
    * його немає. Без токена бот вимкнено: вебхук відповідає 404, сповіщення не надсилаються.
    */
   TELEGRAM_BOT_TOKEN: z.string().optional(),
+  /**
+   * Етап 8 (A1): публічна адреса web-сервісу на Render (https://<сервіс>.onrender.com) — Render задає її сам (R6), вручну
+   * не потрібно. Демо бере з неї адресу вебхука Telegram; адресу із запиту за проксі не бере (X-Forwarded-* надсилає клієнт).
+   * Робочий режим її не використовує (там SHOPIFY_APP_URL).
+   */
+  RENDER_EXTERNAL_URL: z.string().optional(),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema> & {

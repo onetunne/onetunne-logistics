@@ -6,8 +6,10 @@
  *   messenger.outbox на «зараз».
  * - messenger.outbox — відправник (sendOutboxBatch: ≤ 25 рядків за прохід, темп Telegram); поки лишаються рядки pending —
  *   наступний прохід через 30 с; черга порожня — завдання не плануються, доки messenger.notify знову не поставить його.
- * Транспорт — Telegram лише з TELEGRAM_BOT_TOKEN (deps.transport); без нього адреси Telegram недоставні (у черзу
- * нічого не пишеться, наявні рядки — failed «transport_unavailable»).
+ * Транспорт — Telegram лише з TELEGRAM_BOT_TOKEN (deps.transport) І підключеним ботом (сторінка «Telegram»,
+ * messenger_channel_state — огляд E2). Без токена адреси Telegram недоставні (у чергу нічого не пишеться, наявні рядки
+ * підключеного бота — failed «transport_unavailable»); бот відключено — у чергу нічого не пишеться (курсори → «зараз»:
+ * події цього періоду не надходять і після повторного підключення), наявні рядки — skipped «bot_disconnected».
  */
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "~/db/client.server";
@@ -20,7 +22,7 @@ import type { ServiceContext } from "~/server/types";
 import { MESSENGER_JOB } from "../jobs";
 import { isSimulatorAddress, SimulatorTransport } from "../simulator/transport.server";
 import type { MessengerTransport } from "../types";
-import { deliverableFor } from "./enqueue.server";
+import { telegramChannelConnected } from "./enqueue.server";
 import { runNotifyPass } from "./notify.server";
 import { sendOutboxBatch } from "./sender.server";
 
@@ -75,7 +77,8 @@ export function createNotificationJobHandlers(deps: NotificationJobDeps): JobHan
           ctx: { ...base, actor: SYSTEM_ACTOR },
           ownerIds: ownerIds(),
           now,
-          deliverable: deliverableFor(base.mode, telegram !== null),
+          // Доставність Telegram (токен І підключений бот, момент підключення) — runNotifyPass (telegramReach).
+          telegramTransport: telegram !== null,
         });
         if (pass.pending > 0) await ensureOutboxJob(deps.db, now);
       },
@@ -85,10 +88,13 @@ export function createNotificationJobHandlers(deps: NotificationJobDeps): JobHan
         const base = deps.baseCtx();
         const telegram = await deps.transport();
         let simulator: MessengerTransport | null = null;
+        // Стан підключення читається один раз за прохід і лише коли трапилася адреса Telegram.
+        let telegramConnected: Promise<boolean> | null = null;
         const r = await sendOutboxBatch({
           db: deps.db,
           mode: base.mode,
           ownerIds: ownerIds(),
+          connected: (address) => isSimulatorAddress(address) || (telegramConnected ??= telegramChannelConnected(base)),
           transportFor: (address) => {
             if (!isSimulatorAddress(address)) return telegram;
             if (base.mode !== "demo") return null;

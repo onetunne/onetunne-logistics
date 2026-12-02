@@ -3,7 +3,9 @@
  *
  * connectTelegramBot: getMe (T65, ім'я бота для посилання t.me/<бот> — T110) → setWebhook(<адреса>/telegram/webhook,
  * secret_token = HMAC від токена — T24, allowed_updates [message, callback_query] — T21, max_connections 4 — T20,
- * drop_pending_updates — T23) → setMyCommands (область all_private_chats, мови uk / ru → uk, en і типова → en — T57, T58,
+ * drop_pending_updates — T23: лише при першому підключенні або зміні адреси вебхука; повторне підключення тієї самої
+ * адреси, напр. після заміни токена, не скидає до 24 год оновлень, що чекають у Telegram — T8, D10) → setMyCommands
+ * (область all_private_chats, мови uk / ru → uk, en і типова → en — T57, T58,
  * T87) → setMyDescription / setMyShortDescription (T89) → messenger_channel_state + audit «telegram.connected».
  * disconnectTelegramBot: deleteWebhook(drop_pending_updates false) → стан очищено + audit «telegram.disconnected».
  * telegramStatus: стан без значення токена; за запитом власника — живу перевірку getWebhookInfo (T30–T32: лише кількість
@@ -190,7 +192,7 @@ export interface TelegramConnectResult {
 
 /**
  * Підключення бота (власник): перевірка токена, вебхук, команди, опис, стан і журнал. Повторне підключення безпечне
- * (setWebhook замінює попередній; стан оновлюється).
+ * (setWebhook замінює попередній; стан оновлюється; оновлення, що чекають, скидаються лише для нової адреси).
  */
 export async function connectTelegramBot(
   ctx: ServiceContext,
@@ -217,6 +219,12 @@ export async function connectTelegramBot(
     throw new DomainError("bot.telegram.setup.noUsername", 502);
   }
 
+  // Черга оновлень у Telegram скидається лише при першому підключенні (або після відключення) і при зміні адреси (D10).
+  const [previous] = await ctx.db
+    .select({ webhookUrl: messengerChannelState.webhookUrl })
+    .from(messengerChannelState)
+    .where(eq(messengerChannelState.channel, "telegram"));
+  const dropPendingUpdates = previous?.webhookUrl !== webhookUrl;
   try {
     await retry(() =>
       client.setWebhook({
@@ -224,7 +232,7 @@ export async function connectTelegramBot(
         secret_token: webhookSecretFor(token),
         allowed_updates: [...TELEGRAM_ALLOWED_UPDATES],
         max_connections: TELEGRAM_TRANSPORT_LIMITS.webhookMaxConnections,
-        drop_pending_updates: true,
+        drop_pending_updates: dropPendingUpdates,
       }),
     );
   } catch (e) {

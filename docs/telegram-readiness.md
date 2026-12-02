@@ -62,6 +62,7 @@
 | `order.resync` | повторно прочитати замовлення з Shopify (`requestShopifyResync`) | ✅ | `orders.view`, `orders.edit` | так | ні | S8-2A |
 | `waybill.create` | створити одну накладну (`createWaybill`; у робочому режимі — лише з дозволом власника на справжні накладні) | ✅ | `orders.view`, `waybills.create` | так | ні | S8-2A |
 | `bulk.waybills` | створити всі доступні накладні (масова операція етапу 7) | ✅ | `orders.view`, `orders.bulk`, `waybills.create` | так (одне на весь список) | ні | S8-2A |
+| `bulk.revalidate` | масова перевірка оплачених замовлень перед накладними — кнопка «🔍 Перевірити оплачені (N)» у «Створити всі доступні» (масова операція етапу 7 `orders.revalidate`, фільтр «Оплачено»; потім — знову «Створити всі доступні») | ✅ | `orders.view`, `orders.bulk`, `orders.edit` | так (одне на весь список) | ні | S8-2A (фінальний огляд) |
 | `waybill.reissue` | переоформити накладну (`reissueWaybill`) | ✅ | `orders.view`, `waybills.manage`, `waybills.create` | так | ні | S8-2A |
 | `waybill.cancel` | скасувати накладну (`cancelWaybillDetailed`) | ✅ | `orders.view`, `waybills.manage` | так | ні | S8-2A |
 | `tracking.refresh` | оновити стан відстеження в перевізника | ✅ | `orders.view`, `waybills.create` | ні (читання) | ні | S8-2A |

@@ -1,9 +1,9 @@
 /**
  * Етап 8 (S8-3A): один прохід сповіщень (завдання messenger.notify кожні 2 хв; у демо — крок «насоса» симулятора):
  * одержувачі → кожне джерело (курсор + перекриття) → черга → результати масових операцій, підтверджених у боті →
- * щоденні звіти власника. Без одержувачів (бот вимкнено, немає прив'язок, немає транспорту) курсори лише переводяться
- * на «зараз» — пізніше ввімкнений бот не надішле історію. Збій одного джерела не зупиняє інші (курсор цього джерела не
- * рухається — наступний прохід спробує ще раз).
+ * щоденні звіти власника. Без одержувачів (бот вимкнено, немає прив'язок, немає транспорту, бот ВІДКЛЮЧЕНО на сторінці
+ * «Telegram» — огляд E2) курсори лише переводяться на «зараз» — пізніше ввімкнений / підключений бот не надішле історію.
+ * Збій одного джерела не зупиняє інші (курсор цього джерела не рухається — наступний прохід спробує ще раз).
  */
 import { count, eq } from "drizzle-orm";
 import { runtimeErrorLogFields } from "~/db/client.server";
@@ -13,7 +13,7 @@ import { telegramBotToken } from "~/modules/telegram/setup.server";
 import type { ServiceContext } from "~/server/types";
 import { NOTIFICATION_SOURCES, type NotificationSource } from "../constants";
 import { runDailyReports } from "./daily-report.server";
-import { deliverableFor, enqueueEvents, loadRecipients, recipientsForKind } from "./enqueue.server";
+import { deliverableFor, enqueueEvents, loadRecipients, recipientsForKind, telegramReach, telegramSince } from "./enqueue.server";
 import { advanceCursor, fastForwardCursors, scanBulkResults, scanSource } from "./sources.server";
 import { typeForSource } from "./types";
 
@@ -22,8 +22,10 @@ export interface NotifyPassOptions {
   ctx: ServiceContext;
   ownerIds: ReadonlySet<string>;
   now?: Date;
-  /** Доставність адреси; типово — симулятор у демо, Telegram із TELEGRAM_BOT_TOKEN. */
+  /** Доставність адреси; типово — симулятор у демо, Telegram із транспортом (токеном) і підключеним ботом. */
   deliverable?: (address: string) => boolean;
+  /** Чи є транспорт Telegram (завдання — deps.transport); типово — задано TELEGRAM_BOT_TOKEN. */
+  telegramTransport?: boolean;
   /** Лише ці джерела (тести); типово — усі. */
   sources?: readonly NotificationSource[];
   /** Щоденні звіти (типово так). */
@@ -42,9 +44,11 @@ export interface NotifyPassResult {
 export async function runNotifyPass(opts: NotifyPassOptions): Promise<NotifyPassResult> {
   const db = opts.ctx.db;
   const now = opts.now ?? opts.ctx.now();
-  const deliverable = opts.deliverable ?? deliverableFor(opts.ctx.mode, Boolean(telegramBotToken()));
+  // Telegram — лише з транспортом І підключеним ботом; подія, старша за момент підключення, у Telegram не ставиться (E2).
+  const telegram = await telegramReach(opts.ctx, opts.telegramTransport ?? telegramBotToken() !== null);
+  const deliverable = opts.deliverable ?? deliverableFor(opts.ctx.mode, telegram.deliverable);
   const sources = opts.sources ?? NOTIFICATION_SOURCES;
-  const recipients = await loadRecipients(db, { mode: opts.ctx.mode, ownerIds: opts.ownerIds, deliverable, now });
+  const recipients = await loadRecipients(db, { mode: opts.ctx.mode, ownerIds: opts.ownerIds, deliverable, deliverableSince: telegramSince(telegram), now });
   const enqueued: NotifyPassResult["enqueued"] = {};
 
   for (const source of sources) {

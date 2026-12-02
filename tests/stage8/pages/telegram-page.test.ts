@@ -2,8 +2,10 @@
  * Етап 8 (S8-3B): сторінка «Telegram» (/demo|/app/telegram) — loader і дії (docs/stage8-design.md §5.2, §5.6, §6, §12):
  * - власник / працівник / «підроблений» працівник (роль staff із дозволами власника): що видно й що дозволено;
  * - значення токена й секрет вебхука НІКОЛИ не потрапляють у дані сторінки чи відповіді дій;
- * - підключення / відключення / жива перевірка — лише власник; адреса: робочий режим — SHOPIFY_APP_URL, демо — origin
- *   запиту (http → «потрібна адреса HTTPS», Telegram не викликається); підроблений Bot API через глобальний fetch;
+ * - підключення / відключення / жива перевірка — лише власник; адреса: робочий режим — SHOPIFY_APP_URL, демо локально
+ *   (без RENDER_EXTERNAL_URL і TRUST_PROXY) — origin запиту (http → «потрібна адреса HTTPS», Telegram не викликається);
+ *   справжнім ботом у демо керують лише з DEMO_PASSWORD (A1; проксі й підроблені X-Forwarded-* —
+ *   telegram-real-bot.test.ts); підроблений Bot API через глобальний fetch;
  * - політика бота з версією (конфлікт, недійсне значення, відмова працівнику);
  * - код прив'язки (лише в результаті дії, у базі — SHA-256), відмова працівнику при allowStaff = false;
  * - прив'язані облікові записи: вимкнути / ввімкнути (власник), «Відв'язати» (лише своє);
@@ -53,7 +55,17 @@ const page = await import("~/pages/telegram");
 const DEMO_URL = "http://localhost/demo/telegram";
 const DEMO_HTTPS_URL = "https://ot-demo.example.com/demo/telegram";
 const APP_URL = "https://ot-shop-test.example.com/app/telegram";
-const SAVED_ENV = { TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN, SHOPIFY_APP_URL: process.env.SHOPIFY_APP_URL, OWNER_SHOPIFY_USER_IDS: process.env.OWNER_SHOPIFY_USER_IDS };
+const SAVED_ENV = {
+  TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN,
+  SHOPIFY_APP_URL: process.env.SHOPIFY_APP_URL,
+  OWNER_SHOPIFY_USER_IDS: process.env.OWNER_SHOPIFY_USER_IDS,
+  RENDER_EXTERNAL_URL: process.env.RENDER_EXTERNAL_URL,
+  TRUST_PROXY: process.env.TRUST_PROXY,
+  DEMO_PASSWORD: process.env.DEMO_PASSWORD,
+  SESSION_SECRET: process.env.SESSION_SECRET,
+};
+/** Демо, закрите паролем (вигаданим): лише тоді власник демо керує справжнім ботом (A1). */
+const DEMO_WITH_PASSWORD = { DEMO_PASSWORD: "fictional-demo-password", SESSION_SECRET: "s".repeat(40) };
 
 let env: TestEnv;
 
@@ -101,7 +113,16 @@ afterAll(async () => {
 
 beforeEach(async () => {
   forbidRealFetch();
-  setEnv({ TELEGRAM_BOT_TOKEN: undefined, SHOPIFY_APP_URL: undefined, OWNER_SHOPIFY_USER_IDS: OWNER_SUB });
+  // Локальна розробка: без RENDER_EXTERNAL_URL, без TRUST_PROXY і без пароля демо.
+  setEnv({
+    TELEGRAM_BOT_TOKEN: undefined,
+    SHOPIFY_APP_URL: undefined,
+    OWNER_SHOPIFY_USER_IDS: OWNER_SUB,
+    RENDER_EXTERNAL_URL: undefined,
+    TRUST_PROXY: undefined,
+    DEMO_PASSWORD: undefined,
+    SESSION_SECRET: undefined,
+  });
   await resetTelegramTables();
 });
 
@@ -130,9 +151,9 @@ describe("loader: what each role sees", () => {
     });
   });
 
-  it("owner on an https demo address: the webhook preview is <origin>/telegram/webhook", async () => {
+  it("owner on an https demo address (local development: no RENDER_EXTERNAL_URL, no TRUST_PROXY): the preview is <origin>/telegram/webhook", async () => {
     as(DEMO_OWNER);
-    expect((await load(DEMO_HTTPS_URL)).connect).toEqual({ webhookUrl: "https://ot-demo.example.com/telegram/webhook" });
+    expect((await load(DEMO_HTTPS_URL)).connect).toEqual({ webhookUrl: "https://ot-demo.example.com/telegram/webhook", urlUnknown: false, block: null });
   });
 
   it("staff and a forged staff actor (owner permissions, role staff) see the same reduced page: no policy, no links, no webhook", async () => {
@@ -161,7 +182,7 @@ describe("loader: what each role sees", () => {
     as(SHOP_OWNER, "production");
     const data = await load("https://evil.example.com/app/telegram");
     expect(data.simulatorHref).toBeNull();
-    expect(data.connect).toEqual({ webhookUrl: "https://ot-shop-test.onrender.com/telegram/webhook" });
+    expect(data.connect).toEqual({ webhookUrl: "https://ot-shop-test.onrender.com/telegram/webhook", urlUnknown: false, block: null });
   });
 
   it("the token value and the webhook secret never reach the page data (token set, bot connected)", async () => {
@@ -200,13 +221,13 @@ describe("connect / disconnect / live check — owner only", () => {
     as(DEMO_OWNER);
     expect(await act({ intent: "connect" }, DEMO_HTTPS_URL)).toMatchObject({ ok: false, error: "bot.telegram.setup.noToken" });
     expect(await act({ intent: "check" }, DEMO_HTTPS_URL)).toMatchObject({ ok: false, error: "bot.telegram.setup.noToken" });
-    setEnv({ TELEGRAM_BOT_TOKEN: TOKEN });
+    setEnv({ TELEGRAM_BOT_TOKEN: TOKEN, ...DEMO_WITH_PASSWORD });
     expect(await act({ intent: "connect" }, DEMO_URL)).toMatchObject({ ok: false, error: "bot.telegram.setup.httpsRequired" });
     expect(fake.calls).toEqual([]);
   });
 
-  it("demo owner on https: getMe → setWebhook(<origin>/telegram/webhook, secret) → commands; warning when the bot can join groups", async () => {
-    setEnv({ TELEGRAM_BOT_TOKEN: TOKEN });
+  it("demo owner on https (password-protected demo, local development): getMe → setWebhook(<origin>/telegram/webhook, secret) → commands; warning when the bot can join groups", async () => {
+    setEnv({ TELEGRAM_BOT_TOKEN: TOKEN, ...DEMO_WITH_PASSWORD });
     const fake = fakeTelegramFetch({ canJoinGroups: true });
     as(DEMO_OWNER);
     const r = await act({ intent: "connect" }, DEMO_HTTPS_URL);
@@ -297,8 +318,8 @@ describe("linking code", () => {
     expect(JSON.stringify(rows)).not.toContain(code!.code);
     expect(JSON.stringify(await load())).not.toContain(code!.code);
 
-    // Бот підключено → посилання t.me з кодом (T110–T112).
-    setEnv({ TELEGRAM_BOT_TOKEN: TOKEN });
+    // Бот підключено → посилання t.me з кодом (T110–T112). Справжнім ботом у демо керують лише з паролем демо (A1).
+    setEnv({ TELEGRAM_BOT_TOKEN: TOKEN, ...DEMO_WITH_PASSWORD });
     fakeTelegramFetch();
     expect((await act({ intent: "connect" }, DEMO_HTTPS_URL)).ok).toBe(true);
     const second = await act({ intent: "createCode" });
@@ -373,6 +394,25 @@ describe("linked accounts and unlinking", () => {
     expect(await act({ intent: "enableLink", linkId: staffLink })).toMatchObject({ ok: true, message: "telegramPage.links.enabledDone" });
     expect(await act({ intent: "enableLink", linkId: staffLink })).toMatchObject({ ok: false, error: "telegramPage.error.linkNotFound" });
     expect(await act({ intent: "disableLink", linkId: "not-a-uuid" })).toMatchObject({ ok: false, error: "telegramPage.error.linkNotFound" });
+  });
+
+  it("E22: the owner cannot turn off their own access (server refuses; the row is marked «you»); a disabled own link can be turned on again", async () => {
+    const deps = makeDeps(env, { mode: "demo", transport: new RecordingTransport() });
+    const ownerLink = await linkChat(deps, DEMO_OWNER, "800000051");
+    const staffLink = await linkChat(deps, DEMO_STAFF, "800000052");
+    as(DEMO_OWNER);
+    expect(await act({ intent: "disableLink", linkId: ownerLink })).toMatchObject({ ok: false, intent: "disableLink", error: "telegramPage.links.ownDisableRefused" });
+    const [row] = await env.handle.db.select().from(messengerLinks).where(eq(messengerLinks.id, ownerLink));
+    expect(row?.status).toBe("active");
+    expect((await load()).links.find((l) => l.id === ownerLink)).toMatchObject({ me: true, status: "active" });
+    // Чужий рядок — як і раніше.
+    expect(await act({ intent: "disableLink", linkId: staffLink })).toMatchObject({ ok: true, message: "telegramPage.links.disabledDone" });
+
+    // Власну прив'язку вимкнуло щось інше (інший власник / сервіс) — сторінка дає «Увімкнути».
+    await env.handle.db.update(messengerLinks).set({ status: "disabled", disabledAt: new Date() }).where(eq(messengerLinks.id, ownerLink));
+    expect((await load()).links.find((l) => l.id === ownerLink)).toMatchObject({ me: true, status: "disabled" });
+    expect(await act({ intent: "enableLink", linkId: ownerLink })).toMatchObject({ ok: true, message: "telegramPage.links.enabledDone" });
+    expect((await load()).myLink).toMatchObject({ id: ownerLink, status: "active" });
   });
 
   it("«Unlink» removes only the actor's own active link", async () => {
