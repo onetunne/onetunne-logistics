@@ -129,7 +129,7 @@ export default function FinancePnlPage() {
             <EmptyState title={t("financeDashboard.pnlPage.empty")} />
           ) : (
             <Stack gap={3}>
-              <PnlTable rows={d.rows} currency={d.currency} profitLabel={d.profitLabel} t={t} locale={locale} compare={d.compare} lineHref={(line) => (line === "PR" ? null : `${base}&line=${line}#entries`)} />
+              <PnlTable rows={d.rows} currency={d.currency} profitLabel={d.profitLabel} t={t} locale={locale} compare={d.compare} lineHref={(line) => (line === "PR" ? null : `${base}&line=${line}#entries`)} completeness={d.completeness} />
               {d.figures.notCounted.orders > 0 ? (
                 <Text variant="body-sm" tone="subdued">
                   {t("financeDashboard.kpi.notCounted", { n: d.figures.notCounted.orders, amount: moneyText(d.figures.notCounted.netRevenue, d.currency, locale) })}

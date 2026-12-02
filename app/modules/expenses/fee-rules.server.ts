@@ -24,7 +24,7 @@ import { lockFinanceOperation, lockFinanceOrders } from "~/modules/finance/core/
 import { loadFinanceSettings } from "~/modules/finance/core/settings.server";
 import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
 import { createRateResolver, rateWindowOf } from "~/modules/fx/rate-for.server";
-import { testTransactionsCounted, transactionCounts } from "~/modules/order-finance/counted-transactions";
+import { sqlCountedTransaction, testTransactionsCounted, transactionCounts } from "~/modules/order-finance/counted-transactions";
 import { syncOrderFinance } from "~/modules/order-finance/sync.server";
 import { maskFreeTextNote } from "~/modules/privacy/notes";
 import { businessDayEnd, businessDayStart } from "~/modules/warehouse/dates";
@@ -343,6 +343,10 @@ async function paymentBases(
  * стовпці — ОДНІ Й ТІ САМІ замовлення (compared). Конвертація — rateFor (резолвер вікна): прогноз — за датою оплати,
  * факт — за fx_on запису; одне округлення на значення, потім сума. Значення без курсу — поза сумами (unconverted), а
  * замовлення — поза compared.
+ * Шлюзи замовлення (S5d, обмеження K1) — лише з транзакцій, що РАХУЮТЬСЯ (`sqlCountedTransaction`: SUCCESS і не тестова,
+ * або тестова в тестовому замовленні з includeTestOrders): поодинока тестова чи невдала транзакція на іншому шлюзі не
+ * робить звичайне замовлення «кількашлюзовим». Без жодної такої транзакції зі шлюзом — paymentGatewayNames замовлення
+ * (як запасний шлях покриття комісій WP4, fee-coverage.ts `uncoveredFeeGroups`). Запит той самий (жодного нового).
  */
 export async function feeForecastVsActual(
   ctx: Pick<ServiceContext, "db" | "actor" | "mode" | "now">,
@@ -364,7 +368,8 @@ export async function feeForecastVsActual(
       currency: orders.currency,
       shopifyTest: orders.shopifyTest,
       names: sql<string[]>`coalesce(${orderShopifyFinance.paymentGatewayNames}, '{}'::text[])`,
-      txGateways: sql<string[]>`coalesce(array(select distinct ${orderTransactions.gateway} from ${orderTransactions} where ${orderTransactions.orderId} = ${orders.id} and ${orderTransactions.gateway} is not null), '{}'::text[])`,
+      // Лише транзакції, що рахуються (спільне правило counted-transactions.ts, у SQL — sqlCountedTransaction).
+      txGateways: sql<string[]>`coalesce(array(select distinct ctx_t.gateway from ${orderTransactions} ctx_t where ctx_t.order_id = ${orders.id} and ctx_t.gateway is not null and ${sqlCountedTransaction("ctx_t", sql`${orders.shopifyTest}`, settings.includeTestOrders)}), '{}'::text[])`,
     })
     .from(orders)
     .leftJoin(orderShopifyFinance, eq(orderShopifyFinance.orderId, orders.id))
@@ -373,7 +378,8 @@ export async function feeForecastVsActual(
   const monthOf = new Map<string, string>();
   const withGateway: typeof orderRows = [];
   for (const o of orderRows) {
-    const gs = [...new Set([...(o.names ?? []), ...(o.txGateways ?? [])])].filter((g) => normalizeGateway(g));
+    const counted = [...new Set(o.txGateways ?? [])].filter((g) => normalizeGateway(g));
+    const gs = counted.length > 0 ? counted : [...new Set(o.names ?? [])].filter((g) => normalizeGateway(g));
     if (gs.length === 0) continue;
     gatewaysOf.set(o.id, gs);
     monthOf.set(o.id, monthStart(businessDate(o.placedAt)));

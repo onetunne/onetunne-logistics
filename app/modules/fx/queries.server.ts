@@ -138,6 +138,11 @@ export interface ManualRateVersion {
   affectedEntries: number | null;
   deltaReporting: string | null;
   reportingCurrency: string | null;
+  /**
+   * З історії змін (S5d, запит K2 3): версію додано на дату вже закритого місяця (`after.closedMonth = true` рядка
+   * `fx_rate`, S5c) — позначка «закритий місяць» у картці версій. false — звичайна версія або історії немає.
+   */
+  closedMonth: boolean;
 }
 
 /** Ручні курси з усіма версіями (новіші дати й версії першими). */
@@ -152,7 +157,7 @@ export async function listManualRateVersions(ctx: ViewCtx, filter: { currency?: 
     .orderBy(desc(fxRates.effectiveDate), fxRates.currency, desc(fxRates.version))
     .limit(Math.min(Math.max(filter.limit ?? 50, 1), 500));
   const changes = rows.length ? await listFinanceChanges(ctx, { entityType: "fx_rate", limit: 1000 }) : [];
-  const impact = new Map<string, { affectedEntries: number | null; deltaReporting: string | null; reportingCurrency: string | null }>();
+  const impact = new Map<string, { affectedEntries: number | null; deltaReporting: string | null; reportingCurrency: string | null; closedMonth: boolean }>();
   for (const ch of changes) {
     const after = (ch.after ?? null) as Record<string, unknown> | null;
     if (!after || after.source !== "manual" || ch.action === "void") continue;
@@ -162,6 +167,7 @@ export async function listManualRateVersions(ctx: ViewCtx, filter: { currency?: 
       affectedEntries: typeof after.affectedEntries === "number" ? after.affectedEntries : null,
       deltaReporting: typeof after.deltaReporting === "string" ? after.deltaReporting : null,
       reportingCurrency: typeof after.reportingCurrency === "string" ? after.reportingCurrency : null,
+      closedMonth: after.closedMonth === true,
     });
   }
   return rows.map((r) => {
@@ -180,6 +186,7 @@ export async function listManualRateVersions(ctx: ViewCtx, filter: { currency?: 
       affectedEntries: i?.affectedEntries ?? null,
       deltaReporting: i?.deltaReporting ?? null,
       reportingCurrency: i?.reportingCurrency ?? null,
+      closedMonth: i?.closedMonth ?? false,
     };
   });
 }

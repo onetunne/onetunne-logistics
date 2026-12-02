@@ -158,6 +158,11 @@ export async function action({ request }: ActionFunctionArgs): Promise<SettingsA
 
 type Data = ReturnType<typeof useLoaderData<typeof loader>>;
 
+/**
+ * Стилі сторінки. Таблиця прогнозу доставки за країнами (`.ot-fs-row`, S5d): телефон (< 480 px) — країна на всю ширину,
+ * під нею сума й валюта (порядок полів той самий, що в DOM, і для клавіатури), рядки розділено лінією; від 480 px — три
+ * колонки в рядок. Раніше на 320 px три колонки стискали вибір валюти до «U.».
+ */
 const CSS = `
 .ot-fs-grid{display:grid;gap:var(--ot-space-3);grid-template-columns:minmax(0,1fr)}
 @media (min-width:768px){.ot-fs-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -166,7 +171,11 @@ const CSS = `
 .ot-fs-fieldset{border:1px solid var(--ot-color-border);border-radius:8px;padding:var(--ot-space-3);margin:0;min-width:0;display:grid;gap:var(--ot-space-2)}
 .ot-fs-fieldset > legend{padding:0 var(--ot-space-1);font-weight:600}
 .ot-fs-checks{display:flex;flex-wrap:wrap;gap:var(--ot-space-2) var(--ot-space-4)}
-.ot-fs-row{display:grid;gap:var(--ot-space-2);grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1fr);align-items:end}
+.ot-fs-row{display:grid;gap:var(--ot-space-2);grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+.ot-fs-row > *{min-width:0}
+.ot-fs-row > :first-child{grid-column:1 / -1}
+@media (max-width:479.98px){.ot-fs-row:not(:last-child){padding-bottom:var(--ot-space-2);border-bottom:1px solid var(--ot-color-border)}}
+@media (min-width:480px){.ot-fs-row{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1fr)}.ot-fs-row > :first-child{grid-column:auto}}
 .ot-fs-change{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .ot-fs-actions{display:flex;flex-wrap:wrap;gap:var(--ot-space-3);align-items:center}
 `;

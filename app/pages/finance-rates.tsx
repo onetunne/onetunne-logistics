@@ -696,9 +696,21 @@ function VersionsCard({ data, t, locale }: SectionProps) {
               key: "state",
               header: t("financeFx.versions.state"),
               render: (r) => (
-                <Badge size="sm" tone={r.isCurrent ? "strong" : "neutral"}>
-                  {r.isCurrent ? t("financeFx.versions.current") : t("financeFx.versions.replaced")}
-                </Badge>
+                <span>
+                  <Badge size="sm" tone={r.isCurrent ? "strong" : "neutral"}>
+                    {r.isCurrent ? t("financeFx.versions.current") : t("financeFx.versions.replaced")}
+                  </Badge>
+                  {r.closedMonth ? (
+                    <>
+                      {" "}
+                      <span data-closed-month="">
+                        <Badge size="sm" tone="outline" title={t("financeFx.versions.closedMonthHelp")}>
+                          {t("financeFx.versions.closedMonth")}
+                        </Badge>
+                      </span>
+                    </>
+                  ) : null}
+                </span>
               ),
             },
             { key: "affected", header: t("financeFx.versions.affected"), align: "end", hideOnMobile: true, render: (r) => (r.affectedEntries === null ? "—" : String(r.affectedEntries)) },

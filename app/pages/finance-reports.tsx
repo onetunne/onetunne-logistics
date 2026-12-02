@@ -20,7 +20,7 @@ import { CompletenessBanner } from "~/components/finance/completeness-banner";
 import { FinanceTabs } from "~/components/finance/finance-tabs";
 import { formatDateRange, formatMonth, moneyText } from "~/components/finance/format-ui";
 import { KpiTile } from "~/components/finance/kpi-tile";
-import { PnlTable } from "~/components/finance-analytics/pnl-table";
+import { PnlTable, type PnlNoFactCounts } from "~/components/finance-analytics/pnl-table";
 import { AnalyticsStyles, RankList, StatTile, forecastText } from "~/components/finance-analytics/ui";
 import { useHref } from "~/components/shell";
 import { FINANCE_CHANGE_ACTIONS, FINANCE_CHANGE_ENTITY_TYPES, REPORT_KINDS, SNAPSHOT_SOURCES, type ReportKind, type SnapshotSource } from "~/domain/finance";
@@ -392,6 +392,16 @@ function limitationText(code: string, t: TFunction, locale: Locale): string {
   return t(key, { month: m[2] ? formatMonth(m[2], locale) : "" });
 }
 
+const countsObj = (v: unknown): Partial<Record<string, number>> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Partial<Record<string, number>>) : {});
+
+/**
+ * Лічильники «Немає даних» / ≈ прогноз за складником для маркера «немає факту» в «Разом» P&L (S5d, запит K3 1) — з повноти,
+ * що вже є в даних звіту (без нових запитів). Знімок — збережений JSON: не об'єкт → {} (маркер лише за ≈ прогнозом).
+ */
+function noFactCounts(c: ViewData["completeness"]): PnlNoFactCounts {
+  return { missingByComponent: countsObj(c.missingByComponent), forecastByComponent: countsObj(c.forecastByComponent) };
+}
+
 // Позначка демо — один банер сторінки (не дублюється в банері повноти).
 function ReportBody({ data, t, locale, ratesUsed, testId }: { data: ViewData; t: TFunction; locale: Locale; ratesUsed: number; testId: string }) {
   const cur = data.reportingCurrency;
@@ -452,7 +462,7 @@ function ReportBody({ data, t, locale, ratesUsed, testId }: { data: ViewData; t:
           <StatTile id="report-produced" title={t(financeLabelKeys.term("producedValue"))} value={moneyText(dec(mt.producedValue), cur, locale) === "—" ? null : moneyText(dec(mt.producedValue), cur, locale)} />
         </div>
         <Card title={t("financeReports.report.pnlTitle")}>
-          {empty ? <EmptyState title={t("financeReports.report.empty")} /> : <PnlTable rows={rows} currency={cur} profitLabel={data.profitLabel} t={t} locale={locale} />}
+          {empty ? <EmptyState title={t("financeReports.report.empty")} /> : <PnlTable rows={rows} currency={cur} profitLabel={data.profitLabel} t={t} locale={locale} completeness={noFactCounts(data.completeness)} />}
         </Card>
         <div className="ot-fa-split" data-testid="report-top">
           <Card title={t("financeReports.report.topProducts")}>
@@ -849,11 +859,41 @@ function ExportSection({ d, t }: SectionProps) {
 // Історія змін
 // ---------------------------------------------------------------------------------------------------------------
 
+/**
+ * Позначки й поля впливу — першими в «Історії змін» (S5d, запит K2 1; §8.9 «R1-00 / K2, R9-39»): PostgreSQL jsonb
+ * упорядковує ключі за довжиною, тож без явного порядку `closedMonth` курсу був видимий, а `rateVersion`, `affectedEntries`,
+ * `deltaReporting` — обрізані лімітом. Порядок тут — у переліку; далі змінені поля, потім незмінені (кожна група — за
+ * абеткою), тож показ не залежить від порядку ключів jsonb.
+ */
+const CHANGE_PRIORITY_KEYS = [
+  "closedMonth",
+  "status",
+  "isFinal",
+  "active",
+  "confirmed",
+  "netProfitEligible",
+  "rateVersion",
+  "affectedEntries",
+  "deltaReporting",
+  "reportingCurrency",
+  "deltaStock",
+  "deltaSales",
+  "difference",
+  "differenceCurrency",
+] as const;
+/** Скільки полів показати в рядку (решта — «… (+N)»). */
+export const CHANGE_TEXT_MAX_KEYS = 10;
+
 /** Стисле «було → стало» (ключі об'єкта; значення — як записано, без грошового форматування). */
-function changeText(before: Record<string, unknown> | null, after: Record<string, unknown> | null): string {
-  const keys = [...new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])].slice(0, 8);
+export function changeText(before: Record<string, unknown> | null, after: Record<string, unknown> | null): string {
   const v = (x: unknown) => (x === null || x === undefined ? "—" : typeof x === "object" ? JSON.stringify(x).slice(0, 80) : String(x).slice(0, 80));
-  return keys.map((k) => (before && k in before ? `${k}: ${v(before[k])} → ${v(after?.[k])}` : `${k}: ${v(after?.[k])}`)).join("; ");
+  const changed = (k: string) => !before || !after || !(k in before) || !(k in after) || JSON.stringify(before[k]) !== JSON.stringify(after[k]);
+  const priority = (k: string) => (CHANGE_PRIORITY_KEYS as readonly string[]).indexOf(k);
+  const rank = (k: string) => (priority(k) >= 0 ? priority(k) : CHANGE_PRIORITY_KEYS.length + (changed(k) ? 0 : 1));
+  const all = [...new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])].sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
+  const keys = all.slice(0, CHANGE_TEXT_MAX_KEYS);
+  const text = keys.map((k) => (before && k in before ? `${k}: ${v(before[k])} → ${v(after?.[k])}` : `${k}: ${v(after?.[k])}`)).join("; ");
+  return all.length > keys.length ? `${text}; … (+${all.length - keys.length})` : text;
 }
 
 function HistorySection({ d, t, locale }: SectionProps) {

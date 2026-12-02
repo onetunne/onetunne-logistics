@@ -101,6 +101,9 @@ describe("G15 — shipping statistics per waybill through real flows", () => {
     expect(s.forecastVsActual).toMatchObject({ forecast: e.forecast, actual: e.actual, delta: e.delta, meanAbsDeltaPct: e.meanAbsDeltaPct, overThreshold: e.overThreshold });
     expect(Object.fromEntries(Object.entries(s.forecastVsActual.byBasis).map(([k, v]) => [k, v.delta]))).toEqual(e.byBasis);
     expect(s.returns).toBe(e.returns);
+    // S5d (запит K2 4): пораховані вручну порівнювані накладні й різниця за країною та «лише кредит» — справжні потоки.
+    expect(Object.fromEntries(s.byCountry.map((c) => [c.country, { comparable: c.comparable, difference: c.difference, averageForecast: c.averageForecast }]))).toEqual(e.comparison);
+    expect(s.creditOnly).toEqual(e.creditOnly);
     // Паритет з моделлю — кожне поле, що є в обох.
     expect({ waybills: s.waybills, withActual: s.withActual, averageCost: s.averageCost, totalCost: s.totalCost, returns: s.returns, storage: s.storage, customsDuty: s.customsDuty }).toEqual({
       waybills: m.waybills,

@@ -9,10 +9,14 @@
  * завантажень, тож сервер із `--max-old-space-size=192` не падає від двох одночасних експортів.
  * Кожен експорт → audit_log `finance.exported {dataset, format, rows, truncated, fromDay, toDay}` — без сум і персональних
  * даних (дати — числами РРРРММДД: журнал маскує рядки цифр як телефони).
+ * «Пояснення» → «Стани» (S5d, запит K2 2): значення стовпця `state` САМЕ ЦЬОГО набору (DATASET_STATES; `shipping` —
+ * SHIPPING_EXPORT_STATES) — рядок на стан з поясненням uk/en (`financeReports.export.state.<набір>.<код>`, інакше
+ * `financeReports.export.state.<код>`); стан, що трапився у файлі, але не оголошений, теж пояснюється (не мовчить);
+ * набір замовлень — ще стани складників (`state_<складник>`, COMPONENT_STATES).
  */
 import type { ProfitLabel } from "~/domain/finance";
 import { COMPONENT_STATES } from "~/domain/finance";
-import { translate, type Locale } from "~/i18n";
+import { hasKey, translate, type Locale } from "~/i18n";
 import { DomainError } from "~/lib/errors";
 import { formatDateTime, formatIsoDate } from "~/lib/format";
 import { writeAudit } from "~/modules/audit/audit.server";
@@ -28,11 +32,12 @@ import {
   FINANCE_EXPORT_XLSX_MAX_ROWS,
   financeExportFileName,
   XLSX_CONTENT_TYPE,
+  type FinanceExportDataset,
   type FinanceExportFormat,
   type FinanceExportParams,
 } from "./export-contract";
-import { loadFinanceDataset, NBU_REFERENCE_URL, type DatasetResult } from "./export-datasets.server";
-import { buildXlsx, tableToCsv } from "./export-file.server";
+import { loadFinanceDataset, NBU_REFERENCE_URL, RETURNS_AMOUNT_CASES, SHIPPING_EXPORT_STATES, type DatasetResult } from "./export-datasets.server";
+import { buildXlsx, tableToCsv, type ExportTable } from "./export-file.server";
 
 export interface FinanceExportFile {
   dataset: FinanceExportParams["dataset"];
@@ -48,6 +53,57 @@ export interface FinanceExportFile {
 
 const ymd = (date: string) => Number(date.replace(/-/g, ""));
 
+/** Коди стовпця `state` наборів експорту; кожен має пояснення `financeReports.export.state.<код>` (uk/en). */
+export const EXPORT_STATE_CODES = ["actual", "partial", "forecast", "missing", "not_applicable", "credit_only", "converted", "no_rate", "omitted"] as const;
+export type ExportStateCode = (typeof EXPORT_STATE_CODES)[number];
+
+const PNL_STATES = ["actual", "partial", "forecast", "missing"] as const;
+const CONVERSION_STATES = ["converted", "no_rate"] as const;
+
+/**
+ * Значення стовпця `state` кожного набору — ті самі, що пишуть реалізації export-datasets.server.ts (`col("state", …)`);
+ * `shipping` — SHIPPING_EXPORT_STATES (новий стан там без пояснення тут не компілюється). Порожньо — набір без `state`
+ * (курси, рядки рахунків: там `match_status` / джерело). Книга для бухгалтерії — P&L + записи + витрати + курси.
+ */
+export const DATASET_STATES: Readonly<Record<FinanceExportDataset, readonly ExportStateCode[]>> = {
+  pnl: PNL_STATES,
+  accounting: [...PNL_STATES, ...CONVERSION_STATES],
+  entries: CONVERSION_STATES,
+  orders: ["actual", "forecast", "not_applicable", "no_rate", "missing"],
+  comparison: ["actual", "partial", "missing"],
+  shipping: SHIPPING_EXPORT_STATES,
+  invoice_lines: [],
+  expenses: CONVERSION_STATES,
+  partners: ["actual", "missing"],
+  partner_performance: ["actual", "partial", "no_rate"],
+  fx_rates: [],
+  returns: ["actual", "no_rate", "omitted"],
+  products: ["actual", "partial"],
+  countries: ["actual", "partial", "forecast", "missing"],
+  sales_dynamics: ["actual", "partial"],
+  logistics: ["actual", "forecast", "missing"],
+  automation: ["actual", "missing"],
+  forecast: ["forecast", "missing"],
+  inventory_valuation: ["actual", "partial", "missing"],
+};
+
+/** Набори зі стовпцями станів складників `state_<складник>` (значення — COMPONENT_STATES). */
+const COMPONENT_STATE_DATASETS: ReadonlySet<FinanceExportDataset> = new Set<FinanceExportDataset>(["orders"]);
+
+/** Значення стовпців `state` таблиць файлу (для пояснення станів, яких немає в DATASET_STATES). */
+export function presentStates(tables: ReadonlyArray<ExportTable<unknown>>): string[] {
+  const out = new Set<string>();
+  for (const table of tables) {
+    const col = table.columns.find((c) => c.key === "state");
+    if (!col) continue;
+    for (const row of table.rows) {
+      const v = col.value(row);
+      if (typeof v === "string" && v !== "") out.add(v);
+    }
+  }
+  return [...out];
+}
+
 /** Аркуш «Пояснення» (локалізовано): набір, період, валюта, назва прибутку, стани, округлення, курси, обмеження. */
 export function explanationLines(
   input: {
@@ -60,10 +116,19 @@ export function explanationLines(
     truncated: boolean;
     demo: boolean;
     includesTestOrders: boolean;
+    /** Значення стовпців `state` у файлі (presentStates) — неоголошені теж пояснюються. */
+    presentStates?: readonly string[];
   },
   locale: Locale,
 ): Array<[string, string]> {
   const t = (key: string, params?: Record<string, string | number>) => translate(locale, key, params);
+  const stateText = (code: string) => {
+    const own = `financeReports.export.state.${input.dataset}.${code}`;
+    if (hasKey(own)) return t(own);
+    const generic = `financeReports.export.state.${code}`;
+    if (hasKey(generic)) return t(generic, { max: RETURNS_AMOUNT_CASES });
+    return t("financeReports.export.notes.stateOther");
+  };
   const lines: Array<[string, string]> = [
     [t("financeReports.export.notes.title"), t(`financeReports.export.dataset.${input.dataset}`)],
     [t("financeReports.export.notes.datasetHelp"), t(`financeReports.export.datasetHelp.${input.dataset}`)],
@@ -79,7 +144,16 @@ export function explanationLines(
     lines.push([t("financeReports.export.notes.snapshots"), input.snapshotMonths.map((m) => formatIsoDate(m, locale).slice(3)).join(", ")]);
   }
   lines.push([t("financeReports.export.notes.missing"), t("financeReports.export.notes.missingText")]);
-  lines.push([t("financeReports.export.notes.states"), COMPONENT_STATES.map((s) => `${s} — ${t(financeLabelKeys.state(s))}`).join("; ")]);
+  const declared: readonly string[] = DATASET_STATES[input.dataset];
+  const states = [...declared, ...(input.presentStates ?? []).filter((s) => !declared.includes(s))];
+  if (states.length === 0) lines.push([t("financeReports.export.notes.states"), t("financeReports.export.notes.statesNone")]);
+  else {
+    lines.push([t("financeReports.export.notes.states"), t("financeReports.export.notes.statesIntro")]);
+    for (const code of states) lines.push([code, stateText(code)]);
+  }
+  if (COMPONENT_STATE_DATASETS.has(input.dataset)) {
+    lines.push([t("financeReports.export.notes.componentStates"), COMPONENT_STATES.map((s) => `${s} — ${t(financeLabelKeys.state(s))}`).join("; ")]);
+  }
   lines.push([t("financeReports.export.notes.forecast"), t("financeReports.export.notes.forecastText")]);
   lines.push([t("financeReports.export.notes.rounding"), t(financeLabelKeys.notice("rounding"))]);
   lines.push([t("financeReports.export.notes.rates"), t("financeReports.export.notes.ratesText")]);
@@ -144,6 +218,7 @@ async function buildExportFile(ctx: ServiceContext, params: FinanceExportParams,
           truncated,
           demo: ctx.mode === "demo",
           includesTestOrders: settings.includeTestOrders,
+          presentStates: presentStates(result.tables),
         },
         opts.locale,
       ),

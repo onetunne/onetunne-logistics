@@ -36,13 +36,19 @@
  *    дату без курсу лише додається (R1-00); партнери — «Нараховано (з коригуваннями)» = нараховано + коригування (R5-19);
  *    стовпець state P&L CSV перераховано з повноти (R9-38); товари в експорті без дублів (R6-21); суми не розриваються
  *    посеред числа на «Фінанси → Замовлення» при 1280/1024/820 (R9-35, посимвольне сканування).
+ *  - кроки S5c / S5d (частина `s5d`, у повному проході — серед кроків власника): «Разом» доставки P&L минулого місяця
+ *    лише з прогнозом — 0,00 і маркер «немає факту» ([data-nofact], з N або без); вкладка «Порівняння» без
+ *    `option value="none"`; суми налаштувань фінансів — кома (uk) / крапка (en); експорт `shipping` CSV — рядки «лише
+ *    кредит» / «платить отримувач» не `state=actual` з від'ємною вартістю; посилання чек-листа «Місяці» (курси блокують)
+ *    → картка «Курси, потрібні записам відкритих місяців» (`#needed-rates`).
  *
  * Використання: зібрати й запустити демо (`npm run demo` або `npm run build && npm run start:demo`), потім
  *   BASE_URL=http://localhost:3000 SCREENSHOTS_DIR=/tmp/e2e-stage6 node scripts/e2e-stage6.mjs
  *   (або `npm run test:e2e:stage6`). Знімки, завантажені файли й `e2e-stage6-report.json` — у SCREENSHOTS_DIR
  *   (не комітити). Код виходу 1, якщо є невдалі кроки. Потрібен пакет `playwright` з Chromium.
  * Налагодження: E2E_SKIP_PHONES=1 і E2E_SKIP_EN=1 пропускають телефони / англійську; E2E_TIMEOUT — мс на дію
- *   (типово 15000); E2E_ONLY=owner,widths,phones,en,staff — лише вибрані частини (скидання демо — завжди).
+ *   (типово 15000); E2E_ONLY=owner,widths,phones,en,staff,s5d — лише вибрані частини (скидання демо — завжди; `s5d` —
+ *   лише кроки S5c / S5d, вони ж входять в `owner`).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -1056,6 +1062,49 @@ try {
       await pageBasics(p, ck, "pnl line M");
     });
 
+  }
+
+  // S5c / S5d (запит K3 3): маркер «немає факту» P&L, варіанти «Порівняти з» вкладки «Порівняння», кома в сумах
+  // налаштувань. Тут — до імпорту рахунків нижче: доставка M1 лише з прогнозом (див. крок панелі «Структура витрат»).
+  if (part("owner") || part("s5d")) {
+    await step("S5d: P&L forecast-only shipping «Разом» 0,00 + «немає факту»; compare tab without «Без порівняння»; settings amounts uk 0,00 / en 0.00", D, p, async (ck) => {
+      await visit(p, "/demo/finance/pnl?period=lastMonth&currency=UAH", ck, { name: "pnl lastMonth" });
+      const g = p.locator('[data-testid="pnl-table"] tr[data-line="G"] td[data-col="total"]');
+      const gText = norm(await g.innerText().catch(() => ""));
+      const marker = g.locator("[data-nofact]");
+      const mText = norm(await marker.innerText().catch(() => ""));
+      ck(moneyText(gText) === 0n && (await marker.count()) === 1, `P&L ${mm(M1)}: forecast-only shipping (G) «Разом» 0,00 with one [data-nofact] marker («${gText}»)`);
+      // Без лічильників повноти — «немає факту (лише прогноз або немає даних)»; з ними (S5d, L1) — «… (N замовлень без
+      // рахунку перевізника)»: приймаємо обидва.
+      ck(/Немає даних/.test(mText) && /немає факту \((лише прогноз або немає даних|\d+ замовл\S* без рахунку перевізника)\)/.test(mText), `G marker: «Немає даних» + «немає факту (…)», with or without N («${mText}»)`);
+      // Маркер — лише біля «Разом» 0,00 (рядок із фактом ≠ 0 його не має).
+      const marked = await p.locator('[data-testid="pnl-table"] tr[data-line]').evaluateAll((trs) =>
+        trs.filter((tr) => tr.querySelector('td[data-col="total"] [data-nofact]')).map((tr) => ({ line: tr.getAttribute("data-line"), total: (tr.querySelector('td[data-col="total"]')?.textContent ?? "").replace(/\s+/g, " ").trim() })),
+      );
+      const wrong = marked.filter((r) => moneyText(r.total) !== 0n);
+      ck(marked.length >= 1 && wrong.length === 0, `every marked line has «Разом» 0,00 (${marked.map((r) => r.line).join(", ")}${wrong.length ? `; wrong: ${wrong.map((r) => `${r.line} «${r.total}»`).join(" | ")}` : ""})`);
+      // Вкладка «Порівняння»: «Порівняти з» без «Без порівняння» (S5c, K3 1).
+      await visit(p, "/demo/analytics?tab=compare&period=last30", ck, { name: "analytics compare" });
+      const opts = await p.locator('select[name="compare"] option').evaluateAll((os) => os.map((o) => o.value));
+      ck(opts.length >= 2 && !opts.includes("none") && opts.includes("previous") && opts.includes("lastYear"), `compare tab: «Порівняти з» = ${opts.join(", ")} (no option value="none")`);
+      // Суми налаштувань — десятковий роздільник мови (S5c, K3 2): uk — кома, en — крапка.
+      const amounts = async (pg) =>
+        pg.locator('[data-testid="finance-settings-form"] input[name="shippingVariance.minAmount"], [data-testid="finance-settings-form"] input[name="shippingVariance.lossMinAmount"], [data-testid="finance-settings-form"] input[name^="byCountry."][name$=".amount"]').evaluateAll((els) => els.map((e) => e.value));
+      await visit(p, "/demo/finance/settings", ck, { name: "finance settings (uk)" });
+      const uk = await amounts(p);
+      ck(uk.length >= 2 && uk.some((v) => /^\d+,\d{2}$/.test(v)) && uk.every((v) => v === "" || /^\d+(,\d+)?$/.test(v)), `settings uk: amounts with a decimal comma (${uk.join(" | ")})`);
+      const { ctx: enCtx, page: e } = await rolePage("owner", { width: 1280, height: 900 }, "en");
+      try {
+        await visit(e, "/demo/finance/settings", ck, { name: "finance settings (en)" });
+        const en = await amounts(e);
+        ck(en.length === uk.length && en.some((v) => /^\d+\.\d{2}$/.test(v)) && en.every((v) => v === "" || /^\d+(\.\d+)?$/.test(v)), `settings en: the same amounts with a decimal dot (${en.join(" | ")})`);
+      } finally {
+        await enCtx.close();
+      }
+    });
+  }
+
+  if (part("owner")) {
     await step("analytics: every tab renders (owner)", D, p, async (ck) => {
       for (const tab of ["profit", "products", "countries", "sales", "returns", "delivery", "forecast", "compare"]) {
         await visit(p, `/demo/analytics?tab=${tab}&period=lastMonth`, ck, { name: `analytics ${tab}` });
@@ -1300,6 +1349,33 @@ try {
       }
     });
 
+  }
+
+  // S5d (запит K3 3 / S5c K2): набір експорту `shipping` — накладна «лише кредит» не є фактичною з від'ємною вартістю, а
+  // «платить отримувач» (платник Recipient або позначка власника) — без прогнозу магазину. Після імпорту зразка власника
+  // (кредит-нота) у повному проході; окремо (`E2E_ONLY=s5d`) — на свіжому демо. Перевірка — для рядків, які є в демо.
+  if (part("owner") || part("s5d")) {
+    await step("S5d: export shipping CSV — credit-only / «платить отримувач» rows are never state=actual with a negative cost", D, null, async (ck) => {
+      const f = await fetchExport(ownerCtx, { dataset: "shipping", format: "csv", from: W_FROM, to: TODAY, currency: "UAH", sep: "comma" });
+      ck(f.status === 200, `shipping CSV: 200 (${f.status} ${f.headers["x-export-error"] ?? ""})`);
+      const { head, rows } = csvObjects(f.text ?? "", ",");
+      ck(["state", "actual_cost", "credit_only_amount", "forecast_excluded_reason", "forecast_converted", "delta_actual_minus_forecast"].every((c) => head.includes(c)), "shipping CSV: state, actual_cost, credit_only_amount, forecast_excluded_reason columns");
+      const STATES = ["actual", "credit_only", "not_applicable", "forecast", "missing", "no_rate"];
+      const odd = rows.filter((r) => !STATES.includes(r.state));
+      ck(rows.length > 0 && odd.length === 0, `${rows.length} waybills, every state ∈ ${STATES.join("/")} (${odd.map((r) => r.state).join(", ") || "ok"})`);
+      const negActual = rows.filter((r) => r.state === "actual" && (cents(r.actual_cost) ?? 0n) < 0n);
+      ck(negActual.length === 0, `no state=actual row with a negative actual_cost (${negActual.map((r) => `${r.waybill_number} ${r.actual_cost}`).join(" | ") || "none"})`);
+      const credit = rows.filter((r) => r.state === "credit_only");
+      const badCredit = credit.filter((r) => r.actual_cost !== "" || !((cents(r.credit_only_amount) ?? 0n) < 0n));
+      ck(badCredit.length === 0, `credit-only rows: empty actual_cost, negative credit_only_amount (${credit.length} rows${badCredit.length ? `; bad: ${badCredit.map((r) => `${r.waybill_number} ${r.actual_cost}/${r.credit_only_amount}`).join(" | ")}` : ""})`);
+      ck(rows.every((r) => r.state === "credit_only" || r.credit_only_amount === ""), "credit_only_amount only on credit-only rows");
+      const recipient = rows.filter((r) => r.forecast_excluded_reason !== "");
+      const badRecipient = recipient.filter((r) => !["not_applicable", "actual", "credit_only", "no_rate"].includes(r.state) || r.forecast_converted !== "" || r.delta_actual_minus_forecast !== "" || (r.state === "not_applicable" && r.actual_cost !== ""));
+      ck(badRecipient.length === 0, `«платить отримувач» rows: no shop forecast or delta; without a fact — not_applicable (${recipient.length} rows: ${[...new Set(recipient.map((r) => `${r.forecast_excluded_reason}/${r.state}`))].join(", ") || "none in the demo"}${badRecipient.length ? `; bad: ${badRecipient.map((r) => r.waybill_number).join(", ")}` : ""})`);
+    });
+  }
+
+  if (part("owner")) {
     // --------- Витрати ---------
     await step(`expenses: create in M1 (${mm(M1)}) → profit falls by exactly its amount; M2 date refused (closed); void with reason`, D, p, async (ck) => {
       await visit(p, "/demo/finance/expenses", ck, { name: "expenses" });
@@ -1436,6 +1512,44 @@ try {
     // S5, R1-00: ручний курс на дату закритого місяця — наявний не змінюється (кнопки анулювання немає, збереження —
     // відмова з поясненням); на дату без жодного курсу — лише додати, з причиною; знімки закритого місяця ті самі.
     // «Курси, потрібні записам відкритих місяців»: записи в валюті без курсу (витрата в CHF сьогодні) → «Ввести вручну».
+  }
+
+  // S5d (S5c K2 / I1 4): чек-лист «Місяці» — пункт «Курси …» блокує (записи без курсу) → посилання веде на картку
+  // «Курси, потрібні записам відкритих місяців» (`/finance/rates#needed-rates`). Свіже демо записів без курсу не має:
+  // крок додає витрату в CHF (демо-курсів CHF немає) у поточному місяці; у повному проході наступний крок курсів вводить
+  // курс CHF на сьогодні, і ця витрата теж перераховується.
+  if (part("owner") || part("s5d")) {
+    await step(`S5d: periods ${mm(M0)} — blocked «Курси» checklist item links to «Курси, потрібні…» (#needed-rates)`, D, p, async (ck) => {
+      await go(p, `/demo/finance/periods?month=${M0}`);
+      let link = p.locator('a[data-checklist-link="rates"]');
+      if ((await link.count()) === 0) {
+        await createExpense(p, { amount: "5,00", date: TODAY, description: uniq("E2E S5d CHF expense (demo)"), currencyOther: "CHF" });
+        const eb = await bannerText(p);
+        ck(/Збережено\. Проведено записів: \d+/.test(eb), `expense in CHF (no rate) saved («${eb.slice(0, 100)}»)`);
+        await go(p, `/demo/finance/periods?month=${M0}`);
+        link = p.locator('a[data-checklist-link="rates"]');
+      }
+      ck((await link.count()) === 1, `periods ${mm(M0)}: the blocked «Курси» item has one link to the needed rates`);
+      const href = (await link.getAttribute("href").catch(() => null)) ?? "";
+      ck(href === "/demo/finance/rates#needed-rates", `link → ${href}`);
+      await link.click();
+      await p.waitForURL(/\/demo\/finance\/rates#needed-rates$/, { timeout: ACTION_TIMEOUT }).catch(() => {});
+      await settle(p);
+      const card = p.locator("#needed-rates");
+      ck(p.url().endsWith("/demo/finance/rates#needed-rates") && (await card.count()) === 1, `landed on ${p.url().replace(BASE, "")} with one #needed-rates element`);
+      const info = await card.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return { section: el.matches("section.ot-card"), title: (el.querySelector(".ot-card__title")?.textContent ?? "").trim(), inView: r.top < window.innerHeight && r.bottom > 0, rows: el.querySelectorAll("tr.ot-dt__row").length };
+      }).catch(() => null);
+      ck(info?.section && info.title === "Курси, потрібні записам відкритих місяців" && info.rows >= 1, `#needed-rates is the card «${info?.title}» with ${info?.rows} rows`);
+      ck(info?.inView, "the card is scrolled into view");
+      const todayUk = `${TODAY.slice(8, 10)}.${TODAY.slice(5, 7)}.${TODAY.slice(0, 4)}`;
+      ck(/CHF/.test(norm(await card.innerText())) && norm(await card.innerText()).includes(todayUk), `the card lists CHF ${todayUk}`);
+      await pageBasics(p, ck, "rates #needed-rates");
+    });
+  }
+
+  if (part("owner")) {
     await step(`rates: closed month ${mm(M2)} (existing rate locked, missing rate added with a reason) + «Курси, потрібні записам відкритих місяців»`, D, p, async (ck) => {
       const day = addDays(M2, 9);
       const m2Tiles = async () => {

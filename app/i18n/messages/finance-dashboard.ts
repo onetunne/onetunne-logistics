@@ -7,7 +7,15 @@
  */
 import type { MessageModule } from "../types";
 
-const orders = (v: string) => `{${v}, plural, one {# замовлення} few {# замовлень} many {# замовлень} other {# замовлення}}`;
+/**
+ * Українська множина «замовлення» (S5d, запит K3 5) — дві форми за відмінком речення:
+ * - називний (підмет / підпис кількості: «2 замовлення з записами», «немає факту (3 замовлення без рахунку …)»):
+ *   1, 21 → «замовлення»; 2–4, 22–24 → «замовлення»; 5–20, 25 … → «замовлень»; дробове (other) → «замовлення»;
+ * - родовий (після прийменника «для» тощо: «прогноз для 2 замовлень»): 1, 21 → «замовлення»; 2–4 і 5+ → «замовлень».
+ * Категорії ICU — Intl.PluralRules("uk"): one / few / many / other (app/i18n/index.ts applyPlurals).
+ */
+const ordersNom = (v: string) => `{${v}, plural, one {# замовлення} few {# замовлення} many {# замовлень} other {# замовлення}}`;
+const ordersGen = (v: string) => `{${v}, plural, one {# замовлення} few {# замовлень} many {# замовлень} other {# замовлення}}`;
 const ordersEn = (v: string) => `{${v}, plural, one {# order} other {# orders}}`;
 
 const messages: MessageModule = {
@@ -25,7 +33,7 @@ const messages: MessageModule = {
       "Середні, найприбутковіші товари й країни — за замовленнями, визнаними в періоді, з усіма їхніми записами (рахуються наживо, також для закритих місяців).",
     "financeDashboard.kpi.section": "Основні показники",
     "financeDashboard.kpi.refunds": "Повернення коштів",
-    "financeDashboard.kpi.turnoverNote": `${orders("n")} з записами в періоді`,
+    "financeDashboard.kpi.turnoverNote": `${ordersNom("n")} з записами в періоді`,
     "financeDashboard.kpi.turnoverEstimate": "Оцінка (окремо, не у факті): {amount} · {n} зам.",
     "financeDashboard.kpi.chargebacksNote": "Chargeback (втрати): {amount}",
     "financeDashboard.kpi.grossNote": "маржа {margin} · коригування партій {adjustment}",
@@ -39,7 +47,7 @@ const messages: MessageModule = {
     "financeDashboard.kpi.withEstimates": "≈ з оцінками",
     "financeDashboard.kpi.coverage": "за {n} з {m} замовл.",
     "financeDashboard.kpi.averageProfitNote": "без витрат періоду · факт за {n}, прогноз за {m} замовл.",
-    "financeDashboard.kpi.ordersCount": orders("n"),
+    "financeDashboard.kpi.ordersCount": ordersNom("n"),
     "financeDashboard.kpi.paidNotShippedNote": "Довідково, не в P&L: виручку визнають при передачі перевізнику",
     "financeDashboard.kpi.notCounted": "Не враховано в прибутку: {n} замовл., чиста виручка {amount}",
     "financeDashboard.explain.turnover":
@@ -72,9 +80,9 @@ const messages: MessageModule = {
     "financeDashboard.breakdown.fx": "Курсові різниці",
     "financeDashboard.breakdown.taxes": "Податки компанії",
     "financeDashboard.breakdown.forecastRow": "≈ {label} (прогноз, не у факті)",
-    "financeDashboard.breakdown.forecastRowCount": `≈ {label} (прогноз для ${orders("n")}, не у факті)`,
-    "financeDashboard.breakdown.noFact": `{label} — немає факту (${orders("n")} лише з прогнозом або без даних)`,
-    "financeDashboard.breakdown.noFactShipping": `{label} — немає факту (${orders("n")} без рахунку перевізника)`,
+    "financeDashboard.breakdown.forecastRowCount": `≈ {label} (прогноз для ${ordersGen("n")}, не у факті)`,
+    "financeDashboard.breakdown.noFact": `{label} — немає факту (${ordersNom("n")} лише з прогнозом або без даних)`,
+    "financeDashboard.breakdown.noFactShipping": `{label} — немає факту (${ordersNom("n")} без рахунку перевізника)`,
     "financeDashboard.breakdown.missing": "{label}: немає даних у {n} замовл.",
     "financeDashboard.breakdown.notDeducted": "Не віднімається від прибутку: виготовлено на {produced}; закуплено матеріалів {materials}.",
     "financeDashboard.pnlShort.title": "Звіт P&L (стисло)",
@@ -113,8 +121,8 @@ const messages: MessageModule = {
     "financeDashboard.pnl.profitForecast": "≈ Прогноз (+ попередні): {value}",
     "financeDashboard.pnl.profitTotalSplit": "Факт {fact} / {forecast}",
     "financeDashboard.pnl.noFact": "немає факту (лише прогноз або немає даних)",
-    "financeDashboard.pnl.noFactCount": `немає факту (${orders("n")} лише з прогнозом або без даних)`,
-    "financeDashboard.pnl.noFactShippingCount": `немає факту (${orders("n")} без рахунку перевізника)`,
+    "financeDashboard.pnl.noFactCount": `немає факту (${ordersNom("n")} лише з прогнозом або без даних)`,
+    "financeDashboard.pnl.noFactShippingCount": `немає факту (${ordersNom("n")} без рахунку перевізника)`,
     "financeDashboard.pnlPage.title": "Прибутки і збитки",
     "financeDashboard.pnlPage.subtitle": "Облік за датою визнання; стовпці повноти, факт і прогноз окремо",
     "financeDashboard.pnlPage.reportTitle": "Звіт за період",
@@ -136,7 +144,7 @@ const messages: MessageModule = {
     "financeDashboard.pnlPage.col.flags": "Позначки",
     "financeDashboard.pnlPage.reversal": "Сторно",
     "financeDashboard.widget.title": "Фінанси за цей місяць",
-    "financeDashboard.widget.turnoverNote": `${orders("n")} з записами`,
+    "financeDashboard.widget.turnoverNote": `${ordersNom("n")} з записами`,
     "financeDashboard.widget.unconverted": "Без курсу (не в сумі): {n} записів",
     "financeDashboard.widget.attention": "Потребує уваги: {n}",
     "financeDashboard.widget.open": "Відкрити фінанси",
