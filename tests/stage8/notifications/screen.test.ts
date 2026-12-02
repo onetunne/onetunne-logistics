@@ -13,6 +13,8 @@ import type { CoreDeps } from "~/modules/messenger/core.server";
 import { processInbound } from "~/modules/messenger/core.server";
 import { toLinkView } from "~/modules/messenger/links.server";
 import { NOTIFY_SCREEN } from "~/modules/messenger/notifications/screen.server";
+import { isQuietHours, kyivMoment } from "~/modules/messenger/notifications/time";
+import { QUIET_HOURS } from "~/modules/messenger/notifications/types";
 import { SIMULATOR_CAPS } from "~/modules/messenger/simulator/transport.server";
 import type { BotRequest, OutAction, OutButton } from "~/modules/messenger/types";
 import { createTestEnv, type TestEnv } from "../../helpers";
@@ -158,10 +160,27 @@ describe("bot screen «🔔 Сповіщення» (n)", () => {
     await env.handle.db.update(messengerLinks).set({ dailyReportTime: "21:00", dailyReportDay: "today" }).where(eq(messengerLinks.id, ownerLink));
   });
 
+  it("quiet hours are explained accurately on the screen: 22:00–08:00 Kyiv time, all automatic notifications, replies unaffected (review E21)", async () => {
+    // Значення — ті самі, що правило відправника (QUIET_HOURS, isQuietHours).
+    expect(QUIET_HOURS).toEqual({ from: 22, to: 8 });
+    expect(isQuietHours(kyivMoment("2026-12-02", "22:00"))).toBe(true);
+    expect(isQuietHours(kyivMoment("2026-12-03", "08:00"))).toBe(false);
+    for (const send of [owner, staff]) {
+      const text = joined((await send(ev.command("notifications"))).actions);
+      expect(text).toContain("Тихі години — з 22:00 до 08:00 за київським часом");
+      expect(text).toContain("усі автоматичні сповіщення бота (кожен тип нижче, а також підсумки масових операцій) надходять без звуку");
+      expect(text).toContain("Відповіді на ваші команди й кнопки — як завжди");
+    }
+    const report = joined((await owner(ev.callback("n:time", 15))).actions);
+    expect(report).toContain("з 22:00 до 08:00 (тихі години) — без звуку");
+  });
+
   it("English: the screen and the toggle answer follow the link language", async () => {
     await env.handle.db.update(messengerLinks).set({ locale: "en" }).where(eq(messengerLinks.id, staffLink));
     const r = await staff(ev.command("notifications"));
     expect(joined(r.actions)).toContain("Notifications");
+    expect(joined(r.actions)).toContain("Quiet hours — 22:00 to 08:00 Kyiv time");
+    expect(joined(r.actions)).toContain("Production batches ready");
     const t = await staff(ev.callback("n:t:low_stock", 3));
     expect(answerOf(t.actions)).toBe("Off: Low stock");
     await staff(ev.callback("n:t:low_stock", 3));

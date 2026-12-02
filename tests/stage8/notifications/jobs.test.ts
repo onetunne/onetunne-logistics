@@ -3,12 +3,13 @@
  * TEST_DATABASE_URL). messenger.notify — ланцюжок кожні 2 хв (СПЕРШУ планує наступний запуск), прохід джерел, за наявності
  * рядків pending — завдання відправника на «зараз»; messenger.outbox — відправник, поки є рядки pending — наступний
  * прохід через 30 с, порожня черга — без планування; ensureOutboxJob лише переносить очікуване завдання раніше;
- * реєстр обробника черги містить обидва завдання; без транспорту рядки Telegram — failed «transport_unavailable».
+ * реєстр обробника черги містить обидва завдання; без транспорту рядки підключеного бота — failed «transport_unavailable»,
+ * бот не підключений — skipped «bot_disconnected» (огляд E2).
  * Дані вигадані; Telegram не викликається.
  */
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { jobs, messengerLinks, messengerOutbox, messengerSimMessages } from "~/db/schema";
+import { jobs, messengerChannelState, messengerLinks, messengerOutbox, messengerSimMessages } from "~/db/schema";
 import { DICTIONARIES } from "~/i18n";
 import type { JobRow } from "~/modules/jobs/queue.server";
 import {
@@ -113,21 +114,34 @@ describe("notification jobs", () => {
     expect(rows[0]!.runAt.getTime()).toBe(soon.getTime());
   });
 
-  it("production without TELEGRAM_BOT_TOKEN (no transport): Telegram rows fail «transport_unavailable»; simulator rows are never sent in production", async () => {
-    await queue(tgLink, new Date(Date.now() - SEC));
-    await queue(simLink, new Date(Date.now() - SEC));
+  it("production without TELEGRAM_BOT_TOKEN (no transport): rows of a connected bot fail «transport_unavailable», of a never-connected bot — skipped «bot_disconnected»; simulator rows are never sent in production", async () => {
     const handlers = createMessengerJobHandlers({
       db: env.handle.db,
       baseCtx: () => ({ ...env.ctx(OWNER), mode: "production" }),
       transport: () => null,
       ownerIds: () => OWNER_IDS,
     });
+    const byLink = async () => new Map((await env.handle.db.select().from(messengerOutbox)).map((r) => [r.linkId, r]));
+
+    // Бот не підключений (стану немає): рядок Telegram пропущено, транспорт не потрібен.
+    await queue(tgLink, new Date(Date.now() - SEC));
     await handlers[MESSENGER_JOB.outbox]!.run(job);
-    const rows = await env.handle.db.select().from(messengerOutbox);
-    const byLink = new Map(rows.map((r) => [r.linkId, r]));
-    expect(byLink.get(tgLink)).toMatchObject({ status: "failed", errorCode: "transport_unavailable" });
+    expect((await byLink()).get(tgLink)).toMatchObject({ status: "skipped", errorCode: "bot_disconnected" });
+
+    // Бот підключений, а токен потім прибрали: рядок — failed «transport_unavailable».
+    await env.handle.db.delete(messengerOutbox);
+    await env.handle.db
+      .insert(messengerChannelState)
+      .values({ channel: "telegram", botUsername: "OneTunneTestBot", webhookUrl: "https://ot-test.example.invalid/telegram/webhook", connectedAt: new Date(), connectedBy: OWNER.id })
+      .onConflictDoNothing();
+    await queue(tgLink, new Date(Date.now() - SEC));
+    await queue(simLink, new Date(Date.now() - SEC));
+    await handlers[MESSENGER_JOB.outbox]!.run(job);
+    const rows = await byLink();
+    expect(rows.get(tgLink)).toMatchObject({ status: "failed", errorCode: "transport_unavailable" });
     // Демо-актор у робочому режимі не відновлюється — рядок пропущено.
-    expect(byLink.get(simLink)).toMatchObject({ status: "skipped", errorCode: "actor_inactive" });
+    expect(rows.get(simLink)).toMatchObject({ status: "skipped", errorCode: "actor_inactive" });
+    await env.handle.db.delete(messengerChannelState);
   });
 
   it("the worker registry includes messenger.notify and messenger.outbox; their names on «Shopify sync» are labelled in uk and en", () => {

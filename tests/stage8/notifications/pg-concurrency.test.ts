@@ -4,9 +4,9 @@
  * (link_id, dedupe_key) DO NOTHING; курсор — greatest); кілька одночасних відправників надсилають кожен рядок РІВНО один
  * раз (FOR UPDATE SKIP LOCKED + оренда). Дані вигадані.
  */
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { messengerLinks, messengerOutbox } from "~/db/schema";
+import { messengerJournal, messengerLinks, messengerOutbox } from "~/db/schema";
 import type { MessengerTransport, OutAction } from "~/modules/messenger/types";
 import { SIMULATOR_CAPS } from "~/modules/messenger/simulator/transport.server";
 import { createTestEnv, type TestEnv } from "../../helpers";
@@ -82,5 +82,50 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("notifications on PostgreSQL: co
     expect(delivered.sort()).toEqual([...ids].sort());
     const statuses = await env.handle.db.select({ s: messengerOutbox.status }).from(messengerOutbox).where(eq(messengerOutbox.status, "sent"));
     expect(statuses).toHaveLength(40);
+  });
+
+  it("concurrent senders with groupable bursts (D7: a pass also claims the rest of a chat's rows of that kind) → every row is processed exactly once", async () => {
+    const db = env.handle.db;
+    await db.delete(messengerOutbox);
+    const t0 = nextDay();
+    const N = 150;
+    for (let i = 0; i < N; i++) {
+      await db.insert(messengerOutbox).values({
+        channel: "telegram",
+        linkId: i % 3 ? ownerLink : staffLink,
+        kind: "low_stock",
+        dedupeKey: `stock:${crypto.randomUUID()}`,
+        payload: { alertId: crypto.randomUUID(), stockItemId: crypto.randomUUID(), alertKind: "low_stock", label: `Fictional item ${i}`, onHand: 3, reserved: 1, available: 2, threshold: 5 },
+        status: "pending",
+        nextAttemptAt: t0,
+        createdAt: plus(t0, i),
+      });
+    }
+    let messages = 0;
+    const slow: MessengerTransport = {
+      channel: "telegram",
+      caps: SIMULATOR_CAPS,
+      deliver: async (_address, actions: readonly OutAction[]) => {
+        await new Promise((r) => setTimeout(r, 3));
+        messages += actions.filter((a) => a.kind === "message").length;
+        return actions.map(() => 1);
+      },
+    };
+    for (let round = 0; round < 3; round++) {
+      await Promise.all(Array.from({ length: 4 }, () => send(env, "demo", plus(t0, MIN_MS), slow)));
+    }
+    const rows = await db.select({ id: messengerOutbox.id, status: messengerOutbox.status }).from(messengerOutbox);
+    expect(rows.filter((r) => r.status === "sent")).toHaveLength(N);
+    // Кожен рядок оброблено рівно один раз: один рядок журналу «ok» на рядок черги.
+    const journal = await db
+      .select({ targetId: messengerJournal.targetId, outcome: messengerJournal.outcome })
+      .from(messengerJournal)
+      .where(and(eq(messengerJournal.kind, "notification"), eq(messengerJournal.action, "notify.low_stock")));
+    expect(journal).toHaveLength(N);
+    expect(new Set(journal.map((j) => j.targetId)).size).toBe(N);
+    expect(journal.every((j) => j.outcome === "ok")).toBe(true);
+    // Пачка — не більше одного повідомлення на чат від кожного з 4 одночасних відправників (без добору — 12: по одному
+    // на кожні 25 захоплених рядків кожного чату).
+    expect(messages).toBeLessThanOrEqual(4 * 2);
   });
 });

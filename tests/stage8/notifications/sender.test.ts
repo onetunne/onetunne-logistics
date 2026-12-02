@@ -258,6 +258,51 @@ describe("notification sender", () => {
     expect((await outbox(env)).find((x) => x.id === forged.id)).toMatchObject({ status: "skipped", errorCode: "forbidden" });
   });
 
+  it("kinds with money — refund and the daily finance report — are sent with protect (no forwarding / saving); other kinds are not (review B3)", async () => {
+    const t0 = nextDay();
+    await queue(ownerLink, "refund", { orderId: UUID(), orderNumber: "#9301", country: "DE", refundId: UUID(), amount: "12.00", currency: "EUR" }, t0);
+    await queue(ownerLink, "daily_finance_report", { date: "2026-12-01", day: "yesterday", time: "21:00", slotAt: t0.toISOString(), currency: "EUR", data: {} }, plus(t0, 1));
+    await queue(ownerLink, "new_order", orderPayload(9302), plus(t0, 2));
+    const transport = new RecordingTransport();
+    const r = await send(env, "demo", plus(t0, MIN_MS), transport);
+    expect(r).toMatchObject({ sent: 3, messages: 3 });
+    const messages = transport.sent(OWNER_CHAT).filter((a): a is Extract<OutAction, { kind: "message" }> => a.kind === "message");
+    const byText = (fragment: string) => messages.find((m) => m.html.includes(fragment));
+    expect(byText("Повернення коштів")?.protect).toBe(true);
+    expect(byText("Щоденний фінансовий звіт")?.protect).toBe(true);
+    expect(byText("#9302")?.protect).toBeUndefined();
+  });
+
+  it("a burst of one groupable kind for one chat → ONE message per pass (the rest of that chat's rows is claimed too), not one per 25 rows (review D7); the per-pass cap holds", async () => {
+    const t0 = nextDay();
+    const N = 60;
+    const lowStock = (i: number) => ({ alertId: UUID(), stockItemId: UUID(), alertKind: "low_stock", label: `Fictional item ${i}`, onHand: 3, reserved: 1, available: 2, threshold: 5 });
+    for (let i = 0; i < N; i++) await queue(ownerLink, "low_stock", lowStock(i), plus(t0, i));
+    await queue(staffLink, "new_order", orderPayload(9401), plus(t0, 1));
+    const transport = new RecordingTransport();
+    const r = await send(env, "demo", plus(t0, MIN_MS), transport);
+    expect(r).toMatchObject({ claimed: N + 1, sent: N + 1, messages: 2, pending: 0 });
+    const owner = transport.sent(OWNER_CHAT).filter((a): a is Extract<OutAction, { kind: "message" }> => a.kind === "message");
+    expect(owner).toHaveLength(1);
+    expect(owner[0]!.html).toContain(`Низькі залишки: ${N}`);
+    expect(owner[0]!.html).toContain(`… та ще ${N - 10}`);
+    // Журнал — як і раніше, по рядку на кожен рядок черги.
+    const journal = await env.handle.db.select().from(messengerJournal).where(and(eq(messengerJournal.kind, "notification"), eq(messengerJournal.action, "notify.low_stock")));
+    expect(journal).toHaveLength(N);
+
+    await resetNotify(env);
+    for (let i = 0; i < N; i++) await queue(ownerLink, "low_stock", lowStock(i), plus(t0, i));
+    const capped = await send(env, "demo", plus(t0, MIN_MS), new RecordingTransport(), { groupExtraMax: 10 });
+    expect(capped).toMatchObject({ claimed: MESSENGER_LIMITS.outboxBatch + 10, sent: MESSENGER_LIMITS.outboxBatch + 10, messages: 1, pending: N - MESSENGER_LIMITS.outboxBatch - 10 });
+    // Рядки, відкладені 429 / повтором (next_attempt_at у майбутньому), добір не забирає раніше часу.
+    await resetNotify(env);
+    await queue(ownerLink, "low_stock", lowStock(1), t0);
+    const held = await queue(ownerLink, "low_stock", lowStock(2), plus(t0, 1), { nextAttemptAt: plus(t0, 10 * MIN_MS), errorCode: "rate_limited" });
+    const r3 = await send(env, "demo", plus(t0, MIN_MS), new RecordingTransport());
+    expect(r3).toMatchObject({ claimed: 1, sent: 1 });
+    expect((await outbox(env)).find((x) => x.id === held.id)).toMatchObject({ status: "pending" });
+  });
+
   it("rows claimed by a pass are leased: a concurrent pass does not take them (no double send)", async () => {
     const t0 = nextDay();
     await queue(ownerLink, "new_order", orderPayload(9201), t0);
