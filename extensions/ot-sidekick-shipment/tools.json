@@ -1,0 +1,25 @@
+[
+  {
+    "$schema": "https://extensions.shopifycdn.com/shopifycloud/schemas/v1/tool.json",
+    "name": "ot_shipment_stage_action",
+    "description": "Only while the ONE TUNNE shipment page is open: pre-select an action for the order's waybill - cancel, reissue, reconcile an unknown result, refresh tracking. It only highlights the action and its confirmation button; the person confirms on the page. It never cancels or creates anything itself.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "cancel",
+            "reissue",
+            "reconcile",
+            "refresh_tracking"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

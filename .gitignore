@@ -16,3 +16,7 @@ Thumbs.db
 # Тимчасові артефакти тестів/скриншотів
 test-results/
 screenshots/
+# Shopify CLI може створити типи для розширень (етап 7) — не зберігаємо
+extensions/*/shopify.d.ts
+extensions/*/node_modules/
+extensions/*/dist/

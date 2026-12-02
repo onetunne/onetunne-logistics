@@ -175,7 +175,8 @@ export async function findActiveShipment(db: DbOrTx, orderId: string): Promise<S
   return row ?? null;
 }
 
-function missingShipperFields(settings: AllSettings): string[] {
+/** Незаповнені обов'язкові поля відправника (REQUIRED_SHIPPER_FIELDS). Етап 7: експорт — той самий збіг у перегляді масової дії. */
+export function missingShipperFields(settings: Pick<AllSettings, "shipper">): string[] {
   return REQUIRED_SHIPPER_FIELDS.filter((f) => !String(settings.shipper[f] ?? "").trim());
 }
 

@@ -1,0 +1,26 @@
+# Етап 7 (S7-5): дії Sidekick «пакувальні листи» (application/packing-slip create) і «інвойси» (application/invoice
+# create) — обидві відкривають /app/bulk/documents.print з фільтром; друк частинами (≤ 50 листів / інвойсів, ≤ 25
+# етикеток) — кнопками людини на сторінці. Ключі — за https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md.
+# Без tools.json: підготовчий інструмент ot_bulk_stage_filter оголошено один раз у ot-sidekick-actions (сторінка
+# /bulk/:kind реєструє його й тут) — чи пропонує його Sidekick на цій сторінці, НЕВІДОМО до перевірки на тестовому
+# магазині (docs/stage7-testing.md). *.schema.json генерує `npm run sidekick:tools`; `uid` допише Shopify CLI.
+[[extensions]]
+name = "ONE TUNNE documents"
+handle = "ot-sidekick-documents"
+type = "admin_link"
+description = "Print packing slips, waybill labels and customs invoices for ONE TUNNE Logistics orders that match a filter, in numbered parts (50 slips or invoices, 25 labels each)."
+
+[[extensions.targeting]]
+target = "admin.app.intent.link"
+url = "/app/bulk/documents.print"
+instructions = "./instructions.md"
+
+[[extensions.targeting.intents]]
+type = "application/packing-slip"
+action = "create"
+schema = "./packing_slip_create.schema.json"
+
+[[extensions.targeting.intents]]
+type = "application/invoice"
+action = "create"
+schema = "./invoice_create.schema.json"

@@ -2,6 +2,7 @@ import { Outlet, useLocation } from "react-router";
 import { SECTIONS, navLink } from "~/domain/navigation";
 import { useT } from "~/i18n";
 import { AppShell, Banner } from "~/ui";
+import { AskSidekick } from "./ask-sidekick";
 import { useShell } from "./shell";
 import { ShellControls } from "./shell-controls";
 
@@ -22,6 +23,7 @@ export function LayoutBody({ embedded }: { embedded: boolean }) {
           {t("dashboard.automation.pausedBody")}
         </Banner>
       ) : null}
+      {embedded ? <AskSidekick /> : null}
     </>
   );
   return (

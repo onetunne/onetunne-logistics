@@ -99,6 +99,13 @@
       "when": 1795869616834,
       "tag": "0013_stage6_refund_restock_quantities",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796208308837,
+      "tag": "0014_stage7_sidekick",
+      "breakpoints": true
     }
   ]
 }

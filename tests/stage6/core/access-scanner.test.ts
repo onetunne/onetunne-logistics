@@ -228,6 +228,8 @@ const GUARDED_FILES = [
   path.resolve("app/modules/assistant/tools.server.ts"),
   path.resolve("app/modules/warehouse/commands.server.ts"),
   ...walk(path.resolve("app/modules/finance-reports")).filter((f) => /commands?\.server\.ts$/.test(f)),
+  // Етап 7: шар команд Sidekick/Telegram — лише читання, внутрішні функції запису недоступні.
+  ...walk(path.resolve("app/modules/commands")),
 ].filter((f) => fs.existsSync(f));
 
 const APP_FILES = walk(APP);

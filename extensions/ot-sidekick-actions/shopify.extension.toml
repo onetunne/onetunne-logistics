@@ -1,0 +1,21 @@
+# Етап 7 (S7-5): дія Sidekick «створити накладні» (намір application/shipment create) — лише відкриває сторінку
+# /app/bulk/waybills.create з фільтром; перевірка й ОДНЕ підтвердження — кнопкою людини на сторінці (docs/stage7-design.md
+# §6, §7). Ключі — за https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md (прочитано 02.12.2026).
+# tools.json і *.schema.json генерує `npm run sidekick:tools` з каталогу — вручну не редагувати. Рядок `uid` Shopify CLI
+# допише сам під час першого `shopify app dev` / `deploy` — збережіть його в репозиторії.
+[[extensions]]
+name = "ONE TUNNE bulk waybills"
+handle = "ot-sidekick-actions"
+type = "admin_link"
+description = "Create waybills in bulk for ONE TUNNE Logistics orders that match a filter (status, country, order numbers, dates). Opens the bulk page with a check of ready and problem orders; the merchant confirms with one button."
+
+[[extensions.targeting]]
+target = "admin.app.intent.link"
+url = "/app/bulk/waybills.create"
+tools = "./tools.json"
+instructions = "./instructions.md"
+
+[[extensions.targeting.intents]]
+type = "application/shipment"
+action = "create"
+schema = "./shipment_create.schema.json"

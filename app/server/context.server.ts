@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { redirect } from "react-router";
+import type { DbOrTx } from "~/db/client.server";
 import { staffMembers } from "~/db/schema";
 import { makeActor, PERMISSIONS, type Actor } from "~/domain/permissions";
 
@@ -114,6 +115,31 @@ export async function resolveShopifyActor(
         role: member.role,
         overrides: member.permissionOverrides,
       });
+    }
+  }
+  return makeActor({ id: `shopify:${id}`, displayName: "Staff", role: "staff" });
+}
+
+/**
+ * Етап 7: ті самі правила, що resolveShopifyActor, але ЛИШЕ ЧИТАННЯ — без реєстрації працівника (insert) і без
+ * оновлення last_seen_at. Для фонової обробки (масова операція відновлює збереженого актора з ПОТОЧНИМИ правами перед
+ * кожною частиною) — це не відвідування застосунку. Рядка працівника немає → типовий «Працівник» (ті самі права, що
+ * щойно зареєстрований resolveShopifyActor).
+ */
+export async function resolveShopifyActorReadOnly(
+  db: DbOrTx,
+  userId: string,
+  ownerIds: ReadonlySet<string>,
+): Promise<Actor> {
+  const id = userId || "unknown";
+  if (ownerIds.has(id)) return makeActor({ id: `shopify:${id}`, displayName: "Owner", role: "owner" });
+  if (userId) {
+    const [member] = await db.select().from(staffMembers).where(eq(staffMembers.shopifyUserId, userId));
+    if (member && !member.active) {
+      return makeActor({ id: `shopify:${id}`, displayName: member.displayName, role: "staff", overrides: { revoke: [...STAFF_ALL] } });
+    }
+    if (member?.active) {
+      return makeActor({ id: `shopify:${id}`, displayName: member.displayName, role: member.role, overrides: member.permissionOverrides });
     }
   }
   return makeActor({ id: `shopify:${id}`, displayName: "Staff", role: "staff" });

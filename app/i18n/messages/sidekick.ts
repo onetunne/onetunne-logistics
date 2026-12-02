@@ -1,0 +1,115 @@
+import type { MessageModule } from "../types";
+
+/**
+ * Етап 7 (S7-4): кнопка «Запитати Sidekick» (Launch API), сторінка наміру «Відправлення» (/app/sidekick/shipment/:id),
+ * відповідь наміру — docs/stage7-design.md §3, §6, §10.
+ *
+ * Питання `sidekick.q.<розділ>.<n>` — ФІКСОВАНІ тексти (лише питання): без адрес сторінок, без даних покупців, без
+ * команд на зміни («створи накладні…» Shopify відхиляє — «acting on orders», «bulk-editing»). Єдиний параметр —
+ * `{number}` (номер замовлення, перевірений buildSidekickPrompt). Кожне питання згадує застосунок, щоб Sidekick
+ * обрав наші інструменти.
+ */
+const messages: MessageModule = {
+  uk: {
+    "sidekick.ask.button": "Запитати Sidekick",
+    "sidekick.ask.help": "Sidekick отримає лише текст питання — без даних покупців. Відповідь з'явиться в панелі Sidekick.",
+    "sidekick.ask.questions": "Питання до Sidekick",
+    "sidekick.ask.sending": "Надсилаємо питання в Sidekick…",
+    "sidekick.ask.sent": "Питання надіслано — відповідь у панелі Sidekick.",
+    "sidekick.ask.refused": "Sidekick не прийняв питання: {reason}",
+    "sidekick.ask.refusedNoReason": "Sidekick не прийняв це питання.",
+    "sidekick.ask.uncertain":
+      "Не вдалося підтвердити надсилання — питання могло бути надіслане. Перевірте панель Sidekick, перш ніж питати знову.",
+    "sidekick.ask.unavailable": "Sidekick зараз недоступний.",
+
+    "sidekick.q.dashboard.1": "Що зараз потребує уваги в ONE TUNNE Logistics: проблемні й затримані замовлення та замовлення без накладних?",
+    "sidekick.q.dashboard.2": "Як працювати з Sidekick у ONE TUNNE Logistics і що він уміє?",
+    "sidekick.q.orders.1": "Які замовлення в ONE TUNNE Logistics ще без накладних?",
+    "sidekick.q.orders.2": "Які замовлення в ONE TUNNE Logistics затримані й на якому етапі?",
+    "sidekick.q.order.1": "Який стан замовлення {number} в ONE TUNNE Logistics: проблеми, накладна, пакування?",
+    "sidekick.q.order.2": "Що потрібно зробити із замовленням {number} в ONE TUNNE Logistics, щоб його відправити?",
+    "sidekick.q.problems.1": "Які відкриті проблеми із замовленнями є в ONE TUNNE Logistics, за типами?",
+    "sidekick.q.problems.2": "Скільки замовлень в ONE TUNNE Logistics мають проблеми з адресою, індексом чи телефоном?",
+    "sidekick.q.waybills.1": "Які накладні в ONE TUNNE Logistics створені, але ще не передані перевізнику?",
+    "sidekick.q.waybills.2": "Які відправлення в ONE TUNNE Logistics мають проблеми доставки або давно не оновлювались?",
+    "sidekick.q.picking.1": "Скільки замовлень в ONE TUNNE Logistics чекає на пакування і які з них термінові?",
+    "sidekick.q.picking.2": "Як запакувати замовлення в ONE TUNNE Logistics і позначити його запакованим?",
+    "sidekick.q.warehouse.1": "Які товари закінчуються на складі ONE TUNNE Logistics?",
+    "sidekick.q.warehouse.2": "Скільки товару на складі ONE TUNNE Logistics доступно і скільки в резерві?",
+    "sidekick.q.production.1": "Які виробничі партії в ONE TUNNE Logistics зараз у роботі або прострочені?",
+    "sidekick.q.production.2": "Що варто виготовити наступним за рекомендаціями складу ONE TUNNE Logistics?",
+    "sidekick.q.finance.1": "Скільки ONE TUNNE заробив цього місяця за даними фінансів ONE TUNNE Logistics?",
+    "sidekick.q.finance.2": "Що у фінансах ONE TUNNE Logistics зараз потребує уваги?",
+    "sidekick.q.bulk.1": "Для яких замовлень в ONE TUNNE Logistics зараз можна створити накладні і що блокує решту?",
+    "sidekick.q.bulk.2": "Який прогрес останньої масової операції в ONE TUNNE Logistics?",
+    "sidekick.q.general.1": "Як працювати з Sidekick у ONE TUNNE Logistics і що він уміє?",
+    "sidekick.q.general.2": "Що зараз потребує уваги в ONE TUNNE Logistics?",
+
+    "sidekick.shipment.title": "Sidekick: накладна замовлення {number}",
+    "sidekick.shipment.intro":
+      "Цю сторінку відкрив Sidekick. Будь-яку зміну підтверджуєте ви кнопкою на цій сторінці — Sidekick сам нічого не змінює.",
+    "sidekick.shipment.notActive": "Ця накладна вже не активна (скасована або замінена). Нижче — поточний стан замовлення.",
+    "sidekick.shipment.staged": "Sidekick пропонує: «{action}». Перевірте дані й натисніть кнопку «{button}» нижче, якщо згодні.",
+    "sidekick.shipment.goTo": "Показати кнопку",
+    "sidekick.shipment.action.cancel": "Скасувати накладну",
+    "sidekick.shipment.action.reissue": "Переоформити накладну",
+    "sidekick.shipment.action.reconcile": "Звірити невідомий результат",
+    "sidekick.shipment.action.refresh_tracking": "Оновити статус відстеження",
+    "sidekick.intent.doneHelp": "Дію виконано. Можна повернутися до Sidekick — він отримає лише внутрішній номер відправлення.",
+    "sidekick.intent.done": "Повернутися до Sidekick",
+    "sidekick.intent.close": "Закрити без змін",
+    "sidekick.intent.answered": "Відповідь передано Sidekick.",
+    "sidekick.intent.failed": "Не вдалося передати відповідь Sidekick. Закрийте сторінку вручну.",
+  },
+  en: {
+    "sidekick.ask.button": "Ask Sidekick",
+    "sidekick.ask.help": "Sidekick receives only the question text — no customer data. The answer appears in the Sidekick panel.",
+    "sidekick.ask.questions": "Questions for Sidekick",
+    "sidekick.ask.sending": "Sending the question to Sidekick…",
+    "sidekick.ask.sent": "Question sent — the answer is in the Sidekick panel.",
+    "sidekick.ask.refused": "Sidekick did not accept the question: {reason}",
+    "sidekick.ask.refusedNoReason": "Sidekick did not accept this question.",
+    "sidekick.ask.uncertain": "Sending could not be confirmed — the question may have been sent. Check the Sidekick panel before asking again.",
+    "sidekick.ask.unavailable": "Sidekick is not available right now.",
+
+    "sidekick.q.dashboard.1": "What needs attention in ONE TUNNE Logistics right now: problem and delayed orders, and orders without waybills?",
+    "sidekick.q.dashboard.2": "How do I use Sidekick with ONE TUNNE Logistics, and what can it do?",
+    "sidekick.q.orders.1": "Which orders in ONE TUNNE Logistics have no waybill yet?",
+    "sidekick.q.orders.2": "Which orders in ONE TUNNE Logistics are delayed, and at which stage?",
+    "sidekick.q.order.1": "What is the state of order {number} in ONE TUNNE Logistics: problems, waybill, packing?",
+    "sidekick.q.order.2": "What needs to be done with order {number} in ONE TUNNE Logistics before it can ship?",
+    "sidekick.q.problems.1": "Which open order problems are there in ONE TUNNE Logistics, by type?",
+    "sidekick.q.problems.2": "How many orders in ONE TUNNE Logistics have address, postal code or phone problems?",
+    "sidekick.q.waybills.1": "Which waybills in ONE TUNNE Logistics are created but not yet handed over to the carrier?",
+    "sidekick.q.waybills.2": "Which shipments in ONE TUNNE Logistics have delivery problems or have not been updated for a long time?",
+    "sidekick.q.picking.1": "How many orders in ONE TUNNE Logistics are waiting to be packed, and which are urgent?",
+    "sidekick.q.picking.2": "How do I pack an order in ONE TUNNE Logistics and mark it as packed?",
+    "sidekick.q.warehouse.1": "Which products are running low in the ONE TUNNE Logistics warehouse?",
+    "sidekick.q.warehouse.2": "How much stock is available in the ONE TUNNE Logistics warehouse, and how much is reserved?",
+    "sidekick.q.production.1": "Which production batches in ONE TUNNE Logistics are in progress or overdue?",
+    "sidekick.q.production.2": "What should be produced next according to the ONE TUNNE Logistics warehouse recommendations?",
+    "sidekick.q.finance.1": "How much did ONE TUNNE earn this month according to ONE TUNNE Logistics finance?",
+    "sidekick.q.finance.2": "What needs attention in ONE TUNNE Logistics finance right now?",
+    "sidekick.q.bulk.1": "For which orders in ONE TUNNE Logistics can waybills be created now, and what blocks the rest?",
+    "sidekick.q.bulk.2": "What is the progress of the latest bulk operation in ONE TUNNE Logistics?",
+    "sidekick.q.general.1": "How do I use Sidekick with ONE TUNNE Logistics, and what can it do?",
+    "sidekick.q.general.2": "What needs attention in ONE TUNNE Logistics right now?",
+
+    "sidekick.shipment.title": "Sidekick: waybill of order {number}",
+    "sidekick.shipment.intro": "Sidekick opened this page. You confirm any change with a button on this page — Sidekick changes nothing by itself.",
+    "sidekick.shipment.notActive": "This waybill is no longer active (cancelled or replaced). The current state of the order is shown below.",
+    "sidekick.shipment.staged": "Sidekick suggests: “{action}”. Check the data and press “{button}” below if you agree.",
+    "sidekick.shipment.goTo": "Show the button",
+    "sidekick.shipment.action.cancel": "Cancel the waybill",
+    "sidekick.shipment.action.reissue": "Reissue the waybill",
+    "sidekick.shipment.action.reconcile": "Reconcile an unknown result",
+    "sidekick.shipment.action.refresh_tracking": "Refresh tracking status",
+    "sidekick.intent.doneHelp": "Done. You can return to Sidekick — it receives only the app's internal shipment number.",
+    "sidekick.intent.done": "Return to Sidekick",
+    "sidekick.intent.close": "Close without changes",
+    "sidekick.intent.answered": "The answer was passed to Sidekick.",
+    "sidekick.intent.failed": "Could not pass the answer to Sidekick. Close the page manually.",
+  },
+};
+
+export default messages;

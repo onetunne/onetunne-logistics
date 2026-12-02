@@ -29,6 +29,7 @@ import { SCHEDULED_COLLECTIONS_SYNC_FIRST_DELAY_MS, scheduleCollectionsSyncCheck
 import { enqueueWebhookSubscriptionCheck, webhookConfigKey } from "~/modules/shopify-sync/webhook-subscriptions.server";
 import { FULFILLMENT_REFRESH_FIRST_DELAY_MS, scheduleFulfillmentRefreshCheck } from "~/modules/shopify-sync/fulfillment-refresh.server";
 import { ensureFinanceSchedules } from "~/modules/finance/jobs.server";
+import { COMMANDS_PURGE_FIRST_DELAY_MS, scheduleCommandsPurge } from "~/modules/bulk-operations/jobs.server";
 
 /**
  * Робоче середовище: PostgreSQL (DATABASE_URL). Тестовий перевізник тут НЕ реєструється —
@@ -138,6 +139,8 @@ export async function ensureJobWorker(): Promise<void> {
     // Етап 6 (точка підключення): ланцюжки фінансів (FX — лише з fx.nbuEnabled, звірка, початкове заповнення, знімки,
     // очікувані оцінки) — один виклик статичного реєстру modules/finance/jobs.server.ts.
     await ensureFinanceSchedules(runtime.handle.db);
+    // Етап 7: щоденне очищення журналу команд і старих масових операцій (180 днів).
+    await scheduleCommandsPurge(runtime.handle.db, { delayMs: COMMANDS_PURGE_FIRST_DELAY_MS });
     workerStartAttempts = 0;
   } catch (e) {
     workerStarted = false;

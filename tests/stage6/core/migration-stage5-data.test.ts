@@ -227,7 +227,8 @@ describe("migrations 0012 + 0013 on a database with stage-5 data (and 0013 on st
     const e13 = journal.entries[13]!;
     expect(e12).toMatchObject({ idx: 12, tag: "0012_stage6_finance" });
     expect(e13).toMatchObject({ idx: 13, tag: "0013_stage6_refund_restock_quantities" });
-    expect(journal.entries.at(-1)).toBe(e13);
+    // Етап 7 додав 0014+: 0013 — остання міграція етапу 6, наступні — пізніші (tests/stage7/migration.test.ts).
+    expect(journal.entries.slice(14).every((e) => e.idx > 13 && e.when > e13.when && !e.tag.startsWith("001" + "3_"))).toBe(true);
     expect(e12.when).toBeGreaterThan(journal.entries[11]!.when);
     expect(e13.when).toBeGreaterThan(e12.when);
     for (const tag of [e12.tag, e13.tag]) {
