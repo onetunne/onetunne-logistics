@@ -8,6 +8,7 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
 import { messengerSimMessages } from "~/db/schema";
+import { TELEGRAM_CAPABILITIES } from "~/integrations/telegram/limits";
 import type { MessengerChannel } from "../constants";
 import type { ChannelCapabilities, MessengerTransport, OutAction, OutDocument, OutEdit, OutMessage } from "../types";
 
@@ -16,19 +17,8 @@ export const SIM_ADDRESS_RE = /^sim-[a-z0-9-]{1,40}$/;
 /** Документ до цього розміру зберігається в payload (base64) для завантаження; більший — лише опис. */
 export const SIM_DOCUMENT_INLINE_MAX_BYTES = 2 * 1024 * 1024;
 
-/** Можливості симулятора = межі Telegram (docs/stage8-design.md §2, §6: кнопки ≤ 8 рядків × 3). */
-export const SIMULATOR_CAPS: ChannelCapabilities = {
-  channel: "telegram",
-  maxTextLength: 4096,
-  maxCaptionLength: 1024,
-  maxCallbackBytes: 64,
-  maxButtonsPerRow: 3,
-  maxButtonRows: 8,
-  maxAnswerLength: 200,
-  maxDocumentBytes: 50 * 1024 * 1024,
-  supportsEdit: true,
-  supportsDelete: true,
-};
+/** Можливості симулятора — ТІ САМІ, що в транспорту Telegram (S8-1B; docs/stage8-design.md §2, §6). */
+export const SIMULATOR_CAPS: ChannelCapabilities = TELEGRAM_CAPABILITIES;
 
 export function isSimulatorAddress(address: string): boolean {
   return SIM_ADDRESS_RE.test(address);

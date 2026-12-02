@@ -75,6 +75,10 @@ const FAKE_ORDERS: Screen = {
     boom: async () => {
       throw new Error("db failure for +380501234567 SECRET-MARKER-42");
     },
+    both: async () => ({
+      actions: [{ kind: "message", html: "card", buttons: [[{ text: "x", callback: "o:m" }]], replyKeyboard: { rows: [["📦 Замовлення"]] } }],
+      journal: note("o.both"),
+    }),
   },
   onStateInput: async (req, state, text) => {
     calls.push(`input:${state.step}:${text}`);
@@ -173,6 +177,19 @@ describe("messenger core: inbound pipeline", () => {
     c.advance(61_000);
     const later = await processInbound(dc, envelope(chat, ev.text("hello")));
     expect(later.outcome).toBe("not_linked");
+
+    // Рядки фонових дій і сповіщень бота (kind job / notification) — не вхідні оновлення: користувача не обмежують.
+    c.advance(61_000);
+    await env.handle.db.insert(messengerJournal).values(
+      Array.from({ length: MESSENGER_LIMITS.inboundPerMinute + 5 }, (_, i) => ({
+        at: new Date(c.now().getTime() - 5_000),
+        channel: "telegram" as const,
+        addressSha256: sha(`telegram:${chat}`),
+        kind: i % 2 === 0 ? ("notification" as const) : ("job" as const),
+        outcome: "ok" as const,
+      })),
+    );
+    expect((await processInbound(dc, envelope(chat, ev.text("hello")))).outcome).toBe("not_linked");
   });
 
   it("unlinked chat: /start, /help, /lang → how to link; anything else → «private bot»; a button → an answer first", async () => {
@@ -319,6 +336,15 @@ describe("messenger core: inbound pipeline", () => {
       expect(joined(r.actions), data).toContain("Кнопка застаріла");
       expect(r.outcome, data).toBe("invalid");
     }
+  });
+
+  it("one reply markup per message: a screen reply with the persistent keyboard AND inline buttons is delivered as two messages", async () => {
+    transport.reset();
+    const r = await processInbound(d, envelope(OWNER_CHAT, ev.callback("o:both", 4)));
+    expect(r.actions.map((a) => a.kind)).toEqual(["answer", "message", "message"]);
+    expect(r.actions[1]).toEqual({ kind: "message", html: "⌨️ Меню — на клавіатурі внизу.", replyKeyboard: { rows: [["📦 Замовлення"]] } });
+    expect(r.actions[2]).toEqual({ kind: "message", html: "card", buttons: [[{ text: "x", callback: "o:m" }]] });
+    expect(transport.sent(OWNER_CHAT)).toEqual(r.actions);
   });
 
   it("voice → «voice commands are not connected»; other content → polite refusal (linked chat)", async () => {

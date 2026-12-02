@@ -19,6 +19,7 @@ import { logger } from "~/lib/logger.server";
 import { sha256Hex } from "~/modules/commands/journal.server";
 import {
   ACTION_NAME_RE,
+  JOURNAL_KINDS,
   JOURNAL_TARGET_TYPES,
   MESSENGER_LIMITS,
   type JournalKind,
@@ -34,6 +35,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const STALE_EXECUTING_MS = DAY_MS;
 /** Скільки зберігаються використані / відкликані / прострочені коди прив'язки. */
 export const LINK_CODE_RETENTION_DAYS = 7;
+
+/** Види рядків вхідних оновлень (без фонових дій і сповіщень) — для обмеження частоти з чату. */
+export const INBOUND_JOURNAL_KINDS: readonly JournalKind[] = JOURNAL_KINDS.filter((k) => k !== "job" && k !== "notification");
 
 /** SHA-256 адреси чату для журналу: sha256(`<канал>:<адреса>`), hex. Сама адреса в журнал не потрапляє. */
 export function addressSha256(channel: MessengerChannel, address: string): string {
@@ -160,12 +164,15 @@ export function journalJob(db: DbOrTx, entry: Omit<JournalEntry, "kind">): Promi
   return writeJournal(db, { ...entry, kind: "job" });
 }
 
-/** Скільки рядків журналу з цієї адреси (SHA-256) з моменту since (без рядка excludeId), за потреби — з дією / результатом. */
+/**
+ * Скільки рядків журналу з цієї адреси (SHA-256) з моменту since (без рядка excludeId), за потреби — з дією /
+ * результатом / лише вхідні оновлення (inboundOnly: без фонових дій і сповіщень — їх ініціює не користувач).
+ */
 export async function countRecentJournal(
   db: DbOrTx,
   addressSha: string,
   since: Date,
-  filter: { action?: string; outcome?: MessengerOutcome; excludeId?: number } = {},
+  filter: { action?: string; outcome?: MessengerOutcome; excludeId?: number; inboundOnly?: boolean } = {},
 ): Promise<number> {
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })
@@ -177,6 +184,7 @@ export async function countRecentJournal(
         filter.action ? eq(messengerJournal.action, filter.action) : undefined,
         filter.outcome ? eq(messengerJournal.outcome, filter.outcome) : undefined,
         filter.excludeId !== undefined ? ne(messengerJournal.id, filter.excludeId) : undefined,
+        filter.inboundOnly ? inArray(messengerJournal.kind, [...INBOUND_JOURNAL_KINDS]) : undefined,
       ),
     );
   return Number(row?.n ?? 0);

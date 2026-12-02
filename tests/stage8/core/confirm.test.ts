@@ -39,6 +39,7 @@ import {
   lastJournal,
   linkChat,
   makeDeps,
+  setPolicy,
   useAction,
   useScreen,
 } from "./helpers";
@@ -390,6 +391,22 @@ describe("messenger confirmations and deferred actions", () => {
     expect(executed).toHaveLength(0);
     // Неправильний payload завдання — тихо нічого.
     await handlers()[MESSENGER_JOB.action]!.run({ payload: { confirmationId: "x" } } as unknown as JobRow);
+  });
+
+  it("a background action when the owner has turned the bot off → failed «bot_disabled», the chat is told, nothing executed", async () => {
+    executed.length = 0;
+    const a = await preview(prod, P, "async");
+    await press(prod, P, "y", a.id, a.messageId);
+    await setPolicy(env, { enabled: false });
+    try {
+      transport.reset();
+      await handlers()[MESSENGER_JOB.action]!.run(job(a.id));
+      expect(await confirmationRow(env, a.id)).toMatchObject({ status: "failed", resultCode: "bot_disabled" });
+      expect(transport.sent(P)).toEqual([expect.objectContaining({ kind: "edit", messageId: a.messageId, html: "Бот вимкнено власником." })]);
+      expect(executed).toHaveLength(0);
+    } finally {
+      await setPolicy(env, { enabled: true });
+    }
   });
 
   it("/logout → confirmation «link.logout» → the chat is unlinked (audit via bot) and the keyboard removed", async () => {

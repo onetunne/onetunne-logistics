@@ -10,6 +10,9 @@ import { createFinanceJobHandlers } from "~/modules/finance/jobs.server";
 import { createBulkJobHandlers } from "~/modules/bulk-operations/jobs.server";
 import { createMessengerJobHandlers } from "~/modules/messenger/jobs.server";
 import type { MessengerTransport } from "~/modules/messenger/types";
+import { createTelegramClient } from "~/integrations/telegram/client.server";
+import { telegramBotToken } from "~/modules/telegram/setup.server";
+import { TelegramTransport } from "~/modules/telegram/transport.server";
 import { logger } from "~/lib/logger.server";
 import {
   markCollectionDeleted,
@@ -219,18 +222,11 @@ export function createSyncHandlers(deps: SyncDeps): JobHandlers {
 
 /**
  * Етап 8: транспорт Telegram для фонових дій бота — лише з токеном (telegramBotToken: TELEGRAM_BOT_TOKEN без пробілів,
- * порожній → null; тоді дія завершується «transport_unavailable»). Модулі Telegram завантажуються ліниво — лише коли
- * завдання справді виконується.
+ * порожній → null; тоді дія завершується «transport_unavailable»). Токен читається під час виконання завдання.
  */
-async function telegramJobTransport(): Promise<MessengerTransport | null> {
-  const { telegramBotToken } = await import("~/modules/telegram/setup.server");
+function telegramJobTransport(): MessengerTransport | null {
   const token = telegramBotToken();
-  if (!token) return null;
-  const [{ TelegramTransport }, { createTelegramClient }] = await Promise.all([
-    import("~/modules/telegram/transport.server"),
-    import("~/integrations/telegram/client.server"),
-  ]);
-  return new TelegramTransport(createTelegramClient(token));
+  return token ? new TelegramTransport(createTelegramClient(token)) : null;
 }
 
 export const defaultAdmin = adminClientFor;

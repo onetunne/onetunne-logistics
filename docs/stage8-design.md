@@ -296,8 +296,8 @@ f8-scan охоплюють `app/modules/messenger/**`, `app/modules/telegram/**`
 | Пакет | Файли (власник пакета) |
 |---|---|
 | S8-0 (ведучий) | контракти: `messenger/constants.ts`, `messenger/types.ts`, `messenger/callbacks.ts` (маршрути `NS` / `VERBS`, кодек ≤ 64 байти), схема й міграція 0015, налаштування `telegram`, env, модулі текстів `i18n/messages/bot-*.ts` і `telegram-page.ts` (порожні, по одному на пакет), сканери F8 / доступу на `messenger/**`, `telegram/**`, цей документ |
-| S8-1A ядро | `messenger/{core,callbacks,confirm,state,render,journal,links}.server.ts`, `messenger/simulator/*`, `tests/stage8/core/*` |
-| S8-1B Telegram | `integrations/telegram/*`, `modules/telegram/*`, `routes/telegram-webhook.tsx`, маршрут у `app/routes.ts`, `tests/stage8/telegram/*` |
+| S8-1A ядро (готово) | `messenger/{core,confirm,registry,state,render,journal,links,policy,access,errors,pump,jobs}.*`, `messenger/screens/{index,menu,help,settings}.server.ts` + порожні реєстри `screens/{orders,warehouse,notify}-registry.server.ts`, `messenger/interpreter/index.ts` (заглушка → S8-2B), `messenger/simulator/*`, `i18n/messages/bot-core.ts`, `tests/stage8/core/*` |
+| S8-1B Telegram (готово) | `integrations/telegram/*`, `modules/telegram/*`, `routes/telegram-webhook.tsx`, маршрут у `app/routes.ts`, `i18n/messages/bot-telegram.ts`, `tests/stage8/telegram/*` |
 | S8-2A замовлення й накладні | `messenger/screens/{menu,orders,waybills,tracking,documents,help,settings}.server.ts`, `messenger/actions/{orders,waybills}.server.ts`, `messenger/documents/*`, шрифти, `tests/stage8/orders/*` |
 | S8-2B склад, фінанси, текст | `messenger/screens/{warehouse,production,finance}.server.ts`, `messenger/actions/warehouse.server.ts`, `messenger/interpreter/*`, `tests/stage8/{warehouse,finance,interpreter}/*` |
 | S8-3 сповіщення й сторінки | `messenger/notifications/*`, `messenger/jobs.server.ts` + реєстрація завдань, `pages/telegram*.tsx`, i18n сторінок, документи власника, E2E |
@@ -318,3 +318,50 @@ f8-scan охоплюють `app/modules/messenger/**`, `app/modules/telegram/**`
   PDF A4 з кирилицею, «ł ś ć», «Ä ß» — 9 КБ (підмножина шрифту), 66 мс, +7 МБ RSS.
 - 02.12.2026, S8-0: `tests/stage7/migration.test.ts` — перевірка «остання міграція 0014» змінена на «0014 після 0013»
   (0015 додав етап 8); перевірку 0015 веде `tests/stage8/migration.test.ts`.
+
+### S8-1B (транспорт Telegram), 02.12.2026 — звіт `docs/stage8-handoffs/packages/S8-1B.md`
+- 02.12.2026, S8-1B: порядок перевірок вебхука такий:
+  1. 405, якщо метод не POST.
+  2. Заголовок Content-Length: не число → 400, понад 64 КБ → 413.
+  3. Секрет хибний чи відсутній → 401; тіло не читається.
+  4. Тіло потоком понад 64 КБ → 413.
+  5. Хибний JSON → 400.
+  6. Проігноровані оновлення → 200.
+  7. Бот вимкнено або немає `DATABASE_URL` → 404; збій середовища → 503.
+  8. Після ядра — завжди 200.
+
+  Без токена маршрут відповідає 404 ще до всього. `enabled = false` дає 404 лише після перевірки секрету, тож чужий запит базу не читає. Відповідь 503 — нова: ядро ще не запускалося, і Telegram повторить оновлення.
+- Коментар у `telegramSchema.enabled` каже «бот відповідає лише «вимкнено власником»», а §5.1 вимагає 404. У вебхуку зроблено за §5.1.
+- Команди й описи встановлюються для мов uk, ru → uk, en і для типової (без language_code) → en (T58, T87; §7). Це чотири набори замість двох.
+- Збій setMyCommands, setMyDescription чи setMyShortDescription не скасовує підключення: повертаються попередження й записується last_error_code.
+- Редагування:
+  - «message is not modified» вважається успіхом. Розпізнається за текстом помилки, бо в документації цього тексту НЕМАЄ.
+  - Інша відмова 400 → результат надсилається новим повідомленням із protect_content (T46, T72).
+  - Довгий текст редагування: перша частина — у самому повідомленні, решта — новими.
+- Inline-кнопки разом із постійною клавіатурою (T71 дозволяє лише одну reply_markup): клавіатура йде з першою частиною, кнопки — з останньою. Текст в одну частину ділиться на останньому переносі рядка; якщо переносу немає, клавіатура не надсилається.
+- Inline-кнопки разом із forceReply → `InlineKeyboardMarkup.force_reply`. Це Bot API 10.3: у telegram-render-facts.md такого факту немає, джерело — розділ «Reply markup» у api.txt.
+- Розбір оновлень:
+  - callback без повідомлення (T45) → адреса from.id, chatType private.
+  - InaccessibleMessage (date 0) або message_id 0 → messageId null.
+  - Повідомлення без from або від бота ігноруються.
+  - «/команда» з не-латинськими літерами або довша за 32 символи вважається звичайним текстом.
+- До кодів TelegramApiError додано `invalid_token`: токен не можна підставити в адресу, запит не надсилається.
+- Токен обрізається від пробілів і в клієнті, і в секреті.
+- telegramStatus: основний стан бачить будь-хто (секретів у ньому немає); живу перевірку робить лише власник. «webhook_delivery_failed» означає помилку доставки лише за останні 24 год.
+- Відключення без токена лише очищає стан.
+- Лічильник 401 пишеться в журнал на 1-й, 2-й, 4-й, 8-й… спробі.
+
+### S8-1A (ядро), 02.12.2026 — звіт `docs/stage8-handoffs/packages/S8-1A.md`
+- 02.12.2026, S8-1A: `ActionDefinition.confirm?: boolean` (types.ts, доручення ведучого) — важке читання без підтвердження (PDF, етикетки, інвойси, експорт) через `startDeferredAction`: рядок `messenger_confirmations` одразу `executing`, завдання `messenger.action` (у демо — одразу після відповіді); `confirm: false` не запускається через `cf:y`, дія з підтвердженням — не через `startDeferredAction`.
+- S8-1A: екрани меню, довідки й налаштувань (`screens/{menu,help,settings}.server.ts`) і основа `messenger/jobs.server.ts` (`messenger.action`, `messenger.purge`) — у S8-1A (у §16 значилися за S8-2A / S8-3); додано файли `registry.ts`, `access/errors/policy/pump.server.ts`, `jobs.ts` (назви завдань для сторінки), `interpreter/index.ts` (заглушка для S8-2B), порожні реєстри `screens/{orders,warehouse,notify}-registry.server.ts` (`SCREENS`, `ACTIONS`, `PUMP_STEPS`).
+- Тексти ядра — `i18n/messages/bot-core.ts` (не `bot.ts`), зокрема назви завдань `shopify.jobs.type.messenger.*`; сторінка «Синхронізація Shopify» знає реєстр `messenger.*`.
+- Текст: кнопка постійної клавіатури обробляється РАНІШЕ за стан розмови; команда, кнопка клавіатури або кнопка іншого розділу (зокрема `cf`) скасовують стан.
+- `telegram.allowStaff = false` — відмова також уже прив'язаним працівникам (не лише нові прив'язки).
+- Вимкнена власником прив'язка блокує нові коди й прив'язки цього користувача та самостійне відв'язування, доки власник її не ввімкне.
+- Невдалі спроби прив'язки: після 5 за годину з чату — мовчазне ігнорування будь-якого коду (зокрема чинного).
+- Обмеження частоти рахує лише вхідні оновлення (рядки `job` / `notification` не обмежують користувача).
+- `telegram.enabled = false` обробляє ядро (рішення ведучого): дедуплікація й журнал; активно прив'язаний чат — «бот вимкнено власником» не частіше разу на годину; решта — мовчки; прив'язка кодом не виконується.
+- Повідомлення з постійною клавіатурою І inline-кнопками / ForceReply ядро ділить на два (одна розмітка на повідомлення, T71).
+- Рядки прив'язок блокуються `FOR NO KEY UPDATE` (а не `FOR UPDATE`) + одна повторна спроба після взаємного блокування: тест PostgreSQL виявив взаємне блокування з FOR KEY SHARE зовнішнього ключа черги (`link_event`).
+- Очищення додатково: прострочені `pending` → `expired`; `executing` старше 24 год → `failed «stale»`; коди прив'язки — за датою використання / відкликання / строку + 7 днів.
+- Симулятор використовує ті самі можливості, що транспорт Telegram (`TELEGRAM_CAPABILITIES`).

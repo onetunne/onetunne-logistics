@@ -283,7 +283,8 @@ async function handleEnvelope(deps: CoreDeps, env: InboundEnvelope, pass: Pass):
   if (env.chatType !== "private") return silent("none", "ignored");
 
   const minuteAgo = new Date(pass.now.getTime() - MINUTE_MS);
-  if ((await countRecentJournal(db, pass.addrSha, minuteAgo, { excludeId: pass.journalId })) >= MESSENGER_LIMITS.inboundPerMinute) {
+  // Лише вхідні оновлення цього чату: фонові дії й сповіщення бота (kind job / notification) не обмежують користувача.
+  if ((await countRecentJournal(db, pass.addrSha, minuteAgo, { excludeId: pass.journalId, inboundOnly: true })) >= MESSENGER_LIMITS.inboundPerMinute) {
     if ((await countRecentJournal(db, pass.addrSha, minuteAgo, { action: "limit.notice", excludeId: pass.journalId })) > 0) {
       return silent("limit.silent", "rate_limited");
     }
