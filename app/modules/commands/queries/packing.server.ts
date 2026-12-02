@@ -40,7 +40,7 @@ export async function loadPackingQueueSummary(ctx: ServiceContext, input: ToolPa
     urgent: count(2),
     high: count(1),
     oldestWaitingHours: oldestMs === null ? null : Math.max(0, Math.floor((ctx.now().getTime() - oldestMs) / HOUR_MS)),
-    links: [appLink(pathWithQuery("/picking", { country }), "Packing queue")],
+    results: [appLink(pathWithQuery("/picking", { country }))],
   };
 }
 

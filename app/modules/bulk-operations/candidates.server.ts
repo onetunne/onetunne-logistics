@@ -16,20 +16,21 @@
  * Порядок готових: (placed_at, order_number); documents.print — як у черзі пакування (пріоритет ↓, дата ↑, id).
  * Без персональних даних у результаті: id, номер замовлення, статус, код причини.
  */
-import { and, asc, desc, inArray, isNull, type SQL } from "drizzle-orm";
-import { orders, shipments, shopInstallations } from "~/db/schema";
+import { and, asc, desc, eq, inArray, isNull, type SQL } from "drizzle-orm";
+import type { DbOrTx } from "~/db/client.server";
+import { orderLineItems, orders, products, productVariants, shipments, shopInstallations } from "~/db/schema";
 import { isOrderFulfilledInShopify, type OrderStatus } from "~/domain/order-status";
 import { requirePermission } from "~/domain/permissions";
-import type { CarrierAdapter } from "~/integrations/carriers/types";
 import { normalizeOrderNumber, type BulkFilter } from "~/modules/commands/catalog";
 import type { BulkPageKind } from "~/modules/commands/types";
-import { loadCountryRules, loadLineItems, toValidationInput, type OrderRow, type ShipmentRow } from "~/modules/orders/repository.server";
+import { loadCountryRules, toValidationInput, type LineItemWithVariant, type OrderRow, type ShipmentRow } from "~/modules/orders/repository.server";
 import { VALIDATABLE_STATUSES, validationOptions } from "~/modules/orders/workflow.server";
 import { PACKING_QUEUE_STATUSES } from "~/modules/packing/constants";
-import { REQUIRED_SHIPPER_FIELDS } from "~/modules/settings/schema";
+import { effectiveVariant } from "~/modules/products/customs-overrides";
 import { getSettings } from "~/modules/settings/settings.server";
+import { missingShipperFields } from "~/modules/shipments/waybill.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
-import { FINAL_TRACKING_STATUSES } from "~/modules/tracking/tracking.server";
+import { FINAL_TRACKING_STATUSES, trackable } from "~/modules/tracking/tracking.server";
 import { validateOrder } from "~/modules/validation";
 import type { ServiceContext } from "~/server/types";
 import type { BulkBlockCode } from "./codes";
@@ -94,25 +95,68 @@ export interface CandidateOptions {
   excludeOrderNumbers?: readonly string[];
 }
 
-function trackable(adapter: CarrierAdapter | undefined): boolean {
-  // Та сама умова, що trackable() у tracking.server.ts (refreshShipmentTracking → tracking.notSupported).
-  return Boolean(adapter?.capabilities.tracking && adapter.getTracking);
-}
+/** Розмір частини списку id у запитах `in (...)` (межа параметрів запиту). */
+export const CANDIDATE_ID_CHUNK = 1000;
 
-/** Відсутні поля відправника — те саме правило, що missingShipperFields у createWaybill (REQUIRED_SHIPPER_FIELDS). */
-function shipperIncomplete(shipper: Record<string, unknown>): boolean {
-  return REQUIRED_SHIPPER_FIELDS.some((f) => !String(shipper[f] ?? "").trim());
+function chunks<T>(list: readonly T[], size = CANDIDATE_ID_CHUNK): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
 }
 
 async function activeShipments(ctx: ServiceContext, orderIds: readonly string[]): Promise<Map<string, ShipmentRow>> {
   const out = new Map<string, ShipmentRow>();
-  for (let i = 0; i < orderIds.length; i += 1000) {
+  for (const part of chunks(orderIds)) {
     const rows = await ctx.db
       .select()
       .from(shipments)
-      .where(and(inArray(shipments.orderId, orderIds.slice(i, i + 1000)), inArray(shipments.status, ["creating", "created", "unknown"])));
+      .where(and(inArray(shipments.orderId, part), inArray(shipments.status, ["creating", "created", "unknown"])));
     for (const r of rows) out.set(r.orderId, r);
   }
+  return out;
+}
+
+/**
+ * Позиції кількох замовлень одним запитом на частину (≤ CANDIDATE_ID_CHUNK id) — замість loadLineItems на кожне
+ * замовлення (N+1, запит S7-1 №2). ТЕ САМЕ читання й відображення, що loadLineItems (orders/repository.server.ts):
+ * позиція + варіант (effectiveVariant — ефективні митні дані/вага/габарити) + назва й зображення товару; порядок у
+ * межах замовлення — за position. Паритет із loadLineItems — tests/stage7/bulk/candidates-batch.test.ts.
+ * Замовлення без позицій — порожній список.
+ */
+export async function loadLineItemsByOrder(db: DbOrTx, orderIds: readonly string[]): Promise<Map<string, LineItemWithVariant[]>> {
+  const out = new Map<string, LineItemWithVariant[]>(orderIds.map((id) => [id, []]));
+  for (const part of chunks([...new Set(orderIds)])) {
+    const rows = await db
+      .select({ item: orderLineItems, variant: productVariants, product: products })
+      .from(orderLineItems)
+      .leftJoin(productVariants, eq(orderLineItems.variantId, productVariants.id))
+      .leftJoin(products, eq(productVariants.productId, products.id))
+      .where(inArray(orderLineItems.orderId, part))
+      .orderBy(asc(orderLineItems.orderId), asc(orderLineItems.position), asc(orderLineItems.id));
+    for (const { item, variant, product } of rows) {
+      out.get(item.orderId)?.push({
+        ...item,
+        variant: variant
+          ? { ...effectiveVariant(variant), productTitle: product?.title ?? item.title, productImageUrl: product?.imageUrl ?? null }
+          : null,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Перевірка даних кількох замовлень — validateOrder з тими самими правилами країн і параметрами, що validateOrderById /
+ * createWaybill; позиції — loadLineItemsByOrder (одне читання на частину). Порожній список — без жодного запиту.
+ */
+async function validateMany(db: DbOrTx, list: readonly OrderRow[]): Promise<Map<string, ReturnType<typeof validateOrder>>> {
+  const out = new Map<string, ReturnType<typeof validateOrder>>();
+  if (list.length === 0) return out;
+  // Послідовно, не Promise.all: db може бути транзакцією (одне з'єднання — паралельні запити на ньому pg не дозволяє).
+  const rules = await loadCountryRules(db);
+  const options = await validationOptions(db);
+  const items = await loadLineItemsByOrder(db, list.map((o) => o.id));
+  for (const o of list) out.set(o.id, validateOrder(toValidationInput({ order: o, items: items.get(o.id) ?? [] }), rules, options));
   return out;
 }
 
@@ -152,40 +196,42 @@ export async function computeBulkCandidates(
     case "waybills.create": {
       const carrier = ctx.carriers.getDefault();
       const settings = await getSettings(ctx.db);
-      const missingShipper = shipperIncomplete(settings.shipper as unknown as Record<string, unknown>);
-      const rules = await loadCountryRules(ctx.db);
-      const options = await validationOptions(ctx.db);
-      for (const o of considered) {
-        if (o.status === "cancelled") block(o, "blocked.status");
-        else if (active.has(o.id)) block(o, "blocked.waybill_active");
-        else if (!carrier) block(o, "blocked.no_carrier");
-        else if (!carrier.capabilities.createShipment) block(o, "blocked.carrier_not_configured");
-        else if (o.status !== "awaiting_review") block(o, "blocked.status");
-        else if (shopifyLinesPending(o)) block(o, "blocked.shopify_lines_pending");
-        else if (isOrderFulfilledInShopify(o)) block(o, "blocked.fulfilled_in_shopify");
-        else if (missingShipper) block(o, "blocked.shipper_incomplete");
-        else {
-          const items = await loadLineItems(ctx.db, o.id);
-          const check = validateOrder(toValidationInput({ order: o, items }), rules, options);
-          if (check.blocking) block(o, "blocked.validation");
-          else ready.push(ref(o));
-        }
+      const missingShipper = missingShipperFields(settings).length > 0;
+      // Передумови createWaybill у тому самому порядку; null — дійшло до перевірки даних (потрібні позиції).
+      const precheck = (o: OrderRow): BulkBlockCode | null => {
+        if (o.status === "cancelled") return "blocked.status";
+        if (active.has(o.id)) return "blocked.waybill_active";
+        if (!carrier) return "blocked.no_carrier";
+        if (!carrier.capabilities.createShipment) return "blocked.carrier_not_configured";
+        if (o.status !== "awaiting_review") return "blocked.status";
+        if (shopifyLinesPending(o)) return "blocked.shopify_lines_pending";
+        if (isOrderFulfilledInShopify(o)) return "blocked.fulfilled_in_shopify";
+        if (missingShipper) return "blocked.shipper_incomplete";
+        return null;
+      };
+      const codes = considered.map((o) => ({ o, code: precheck(o) }));
+      const checks = await validateMany(ctx.db, codes.flatMap((c) => (c.code === null ? [c.o] : [])));
+      for (const { o, code } of codes) {
+        if (code) block(o, code);
+        else if (checks.get(o.id)?.blocking !== false) block(o, "blocked.validation");
+        else ready.push(ref(o));
       }
       break;
     }
     case "orders.revalidate": {
-      const rules = await loadCountryRules(ctx.db);
-      const options = await validationOptions(ctx.db);
       forecast = { autoFix: 0, stillBlocking: 0 };
+      const checks = await validateMany(
+        ctx.db,
+        considered.filter((o) => VALIDATABLE_STATUSES.includes(o.status) && !active.has(o.id)),
+      );
       for (const o of considered) {
         if (!VALIDATABLE_STATUSES.includes(o.status)) block(o, "blocked.status");
         else if (active.has(o.id)) block(o, "blocked.waybill_active");
         else {
           ready.push(ref(o));
-          const items = await loadLineItems(ctx.db, o.id);
-          const check = validateOrder(toValidationInput({ order: o, items }), rules, options);
-          if (check.autoFixes.length > 0) forecast.autoFix++;
-          if (check.blocking) forecast.stillBlocking++;
+          const check = checks.get(o.id);
+          if (check && check.autoFixes.length > 0) forecast.autoFix++;
+          if (check?.blocking) forecast.stillBlocking++;
         }
       }
       break;

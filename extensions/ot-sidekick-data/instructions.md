@@ -13,8 +13,12 @@ packaging materials, production batches, restock advice, the store's finance fig
 - Numbers, especially finance figures, are final values calculated by the app. Quote them as given, with their currency
   and state. A null value means "no data", not zero. "Forecast" values are estimates and are separate from actual values.
   The term "Net profit" applies only when `profitLabel` is `net_profit`; otherwise use the label that is returned.
-- Every answer includes `resource_link` entries pointing to the app page that shows the same data. Offer the link when
-  the merchant wants details or wants to act.
+- Every answer has a `results` array of links. `{"url": "app://app/..."}` opens the ONE TUNNE page with the same data
+  (order card, filtered list, bulk page, pre-filled form); offer it when the merchant wants details or wants to act. A
+  `resource_link` with `mimeType` `application/shipment` (`gid://onetunne/Shipment/<id>`) is one waybill: offer the
+  shipment edit action for it.
+- `truncated: true` means the list was cut; `total` is the full count. `scanTruncated: true` from `ot_bulk_candidates`
+  means more than 5000 orders matched and only the first 5000 were checked: ask the merchant to narrow the filter.
 - An `error` object explains a refusal: `owner_only` - finance is available only to the store owner; `forbidden` - the
   merchant's role in the app does not allow it; `not_found`; `invalid_input` (the listed fields); `unavailable` or `error`
   - the app could not answer right now.
@@ -37,8 +41,8 @@ button there:
    `mimeType` `application/shipment`; offer the edit action.
 6. Order data corrections and suggestions: `ot_order_status` lists problem codes and whether a suggestion exists; the
    order page link is where the merchant edits or accepts it.
-7. Stock receipts, defects, stock counts, materials and production batches: `ot_form_link` returns a link to the app form,
-   pre-filled where possible; the merchant confirms there.
+7. Stock receipts, defects, stock counts, materials and production batches: `ot_form_link` returns a link to the app form;
+   `prefilled: true` means the quantity is already filled in. The merchant checks and confirms there.
 
 After a bulk operation is confirmed, `ot_operation_status` reports its progress and result (done, skipped with reasons,
 failed, already existing). Skipped orders are left unchanged.

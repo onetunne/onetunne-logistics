@@ -6,6 +6,8 @@
  *   ⇔ клас даних amounts); канал sidekick у кожного, дії — лише sidekick;
  * - схеми входу й виходу суворі (additionalProperties: false у кожному об'єкті), JSON Schema будується;
  * - жоден ключ входу/виходу не схожий на персональні дані (PII_KEY_RE етапу 6), крім `name` посилання-ресурсу;
+ * - посилання — масив `results` у формі build-app-data.md: `{ url: "app://app/…" }` (сторінка) або resource_link з
+ *   type, uri (gid), name, mimeType (усі обов'язкові; mimeType = тип наміру gid-ресурсу);
  * - схеми значень намірів без `required`; адреси намірів і сторінки інструментів існують у app/routes.ts;
  * - наявні сервіси-джерела справді експортують названі символи; копії переліків = оригінали;
  * - каталог імпортує лише zod і чисті модулі (без .server, бази, React) — його читає генератор tools.json;
@@ -32,7 +34,9 @@ import { PERIOD_PRESETS } from "~/lib/periods";
 import { bulkIdsSha256 } from "~/modules/bulk-operations/digest.server";
 import {
   ACTION_TOOLS,
-  appLinkUri,
+  appGid,
+  appLinkUrl,
+  appPageLinkSchema,
   bulkFilterFromQuery,
   bulkFilterSchema,
   bulkFilterToQuery,
@@ -52,12 +56,14 @@ import {
   PROBLEM_SOURCE_CODES,
   PRODUCTION_BATCH_STATUS_CODES,
   PRODUCTION_STATS_PERIODS,
+  RESOURCE_LINK_TYPES,
   resourceLinkSchema,
   SHIPMENT_STATUS_CODES,
   STOCK_ALERT_CODES,
   STOCK_LEVEL_CODES,
   STOCK_TRACKING_CODES,
   toolJsonSchema,
+  toolLinkSchema,
   toolsForChannel,
   type BulkFilter,
 } from "~/modules/commands/catalog";
@@ -115,6 +121,11 @@ function walkSchema(node: unknown, visit: (n: Json, at: string) => void, at = "$
 const isResourceLink = (n: Json) => {
   const props = n.properties as Json | undefined;
   return Boolean(props && (props.type as Json | undefined)?.const === "resource_link" && "uri" in props && "name" in props);
+};
+/** Вузол — посилання на сторінку застосунку (appPageLinkSchema): лише `url`. */
+const isAppPageLink = (n: Json) => {
+  const props = n.properties as Json | undefined;
+  return Boolean(props && Object.keys(props).join() === "url");
 };
 
 function strictViolations(schema: Json): string[] {
@@ -288,22 +299,80 @@ describe("schemas", () => {
     expect(piiKeys(toolJsonSchema(z.object({ name: z.string() }).strict(), "output"))).toEqual(["$.name"]);
   });
 
-  it("every data tool output carries app links (resource links); the link schema accepts app:/gid only, fixed ASCII names", () => {
+  it("every data tool output has `results` = links in the documented shapes (app page {url} | resource_link with mimeType)", () => {
     for (const t of DATA_TOOLS) {
       const out = toolJsonSchema(t.output, "output");
-      let found = false;
+      let pages = 0;
+      let resources = 0;
+      let lists = 0;
       walkSchema(out, (n) => {
-        if (isResourceLink(n)) found = true;
+        const results = (n.properties as Json | undefined)?.results as Json | undefined;
+        if (!results) return;
+        lists++;
+        expect(results.type, t.name).toBe("array");
+        expect(((results.items as Json).anyOf as unknown[]).length, t.name).toBe(2);
+        expect(n.required, t.name).toContain("results");
       });
-      expect(found, t.name).toBe(true);
+      walkSchema(out, (n, at) => {
+        if (isAppPageLink(n)) {
+          pages++;
+          expect(at, t.name).toMatch(/\.results\/items\/anyOf\[0\]$/);
+          expect(n.required, t.name).toEqual(["url"]);
+        }
+        if (isResourceLink(n)) {
+          resources++;
+          expect(at, t.name).toMatch(/\.results\/items\/anyOf\[1\]$/);
+          // Документація: type, uri, name, mimeType — обов'язкові (Required: Yes).
+          expect([...(n.required as string[])].sort(), t.name).toEqual(["mimeType", "name", "type", "uri"]);
+        }
+      });
+      expect(lists, t.name).toBeGreaterThan(0);
+      expect(pages, t.name).toBe(lists);
+      expect(resources, t.name).toBe(lists);
+      // Старої назви масиву посилань немає.
+      expect(JSON.stringify(out).includes('"links"'), t.name).toBe(false);
     }
-    const ok = (uri: string, name = "Open orders") => resourceLinkSchema.safeParse({ type: "resource_link", uri, name }).success;
-    expect(ok(appLinkUri("/orders?status=paid&country=DE"))).toBe(true);
-    expect(ok("gid://onetunne/Shipment/00000000-0000-4000-8000-000000000001")).toBe(true);
-    expect(resourceLinkSchema.safeParse({ type: "resource_link", uri: "app:/app/bulk/waybills.create", name: "Create waybills", mimeType: "application/shipment" }).success).toBe(true);
-    for (const bad of ["https://evil.example/app/orders", "javascript:alert(1)", "app:/demo/orders", "app:/app/orders\" onclick=", "gid://shopify/Order/1"]) expect(ok(bad), bad).toBe(false);
-    for (const badName of ["<script>", "Олена Петренко", "x".repeat(81), ""]) expect(ok(appLinkUri("/orders"), badName), badName).toBe(false);
-    expect(() => appLinkUri("orders")).toThrow(RangeError);
+  });
+
+  it("app page link: only {url} with app://app/…; resource link: gid + mimeType of the gid's intent, all fields required", () => {
+    const page = (url: string) => appPageLinkSchema.safeParse({ url }).success;
+    expect(appLinkUrl("/orders?status=paid&country=DE")).toBe("app://app/orders?status=paid&country=DE");
+    expect(page(appLinkUrl("/orders?status=paid&country=DE"))).toBe(true);
+    expect(page(appLinkUrl("/"))).toBe(true);
+    expect(page("app://app")).toBe(true);
+    for (const bad of ["https://evil.example/app/orders", "javascript:alert(1)", "app://demo/orders", "app:/app/orders", "app:app/orders", 'app://app/orders" onclick=', "app://app/orders#x", "app://app/a b"]) {
+      expect(page(bad), bad).toBe(false);
+    }
+    // Форма сторінки — лише url (type/name/mimeType до неї не застосовуються).
+    expect(appPageLinkSchema.safeParse({ url: appLinkUrl("/orders"), name: "Orders" }).success).toBe(false);
+    expect(appPageLinkSchema.safeParse({ url: appLinkUrl("/orders"), type: "resource_link" }).success).toBe(false);
+    expect(() => appLinkUrl("orders")).toThrow(RangeError);
+
+    const SHIP = "00000000-0000-4000-8000-000000000001";
+    const res = (v: Record<string, unknown>) => resourceLinkSchema.safeParse({ type: "resource_link", uri: appGid("Shipment", SHIP), name: "Waybill of order #1850", mimeType: "application/shipment", ...v }).success;
+    expect(appGid("Shipment", SHIP.toUpperCase())).toBe(`gid://onetunne/Shipment/${SHIP}`);
+    expect(res({})).toBe(true);
+    expect(RESOURCE_LINK_TYPES).toEqual({ Shipment: "application/shipment" });
+    for (const t of Object.values(RESOURCE_LINK_TYPES)) expect(INTENT_TYPES).toContain(t);
+    // mimeType обов'язковий і має бути типом наміру саме цього ресурсу.
+    expect(resourceLinkSchema.safeParse({ type: "resource_link", uri: appGid("Shipment", SHIP), name: "Waybill" }).success).toBe(false);
+    expect(res({ mimeType: "application/invoice" })).toBe(false);
+    expect(res({ mimeType: "application/email" })).toBe(false);
+    for (const k of ["type", "uri", "name"]) {
+      const v: Record<string, unknown> = { type: "resource_link", uri: appGid("Shipment", SHIP), name: "Waybill", mimeType: "application/shipment" };
+      delete v[k];
+      expect(resourceLinkSchema.safeParse(v).success, k).toBe(false);
+    }
+    // uri — лише gid наших ресурсів з наміром (app:// — окрема форма {url}).
+    for (const bad of [appLinkUrl("/orders"), "gid://shopify/Order/1", `gid://onetunne/Order/${SHIP}`, `gid://onetunne/BulkOperation/${SHIP}`, "gid://onetunne/Shipment/0000000A-0000-4000-8000-00000000000B", "javascript:alert(1)"]) {
+      expect(res({ uri: bad }), bad).toBe(false);
+    }
+    for (const badName of ["<script>", "Олена Петренко", "x".repeat(81), ""]) expect(res({ name: badName }), badName).toBe(false);
+    expect(res({ _meta: { status: "created" } })).toBe(false);
+    // Елемент results: одна з двох форм, не суміш.
+    expect(toolLinkSchema.safeParse({ url: appLinkUrl("/orders") }).success).toBe(true);
+    expect(toolLinkSchema.safeParse({ type: "resource_link", uri: appGid("Shipment", SHIP), name: "Waybill", mimeType: "application/shipment" }).success).toBe(true);
+    expect(toolLinkSchema.safeParse({ url: appLinkUrl("/orders"), uri: appGid("Shipment", SHIP) }).success).toBe(false);
   });
 
   it("intent value schemas declare no `required` anywhere; types from Shopify's list; URLs are app routes", () => {
@@ -442,7 +511,7 @@ describe("bulk-operation contracts", () => {
     const longestPath = `/app/bulk/${[...BULK_PAGE_KINDS].sort((a, b) => b.length - a.length)[0]}`;
     const url = `${longestPath}?${bulkFilterToQuery(max)}`;
     expect(url.length, url).toBeLessThanOrEqual(SIDEKICK_BUDGETS.intentUrlMaxChars);
-    expect(resourceLinkSchema.safeParse({ type: "resource_link", uri: `app:${url}`, name: "Create waybills" }).success).toBe(true);
+    expect(appPageLinkSchema.safeParse({ url: `app://${url.slice(1)}` }).success).toBe(true);
     const back = bulkFilterFromQuery(new URLSearchParams(bulkFilterToQuery(max)));
     expect(back).toEqual({ ok: true, filter: { ...max, country: "DE" } });
     expect(bulkFilterToQuery({ orderNumbers: ["1850", "#1851"] })).toBe("orders=1850,1851");
@@ -472,8 +541,12 @@ describe("response budget: realistic largest answers fit 8 000 characters (list 
   const ON = (i: number) => `#${1_000_000 + i}`;
   const CODE = "PRODUCT_CUSTOMS_DESCRIPTION_MISSING"; // найдовший наявний код проблеми (35)
   const TITLE = "T".repeat(RESPONSE_TITLE_MAX_CHARS);
-  const link = (i: number) => ({ type: "resource_link" as const, uri: appLinkUri(`/orders?status=awaiting_review&country=DE&problems=1&page=${i}`), name: "Open the same list in ONE TUNNE" });
-  const links = Array.from({ length: L.links }, (_, i) => link(i));
+  // Найбільші посилання: сторінки з довгим рядком запиту + посилання-ресурс (найдовший підпис).
+  const link = (i: number) => ({ url: appLinkUrl(`/bulk/shipments.refresh_tracking?status=awaiting_review,needs_correction,waybill_created&country=DE&orders=${Array.from({ length: 20 }, (_, j) => 9_999_900 + j + i).join(",")}`) });
+  const results = [
+    ...Array.from({ length: L.links - 1 }, (_, i) => link(i)),
+    { type: "resource_link" as const, uri: appGid("Shipment", "00000000-0000-4000-8000-000000000002"), name: `Waybill of order ${"#".concat("9".repeat(31))}`, mimeType: "application/shipment" as const },
+  ];
   const fits = (tool: string, value: unknown) => {
     const t = commandToolByName(tool)!;
     const parsed = t.output.safeParse(value);
@@ -498,7 +571,7 @@ describe("response budget: realistic largest answers fit 8 000 characters (list 
         problemCodes: Array.from({ length: L.orderRowProblemCodes }, () => CODE),
         delay: "waiting_waybill",
       })),
-      links,
+      results,
     });
     fits("ot_order_status", {
       orderNumber: ON(1),
@@ -516,7 +589,7 @@ describe("response budget: realistic largest answers fit 8 000 characters (list 
       shipment: { shipmentId: "00000000-0000-4000-8000-000000000002", state: "created", carrierCode: "nova_post", mode: "live", trackingStatus: "in_transit", handedOver: true, delivered: false, createdOn: "2026-12-01" },
       packing: { status: "packed" },
       available: { createWaybill: false, reissue: true, cancelWaybill: true, editData: false, acceptSuggestions: true },
-      links,
+      results,
     });
     fits("ot_problems_summary", {
       totalOpen: 999,
@@ -524,7 +597,7 @@ describe("response budget: realistic largest answers fit 8 000 characters (list 
       byCategory: PROBLEM_CATEGORY_CODES.map((category) => ({ category, count: 100 })),
       groups: Array.from({ length: L.problemGroups }, (_, i) => ({ code: CODE, category: "customs", source: "validation", severity: "warning", count: 120, orders: 110, withSuggestion: 10, sampleOrderNumbers: Array.from({ length: L.groupSamples }, (_, j) => ON(i * 10 + j)) })),
       truncated: true,
-      links,
+      results,
     });
     fits("ot_bulk_candidates", {
       kind: "waybills.create",
@@ -537,19 +610,20 @@ describe("response budget: realistic largest answers fit 8 000 characters (list 
       allowed: false,
       missingPermissions: ["orders.bulk", "waybills.create"],
       parts: null,
-      links: links.map((l) => ({ ...l, mimeType: "application/shipment" })),
+      scanTruncated: true,
+      results,
     });
   });
 
   it("ot_stock (low, item), ot_production_status, ot_restock_recommendations, ot_finance_breakdown (partners), ot_help", () => {
     const line = { sku: "OT-HOLDER-BLACK-XL-0001", title: TITLE, variant: "Black / XL / Left-hand", onHand: 100000, reserved: 10000, available: 90000, defective: 1000, inProduction: 5000, threshold: 50, status: "low" };
-    fits("ot_stock", { mode: "low", total: 300, truncated: true, items: Array.from({ length: L.stockItems }, () => line), links });
+    fits("ot_stock", { mode: "low", total: 300, truncated: true, items: Array.from({ length: L.stockItems }, () => line), results });
     fits("ot_stock", {
       mode: "item",
       total: 12,
       truncated: true,
       matches: Array.from({ length: L.stockMatches }, () => ({ ...line, barcode: "4820000000000", model: "Holder Pro", color: "Black", tracking: "opened", planned: 300, nextReadyDate: "2026-12-20" })),
-      links,
+      results,
     });
     fits("ot_production_status", {
       batch: {
@@ -571,14 +645,14 @@ describe("response budget: realistic largest answers fit 8 000 characters (list 
       batches: [],
       total: 1,
       truncated: false,
-      links,
+      results,
     });
     fits("ot_restock_recommendations", {
       settings: { productionLeadDays: 30, targetCoverDays: 60, batchRounding: 50 },
       total: 80,
       truncated: true,
       items: Array.from({ length: L.recommendations }, () => ({ sku: "OT-HOLDER-BLACK-XL-0001", title: TITLE, variant: "Black / XL", quantity: 1500, salesPerDay30: 12.34, salesPerDay: 11.5, available: 120, inProduction: 300, planned: 0, coverDays: 9.5, stockOutDate: "2026-12-11" })),
-      links,
+      results,
     });
     fits("ot_finance_breakdown", {
       dimension: "partners",
@@ -586,14 +660,16 @@ describe("response budget: realistic largest answers fit 8 000 characters (list 
         kind: "finance_partners",
         period: { from: "2026-01-01", to: "2026-12-31" },
         currency: "UAH",
+        total: 45,
+        truncated: true,
         partners: Array.from({ length: L.financePartners }, (_, i) => ({ code: `PARTNERCODE${i}`, orders: 1200, finalOrders: 1100, profitFact: "1234567.89", margin: "23.45", unconvertedOrders: 3 })),
       },
-      links,
+      results,
     });
     fits("ot_help", {
       total: 12,
       articles: Array.from({ length: L.helpArticles }, (_, i) => ({ slug: `waybill-reissue-${i}`, title: TITLE, summary: "s".repeat(600), language: "uk", topic: "waybills" })),
-      links,
+      results,
     });
   });
 
@@ -616,7 +692,7 @@ describe("response budget: realistic largest answers fit 8 000 characters (list 
         snapshotMonths: [],
         compare: null,
       },
-      links,
+      results,
     });
     fits("ot_finance_order", {
       result: {
@@ -636,10 +712,10 @@ describe("response budget: realistic largest answers fit 8 000 characters (list 
         unconverted: 0,
         openDiscrepancies: 0,
       },
-      links,
+      results,
     });
     // Відсутня сума — null, а не 0; рядок суми не стає числом.
     const summary = commandToolByName("ot_finance_summary")!.output;
-    expect(summary.safeParse({ result: { profitFact: 0 }, links: [] }).success).toBe(false);
+    expect(summary.safeParse({ result: { profitFact: 0 }, results: [] }).success).toBe(false);
   });
 });

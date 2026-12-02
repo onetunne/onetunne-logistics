@@ -146,24 +146,53 @@ const batchNumberInput = z
   .toUpperCase()
   .describe('Production batch number, e.g. "PB-2026-0001".');
 
-/**
- * Посилання-ресурс (MCP resource_link). uri — `app:/app/<шлях>` (перехід у вбудований застосунок; базову адресу додає
- * Shopify) або `gid://onetunne/<Тип>/<uuid>` (ланцюжок дані → намір за mimeType). name — фіксований англійський підпис
- * сервера (ніколи не текст покупця). Формат app: перевіряється на тестовому магазині (docs/stage7-design.md §13).
+/*
+ * Посилання у відповідях інструментів даних — масив `results` (форма документації Shopify build-app-data.md, розділи
+ * «Data output with resource links» і «Data output with embedded app links»; docs/stage7-design.md §6):
+ * - сторінка вбудованого застосунку — `{ url: "app://app/<шлях>" }`: «use a `url` field (not `uri`), and the
+ *   resource-link `type`, `name`, and `mimeType` fields don't apply»; приклад документації — `{ url: 'app://email/123' }`,
+ *   базову адресу застосунку (application_url) додає Shopify, тож шлях — від кореня застосунку, з нашим префіксом /app;
+ * - ресурс для ланцюжка «дані → намір» — `{ type: "resource_link", uri: "gid://onetunne/<Тип>/<uuid>", name, mimeType }`:
+ *   усі чотири поля обов'язкові за документацією; mimeType = `type` наміру (RESOURCE_LINK_TYPES); name — фіксований
+ *   англійський підпис сервера (ніколи не текст покупця).
+ * Поле `_meta` (необов'язкове в документації) не використовуємо: дані — у самій відповіді інструмента.
+ * Чи відкриває Shopify `app://app/<шлях>` саме як /app/<шлях> — перевірка на тестовому магазині (§17).
  */
+
+/** Символи шляху й рядка запиту посилання на сторінку (без пробілів, лапок, «<>», «#»). */
+const APP_URL_RE = /^app:\/\/app(\/[A-Za-z0-9._~%!$&'()*+,;=:@/?-]*)?$/;
+
+/** Посилання на сторінку вбудованого застосунку (`app://app/<шлях>`; лише поле url). */
+export const appPageLinkSchema = z
+  .object({ url: z.string().max(SIDEKICK_BUDGETS.intentUrlMaxChars + 20).regex(APP_URL_RE) })
+  .strict();
+export type AppPageLink = z.output<typeof appPageLinkSchema>;
+
+/** Тип gid ресурсу → тип наміру, з яким Sidekick зв'язує посилання (mimeType = `type` наміру в shopify.extension.toml). */
+export const RESOURCE_LINK_TYPES = { Shipment: "application/shipment" } as const satisfies Record<string, IntentType>;
+export type ResourceGidType = keyof typeof RESOURCE_LINK_TYPES;
+const UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const GID_RE = new RegExp(`^gid://onetunne/(${Object.keys(RESOURCE_LINK_TYPES).join("|")})/${UUID_PATTERN}$`);
+
+/** Посилання-ресурс (MCP resource_link): type, uri (gid), name, mimeType — усі обов'язкові; тип gid ↔ mimeType. */
 export const resourceLinkSchema = z
   .object({
     type: z.literal("resource_link"),
-    uri: z
-      .string()
-      .max(SIDEKICK_BUDGETS.intentUrlMaxChars + 20)
-      .regex(/^(app:\/app(\/[A-Za-z0-9._~%!$&'()*+,;=:@/?-]*)?|gid:\/\/onetunne\/[A-Za-z]+\/[0-9a-f-]{36})$/),
+    uri: z.string().regex(GID_RE),
     name: z.string().min(1).max(80).regex(/^[A-Za-z0-9 #:/().,'_-]+$/),
-    mimeType: z.enum(INTENT_TYPES).optional(),
+    mimeType: z.enum(INTENT_TYPES),
   })
-  .strict();
+  .strict()
+  .refine((l) => RESOURCE_LINK_TYPES[(GID_RE.exec(l.uri)?.[1] ?? "") as ResourceGidType] === l.mimeType, {
+    message: "mimeType must be the intent type of the gid resource",
+    path: ["mimeType"],
+  });
 export type ResourceLink = z.output<typeof resourceLinkSchema>;
-const links = z.array(resourceLinkSchema).max(L.links);
+
+/** Елемент `results`: посилання на сторінку або посилання-ресурс. */
+export const toolLinkSchema = z.union([appPageLinkSchema, resourceLinkSchema]);
+export type ToolLink = z.output<typeof toolLinkSchema>;
+const results = z.array(toolLinkSchema).max(L.links);
 
 /** Відповідь з помилкою (усі канали): { error: { code, message } }; message — короткий англійський текст без деталей. */
 export const toolErrorSchema = z
@@ -251,14 +280,17 @@ export function bulkFilterFromQuery(params: URLSearchParams): { ok: true; filter
   return { ok: true, filter: { ...parsed.data, ...(parsed.data.orderNumbers ? { orderNumbers: parsed.data.orderNumbers.map(normalizeOrderNumber) } : {}) } };
 }
 
-/** Посилання app: на сторінку застосунку (path починається з «/», без префікса /app). */
-export function appLinkUri(path: string): string {
+/**
+ * Адреса `app://` сторінки застосунку (path починається з «/», без префікса /app): "/orders?status=paid" →
+ * "app://app/orders?status=paid" (форма прикладу документації `app://email/123`; базу додає Shopify).
+ */
+export function appLinkUrl(path: string): string {
   if (!path.startsWith("/")) throw new RangeError("app link path must start with /");
-  return `app:/app${path}`;
+  return `app://app${path}`;
 }
 
-/** gid ресурсу застосунку для ланцюжка «дані → намір» (mimeType = тип наміру). */
-export function appGid(type: "Order" | "Shipment" | "BulkOperation", id: string): string {
+/** gid ресурсу застосунку для ланцюжка «дані → намір» (лише типи з RESOURCE_LINK_TYPES; mimeType = тип наміру). */
+export function appGid(type: ResourceGidType, id: string): string {
   return `gid://onetunne/${type}/${id.toLowerCase()}`;
 }
 
@@ -383,12 +415,17 @@ export const financeShippingResultSchema = z
   })
   .strict();
 
-/** = FinancePartnersResult (лише КОДИ партнерів, без імен). */
+/**
+ * = FinancePartnersResult (лише КОДИ партнерів, без імен) + `total` (скільки рядків повернула команда) і `truncated`
+ * (список обрізано до RESPONSE_LIST_LIMITS.financePartners або межею розміру) — додає проєкція; числа рядків без змін.
+ */
 export const financePartnersResultSchema = z
   .object({
     kind: z.literal("finance_partners"),
     period: dateRange,
     currency,
+    total: nonneg,
+    truncated: z.boolean(),
     partners: z
       .array(
         z
@@ -541,7 +578,7 @@ const otOrdersFind = tool({
       returned: nonneg,
       truncated: z.boolean(),
       orders: z.array(orderListRow).max(L.orders),
-      links,
+      results,
     })
     .strict(),
   dataClasses: ["counts", "codes", "order_numbers", "country_codes", "dates", "app_links"],
@@ -613,7 +650,7 @@ const otOrderStatus = tool({
       available: z
         .object({ createWaybill: z.boolean(), reissue: z.boolean(), cancelWaybill: z.boolean(), editData: z.boolean(), acceptSuggestions: z.boolean() })
         .strict(),
-      links,
+      results,
     })
     .strict(),
   dataClasses: ["codes", "order_numbers", "internal_ids", "country_codes", "dates", "product_refs", "app_links"],
@@ -672,7 +709,7 @@ const otProblemsSummary = tool({
         )
         .max(L.problemGroups),
       truncated: z.boolean(),
-      links,
+      results,
     })
     .strict(),
   dataClasses: ["counts", "codes", "order_numbers", "app_links"],
@@ -685,10 +722,10 @@ const otBulkCandidates = tool({
   name: "ot_bulk_candidates",
   description:
     "Dry run of a bulk action before anything happens: how many orders match the filter and are ready, how many are " +
-    "blocked and why (reason codes such as validation, status, carrier_not_configured, shipper_incomplete), sample " +
-    "order numbers, and a link to the bulk page where a person reviews and confirms. Kinds: waybills.create, " +
-    "orders.revalidate (safe automatic fixes), orders.resync (re-read from Shopify), shipments.refresh_tracking, " +
-    "documents.print. Changes nothing.",
+    "blocked and why (reason codes), sample order numbers, and a link to the bulk page where a person reviews and " +
+    "confirms. Kinds: waybills.create, orders.revalidate (safe automatic fixes), orders.resync (re-read from Shopify), " +
+    "shipments.refresh_tracking, documents.print. scanTruncated true: only the first 5000 matching orders were " +
+    "checked, so ask the merchant to narrow the filter. Changes nothing.",
   kind: "data",
   channels: SIDEKICK_AND_TELEGRAM,
   permission: "orders.view",
@@ -715,19 +752,18 @@ const otBulkCandidates = tool({
       allowed: z.boolean(),
       missingPermissions: z.array(z.enum(PERMISSIONS)).max(4),
       parts: nonneg.nullable(),
-      links,
+      /** Фільтр охопив більше за BULK_SCAN_LIMIT замовлень — перевірено лише перші; лічильники неповні (звузити фільтр). */
+      scanTruncated: z.boolean(),
+      results,
     })
     .strict(),
   dataClasses: ["counts", "codes", "order_numbers", "app_links"],
-  queryBudget: 12,
+  // Виміряно I-A на PostgreSQL: ≤ 6 запитів до 1 000 замовлень фільтра, +2 на кожну наступну тисячу (позиції — частинами
+  // по CANDIDATE_ID_CHUNK) → найгірше 14 при BULK_SCAN_LIMIT = 5 000.
+  queryBudget: 14,
   source: {
-    reuses: [
-      { module: "app/modules/shipments/waybill.server.ts", symbol: "createWaybill" },
-      { module: "app/modules/orders/workflow.server.ts", symbol: "validateOrderById" },
-      { module: "app/modules/shopify-sync/pending-lines.server.ts", symbol: "requestShopifyResync" },
-      { module: "app/modules/tracking/tracking.server.ts", symbol: "refreshShipmentTracking" },
-      { module: "app/modules/packing/documents.server.ts", symbol: "loadPrintBatch" },
-    ],
+    // Той самий перегляд, що сторінка /bulk/:kind (передумови сервісів елементів — усередині computeBulkCandidates).
+    reuses: [{ module: "app/modules/bulk-operations/candidates.server.ts", symbol: "computeBulkCandidates" }],
     newQuery: "app/modules/commands/queries/bulk-candidates.server.ts",
   },
   appPage: "/bulk/:kind",
@@ -756,7 +792,7 @@ const otShipmentsOverview = tool({
       groups: z.array(z.object({ group: z.enum(SHIPMENT_GROUPS), count: nonneg, sampleOrderNumbers: z.array(orderNumberOut).max(L.sampleOrderNumbers) }).strict()).max(SHIPMENT_GROUPS.length),
       trackingEnabled: z.boolean(),
       lastTrackingCheckAt: isoDateTime.nullable(),
-      links,
+      results,
     })
     .strict(),
   dataClasses: ["counts", "codes", "order_numbers", "dates", "app_links"],
@@ -802,7 +838,7 @@ const otOperationStatus = tool({
         })
         .strict()
         .nullable(),
-      links,
+      results,
     })
     .strict(),
   dataClasses: ["counts", "codes", "order_numbers", "internal_ids", "dates", "app_links"],
@@ -829,11 +865,12 @@ const otPackingQueue = tool({
       urgent: nonneg,
       high: nonneg,
       oldestWaitingHours: nonneg.nullable(),
-      links,
+      results,
     })
     .strict(),
   dataClasses: ["counts", "codes", "app_links"],
-  queryBudget: 4,
+  // Виміряно S7-1 на PostgreSQL: лічильники вкладок — з listPackingQueue (той самий підрахунок, що сторінка) + 1 запит.
+  queryBudget: 10,
   source: { reuses: [{ module: "app/modules/packing/queue.server.ts", symbol: "listPackingQueue" }] },
   appPage: "/picking",
 });
@@ -885,7 +922,7 @@ const otStock = tool({
         levels: z.array(z.object({ status: z.enum(STOCK_LEVEL_CODES), count: nonneg }).strict()).max(STOCK_LEVEL_CODES.length),
         alerts: z.array(z.object({ kind: z.enum(STOCK_ALERT_CODES), count: nonneg }).strict()).max(STOCK_ALERT_CODES.length),
         materialAlerts: nonneg,
-        links,
+        results,
       })
       .strict(),
     z
@@ -908,11 +945,11 @@ const otStock = tool({
               .strict(),
           )
           .max(L.stockMatches),
-        links,
+        results,
       })
       .strict(),
     z
-      .object({ mode: z.literal("low"), total: nonneg, truncated: z.boolean(), items: z.array(z.object(itemLine).strict()).max(L.stockItems), links })
+      .object({ mode: z.literal("low"), total: nonneg, truncated: z.boolean(), items: z.array(z.object(itemLine).strict()).max(L.stockItems), results })
       .strict(),
     z
       .object({
@@ -934,7 +971,7 @@ const otStock = tool({
               .strict(),
           )
           .max(L.stockItems),
-        links,
+        results,
       })
       .strict(),
   ]),
@@ -1013,7 +1050,7 @@ const otProductionStatus = tool({
         .max(L.batches),
       total: nonneg,
       truncated: z.boolean(),
-      links,
+      results,
     })
     .strict(),
   dataClasses: ["counts", "codes", "batch_refs", "product_refs", "dates", "app_links"],
@@ -1070,7 +1107,7 @@ const otRestockRecommendations = tool({
             .strict(),
         )
         .max(L.recommendations),
-      links,
+      results,
     })
     .strict(),
   dataClasses: ["counts", "product_refs", "dates", "app_links"],
@@ -1109,7 +1146,7 @@ const otFormLink = tool({
       quantity: nonneg.nullable(),
       prefilled: z.boolean(),
       missingPermission: z.enum(PERMISSIONS).nullable(),
-      links,
+      results,
     })
     .strict(),
   dataClasses: ["codes", "product_refs", "batch_refs", "app_links"],
@@ -1148,7 +1185,7 @@ const otFinanceSummary = tool({
       compare: z.enum(["none", "previous", "lastYear"]).optional(),
     })
     .strict(),
-  output: z.object({ result: financeSummaryResultSchema, links }).strict(),
+  output: z.object({ result: financeSummaryResultSchema, results }).strict(),
   dataClasses: FINANCE_DATA,
   queryBudget: 40,
   source: { reuses: [{ module: FINANCE_COMMANDS_MODULE, symbol: "runFinanceCommand" }] },
@@ -1167,7 +1204,7 @@ const otFinanceOrder = tool({
   ownerOnly: true,
   risk: "read",
   input: z.object({ orderNumber: orderNumberInput, currency: currencyInput }).strict(),
-  output: z.object({ result: financeOrderResultSchema, links }).strict(),
+  output: z.object({ result: financeOrderResultSchema, results }).strict(),
   dataClasses: [...FINANCE_DATA, "order_numbers"],
   queryBudget: 40,
   source: { reuses: [{ module: FINANCE_COMMANDS_MODULE, symbol: "runFinanceCommand" }] },
@@ -1198,7 +1235,7 @@ const otFinanceBreakdown = tool({
     .object({
       dimension: z.enum(["top_products", "top_countries", "partners", "shipping", "production"]),
       result: z.discriminatedUnion("kind", [financeTopResultSchema, financePartnersResultSchema, financeShippingResultSchema, productionCostsResultSchema]),
-      links,
+      results,
     })
     .strict(),
   dataClasses: [...FINANCE_DATA, "product_refs"],
@@ -1224,7 +1261,7 @@ const otFinanceAttention = tool({
   ownerOnly: true,
   risk: "read",
   input: z.object({}).strict(),
-  output: z.object({ result: financeAttentionResultSchema, links }).strict(),
+  output: z.object({ result: financeAttentionResultSchema, results }).strict(),
   dataClasses: FINANCE_DATA,
   queryBudget: SIDEKICK_BUDGETS.queryBudgetCeiling,
   source: { reuses: [{ module: FINANCE_COMMANDS_MODULE, symbol: "runFinanceCommand" }] },
@@ -1265,7 +1302,7 @@ const otHelp = tool({
             .strict(),
         )
         .max(L.helpArticles),
-      links,
+      results,
     })
     .strict(),
   dataClasses: ["help_text", "app_links"],

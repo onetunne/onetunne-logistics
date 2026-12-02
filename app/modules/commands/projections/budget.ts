@@ -5,9 +5,12 @@
  * Межі списків (RESPONSE_LIST_LIMITS) і довжина назв (≤ 80) тримають відповіді в бюджеті; якщо все ж більше —
  * fitToBudget вкорочує ЛИШЕ списки, які мають поруч ознаку `truncated` (і `total` для точної кількості), або списки
  * прикладів (`sample…`): прибирає останні елементи й ставить `truncated: true`. Числа, коди, суми не змінюються ніколи;
- * інші списки (групи з лічильниками, фінансові рядки) не вкорочуються — тоді результат too_large.
+ * інші списки (групи з лічильниками, фінансові рядки) і посилання `results` не вкорочуються — тоді результат too_large.
  */
 import { PII_KEY_RE } from "~/modules/finance/core/details";
+
+/** Ключ масиву посилань у відповіді інструмента (форма build-app-data.md, catalog.ts). */
+export const LINKS_KEY = "results";
 
 /** Довжина JSON-подання (те, що піде в тіло відповіді). */
 export function jsonChars(value: unknown): number {
@@ -21,7 +24,10 @@ interface Trimmable {
   list: unknown[];
 }
 
-/** Списки, які дозволено вкорочувати: поруч є boolean `truncated`, або назва починається з `sample`. */
+/**
+ * Списки, які дозволено вкорочувати: поруч є boolean `truncated`, або назва починається з `sample`. Посилання (`results`
+ * — сторінка з тим самим змістом) не вкорочуються ніколи: вони не частина даних і не впливають на `truncated`.
+ */
 function trimmableLists(value: unknown, out: Trimmable[] = []): Trimmable[] {
   if (Array.isArray(value)) {
     for (const v of value) trimmableLists(v, out);
@@ -30,7 +36,7 @@ function trimmableLists(value: unknown, out: Trimmable[] = []): Trimmable[] {
   if (!value || typeof value !== "object") return out;
   const obj = value as Record<string, unknown>;
   for (const [key, v] of Object.entries(obj)) {
-    if (Array.isArray(v) && key !== "links" && v.length > 0 && (typeof obj.truncated === "boolean" || /^sample/.test(key))) {
+    if (Array.isArray(v) && key !== LINKS_KEY && v.length > 0 && (typeof obj.truncated === "boolean" || /^sample/.test(key))) {
       out.push({ owner: obj, key, list: v });
     }
     trimmableLists(v, out);

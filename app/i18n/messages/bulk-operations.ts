@@ -176,6 +176,21 @@ const messages: MessageModule = {
     "bulkOp.docs.none": "За цим фільтром немає замовлень для друку.",
     "bulkOp.docs.help": "Документи формують наявні сторінки друку (ті самі, що в «Комплектації»). Друк нічого не змінює.",
 
+    // Інтеграція I-A: намір Sidekick на сторінці /bulk/:kind і кнопки «Масові дії» на сторінках розділів.
+    "bulkOp.sidekick.title": "Відкрито з Sidekick",
+    "bulkOp.sidekick.pending":
+      "Sidekick лише підготував сторінку — нічого не запущено. Перевірте список і підтвердьте тут або закрийте без змін.",
+    "bulkOp.sidekick.close": "Закрити без змін",
+    "bulkOp.sidekick.answered": "Sidekick отримав відповідь.",
+    "bulkOp.sidekick.failed": "Не вдалося передати відповідь у Sidekick. На операцію на цій сторінці це не впливає.",
+    "bulkOp.entry.title": "Масові дії",
+    "bulkOp.entry.withFilter": "з поточним фільтром",
+    "bulkOp.entry.waybills.create": "Створити накладні",
+    "bulkOp.entry.orders.revalidate": "Перевірити дані",
+    "bulkOp.entry.orders.resync": "Прочитати з Shopify",
+    "bulkOp.entry.shipments.refresh_tracking": "Оновити відстеження",
+    "bulkOp.entry.documents.print": "Друк документів частинами",
+
     "shopify.jobs.type.bulkOperation": "Масова операція (частина замовлень)",
     "shopify.jobs.type.commandsPurge": "Очищення журналу команд і старих масових операцій",
   },
@@ -348,6 +363,19 @@ const messages: MessageModule = {
     "bulkOp.docs.openLabels": "Download PDF",
     "bulkOp.docs.none": "No orders to print for this filter.",
     "bulkOp.docs.help": "The existing print pages produce the documents (the same as in Picking). Printing changes nothing.",
+
+    "bulkOp.sidekick.title": "Opened from Sidekick",
+    "bulkOp.sidekick.pending": "Sidekick only prepared this page — nothing has started. Review the list and confirm here, or close without changes.",
+    "bulkOp.sidekick.close": "Close without changes",
+    "bulkOp.sidekick.answered": "Sidekick has received the answer.",
+    "bulkOp.sidekick.failed": "Could not send the answer to Sidekick. This does not affect the operation on this page.",
+    "bulkOp.entry.title": "Bulk actions",
+    "bulkOp.entry.withFilter": "with the current filter",
+    "bulkOp.entry.waybills.create": "Create waybills",
+    "bulkOp.entry.orders.revalidate": "Re-check data",
+    "bulkOp.entry.orders.resync": "Re-read from Shopify",
+    "bulkOp.entry.shipments.refresh_tracking": "Refresh tracking",
+    "bulkOp.entry.documents.print": "Print documents in parts",
 
     "shopify.jobs.type.bulkOperation": "Bulk operation (a part of the orders)",
     "shopify.jobs.type.commandsPurge": "Clean-up of the command journal and old bulk operations",

@@ -43,6 +43,7 @@ app/
     warehouse-analytics/ етап 5: аналітика складу, прогноз і рекомендації партій, CSV-експорт
     finance/ fx/ costing/ finance-sync/ order-finance/ shipping-costs/ finance-import/ expenses/ partners/ returns/
     finance-analytics/ finance-reports/  етап 6 (карта й правила — «Етап 6»)
+    commands/ bulk-operations/ knowledge-base/  етап 7: командний шар Sidekick/Telegram, масові операції, довідка («Етап 7»)
   integrations/   адаптери зовнішніх API за інтерфейсами
     carriers/     CarrierAdapter + тестовий перевізник (sandbox) + заглушка Nova Global
     shopify/      ShopifyGateway (демо-шлюз нічого не надсилає; робочий — етап 2)
@@ -52,9 +53,12 @@ app/
   pages/          сторінки (монтуються двічі: /demo/* і /app/*)
   routes/         макети, авторизація, webhooks, healthz, preferences
   ui/             UI-кит (компоненти + styles.css)
-  components/     спільні компоненти застосунку (shell, бейджі, банер дій)
+  components/     спільні компоненти застосунку (shell, бейджі, банер дій; етап 7 — ask-sidekick.tsx)
+  hooks/          етап 7: хуки App Bridge (намір Sidekick, підготовчі інструменти, заповнення форм)
+  lib/            чисті утиліти (гроші, формат, …; етап 7 — app-bridge.client.ts, form-prefill.ts)
   i18n/           переклади uk (за замовч.) / en, по модулю на розділ; localize.ts — статуси/коди в повідомленнях
 drizzle/          SQL-міграції (генеруються `npm run db:generate`, застосовуються при старті)
+extensions/       етап 7: розширення Shopify Sidekick (tools.json і схеми намірів — лише генератор)
 tests/            unit + інтеграційні тести (PGlite)
 ```
 
@@ -242,6 +246,37 @@ tests/            unit + інтеграційні тести (PGlite)
   UPDATE; експорт XLSX ≤ 10 000 рядків, CSV ≤ 50 000, по одному (`withExportSlot`); `jobs.last_error` — лише `jobErrorMessage`
   (без SQL/параметрів); PostgreSQL — `jit=off` у параметрі `options` кожного з'єднання (`postgresStartupOptions`).
 - Нічого з етапу 6 не перевірено на реальному Shopify, НБУ, Nova Post чи основному магазині.
+
+## Етап 7 (Shopify Sidekick) — РЕАЛІЗОВАНО локально (S7-0…S7-5, інтеграційний раунд I-A/I-B/I-C); фінальний огляд і PR #7 — попереду
+- ПЕРШИМ прочитай `DEVELOPMENT_CHECKPOINT.md`. Гілка `claude/stage-7-sidekick`. Проєкт — `docs/stage7-design.md` (§4 маршрути,
+  §5 інструменти, §6 наміри й розширення, §7 масові операції, §15 власність і правки спільних файлів, §17 НЕВІДОМО,
+  §18 відхилення); рішення D1–D15 — `docs/stage7-handoffs/feasibility/decisions.md`; звіти — `docs/stage7-handoffs/` (README);
+  перевірка власником — `docs/stage7-testing.md`; інструменти — `docs/sidekick-readiness.md`; незначні —
+  `docs/stage7-minor-findings.md`. Етап 8 (Telegram) — лише з дозволу власника.
+- Де що: `modules/commands/` — `catalog.ts` (16 інструментів даних + 2 підготовчі, 4 наміри, zod вхід/вихід, канали,
+  дозволи, бюджет запитів; не імпортує сервер/базу/React), `limits.ts`, `types.ts`, `dispatch.server.ts` (`executeCommand`),
+  `journal.server.ts`, `queries/*` (лише читання), `projections/*`; `modules/bulk-operations/`; `modules/knowledge-base/`;
+  `routes/sidekick-tool.tsx` + `server/sidekick-context.server.ts` (`/api/sidekick/tools/:tool`, поза /app і /demo); клієнт —
+  `lib/app-bridge.client.ts`, `components/ask-sidekick.tsx`, `hooks/` (правила заповнення — `lib/form-prefill.ts`),
+  `pages/{bulk-operation,operation-status,sidekick-shipment}.tsx`; `extensions/ot-sidekick-{data,actions,shipment,documents}`.
+- НІКОЛИ запису з інструментів Sidekick: дані — лише читання (+ рядок журналу), підготовчі — лише стан сторінки (GET-перехід,
+  підсвічування кнопки); `confirmed: true` з каналу `sidekick` не передається. Запис — лише клік людини на нашій сторінці →
+  дія React Router (дозвіл на сервері) → наявний сервіс.
+- Ендпоінт: Origin (`https://extensions.shopifycdn.com` / origin `SHOPIFY_APP_URL`) ДО `authenticate.admin` → непорожній
+  `sessionToken.sub` (інакше 403) → `resolveShopifyActor` → інструмент даних каталогу (404 до читання тіла) → тіло ≤ 8 КБ →
+  `executeCommand`. Рядок `command_journal` на КОЖЕН результат (без входу, ПД і сум; 180 днів); відповідь ≤ 8 000 символів;
+  охорона ключів ПД (`piiKeyViolations`); фінанси — лише власник: `requireFinance` першим, `result` без змін, `via: "sidekick"`.
+  Посилання — масив `results`: сторінка `{ url: "app://app/<шлях>" }`, накладна — `resource_link` з `mimeType`.
+- Масові операції: перегляд прив'язаний до актора + виду + SHA-256 відсортованих id + 15 хв; одне підтвердження — CAS
+  `previewed → queued`; одна queued/running кожного виду (частковий унікальний індекс); ≤ 500 елементів; актор
+  перечитується перед кожною частиною (`resolveShopifyActorReadOnly`); елемент — наявний ідемпотентний сервіс; «насос» демо —
+  лише той самий origin. Намір: шлях сторінки не змінюється; `response.ok` — лише після підтвердження людиною.
+- Команди: `npm run sidekick:tools` (`-- --check` — перевірка); НІКОЛИ не редагувати вручну `tools.json` і `*.schema.json`;
+  рядки `uid` (дописує Shopify CLI) — зберігати. E2E — `npm run test:e2e:stage7` (лише демо, скидає демо-дані).
+- Тести — `tests/stage7/{commands,knowledge,endpoint,bulk,client,extensions}`, `catalog-limits`, `migration` (PGlite і
+  PostgreSQL; `bulk/pg-concurrency`, `commands/budget-pg` — лише PostgreSQL). Новий інструмент → каталог → генератор →
+  рядок `docs/sidekick-readiness.md` (тест) і вимір бюджету (`budget-pg`).
+- Нічого з етапу 7 не перевірено на реальному Shopify / Sidekick / App Bridge / Nova Post чи основному магазині.
 
 ## Нотатки для наступних етапів
 - Етап 2: Dev Dashboard → Custom Distribution, `shopify app config link`, мінімальні scopes (план у `shopify.app.toml`),

@@ -9,19 +9,40 @@
  *   (актор + відбиток + 15 хв); intent=confirm (operationId + idsSha256 + version) → CAS previewed → queued; одна кнопка.
  *   Немає дозволу виду → 403.
  * - Прогрес — на цій самій сторінці (шлях не змінюється під час наміру Sidekick): опитування /operations/:id
- *   (useFetcher.load, той самий origin); у демо кожне опитування обробляє наступну частину (D6).
+ *   (useFetcher.load, той самий origin); у демо кожне опитування обробляє наступну частину (D6). Кінцевий стан →
+ *   повторне читання loader (лічильники й банер «зайнято» оновлюються); банер «зайнято» не показує ВЛАСНУ операцію,
+ *   прогрес якої вже на сторінці.
+ * - Sidekick (S7-4): useSidekickIntent — після успішного підтвердження відповідь наміру response.ok({ operationId })
+ *   (лише поки намір чекає), кнопка «Закрити без змін» (response.closed()); useBulkStageFilterTool — інструмент
+ *   ot_bulk_stage_filter (лише GET-перехід на той самий шлях; підтверджує людина). Сервер перевіряє все сам.
+ * - `?intent=` (лише серверний рендер; intent-param.ts): JSON Shopify { action, type, value, data } або id наміру →
+ *   документи documents.print (INTENT_DOCUMENTS); фільтр — лише з окремих параметрів запиту.
  * Мобільна ширина 320 px: списки — DataTable (картки) і KeyValueList.
  */
 import { useEffect, useRef, useState } from "react";
-import { Form, Link, useFetcher, useLoaderData, type ActionFunctionArgs, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs } from "react-router";
+import {
+  Form,
+  Link,
+  useFetcher,
+  useLoaderData,
+  useRevalidator,
+  type ActionFunctionArgs,
+  type FetcherWithComponents,
+  type LoaderFunctionArgs,
+  type ShouldRevalidateFunctionArgs,
+} from "react-router";
+import { LabelsBanner, downloadLabels, type LabelsOutcome } from "~/components/labels-download";
 import { OrderStatusBadge } from "~/components/status-badge";
 import { useHref } from "~/components/shell";
 import { ForbiddenError } from "~/domain/permissions";
+import { useSidekickIntent, type SidekickIntent } from "~/hooks/use-sidekick-intent";
+import { useBulkStageFilterTool } from "~/hooks/use-staging-tools";
 import { useLocale, useT, type TFunction } from "~/i18n";
 import { formatDateTime } from "~/lib/format";
 import { activeOperationForKind, getBulkOperationStatus } from "~/modules/bulk-operations/status.server";
 import { BULK_SCAN_LIMIT, computeBulkCandidates, groupBlocked } from "~/modules/bulk-operations/candidates.server";
 import { parseDocs, planDocumentParts } from "~/modules/bulk-operations/documents.server";
+import { intentFromParam } from "~/modules/bulk-operations/intent-param";
 import {
   cancelBulkOperation,
   confirmBulkOperation,
@@ -30,7 +51,7 @@ import {
   previewBulkOperation,
   PREVIEW_BLOCKED_LIST_LIMIT,
 } from "~/modules/bulk-operations/operations.server";
-import { INTENT_DOCUMENTS, INTENTS, bulkFilterFromQuery, bulkFilterToQuery, normalizeOrderNumber, orderNumberInput, type BulkFilter } from "~/modules/commands/catalog";
+import { INTENT_DOCUMENTS, bulkFilterFromQuery, bulkFilterToQuery, normalizeOrderNumber, orderNumberInput, type BulkFilter } from "~/modules/commands/catalog";
 import { BULK_MAX_EXCLUDED, BULK_MAX_ITEMS, DEMO_PUMP_MAX_ITEMS, RESPONSE_LIST_LIMITS } from "~/modules/commands/limits";
 import { BULK_DOCUMENTS, BULK_KINDS, BULK_PAGE_KINDS, type BulkKind, type BulkPageKind } from "~/modules/commands/types";
 import { MAX_LABEL_ORDERS, MAX_PRINT_ORDERS } from "~/modules/packing/constants";
@@ -88,10 +109,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   }
   if (!parsed.ok) return { ...base, dryRun: null, documents: null, active: null, carrierReady: true };
   if (kind === "documents.print") {
-    // Документи: ?docs=… має пріоритет; інакше — за наміром Sidekick (?intent=packing_slip_create / invoice_create,
-    // INTENT_DOCUMENTS); інакше — усі.
+    // Документи: ?docs=… має пріоритет; інакше — за наміром Sidekick (?intent=<JSON Shopify> або id наміру цієї
+    // сторінки — packing_slip_create / invoice_create; INTENT_DOCUMENTS); інакше — усі.
     const docsParam = url.searchParams.getAll("docs").join(",");
-    const intent = INTENTS.find((i) => i.id === url.searchParams.get("intent"));
+    const intent = intentFromParam(url.searchParams.get("intent"), kind);
     const docs = docsParam || !intent ? parseDocs(docsParam) : [...INTENT_DOCUMENTS[intent.type]];
     const plan = await planDocumentParts(ctx, parsed.filter, docs, { excludeOrderNumbers: exclude });
     return { ...base, dryRun: null, documents: plan, active: null, carrierReady: true };
@@ -267,15 +288,21 @@ function Problems({ blocked, byReason, rows }: { blocked: number; byReason: Arra
   );
 }
 
-/** Прогрес підтвердженої операції на цій самій сторінці (опитування /operations/:id). */
+/**
+ * Прогрес підтвердженої операції на цій самій сторінці (опитування /operations/:id). Кінцевий стан → один раз повторно
+ * читається loader сторінки (лічильники перевірки, банер «зайнято», список проблемних — актуальні).
+ */
 function InlineProgress({ operationId, isDemo }: { operationId: string; isDemo: boolean }) {
   const t = useT();
   const href = useHref();
   const fetcher = useFetcher<typeof progressLoader>();
+  const revalidator = useRevalidator();
   const url = href(`operations/${operationId}`);
   const live = fetcher.data ? fetcher.data.detail.live : true;
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
+  const revalidateRef = useRef(revalidator.revalidate);
+  revalidateRef.current = revalidator.revalidate;
   useEffect(() => {
     if (!live) return;
     if (fetcherRef.current.state === "idle" && !fetcherRef.current.data) fetcherRef.current.load(url);
@@ -284,6 +311,11 @@ function InlineProgress({ operationId, isDemo }: { operationId: string; isDemo: 
     }, 2000);
     return () => window.clearInterval(timer);
   }, [live, url]);
+  // Перехід у кінцевий стан (залежності ефекту) → рівно одне повторне читання loader для цієї операції.
+  const terminal = Boolean(fetcher.data && !fetcher.data.detail.live);
+  useEffect(() => {
+    if (terminal) void revalidateRef.current();
+  }, [terminal, operationId]);
   const op = fetcher.data?.detail.operation;
   return (
     <Card title={t("bulkOp.progress.title")} actions={<Button size="sm" to={url}>{t("bulkOp.progress.open")}</Button>}>
@@ -316,13 +348,20 @@ function InlineProgress({ operationId, isDemo }: { operationId: string; isDemo: 
   );
 }
 
-function ConfirmPanel({ data }: { data: Data }) {
+type ConfirmFetcher = FetcherWithComponents<BulkActionResult>;
+
+/** id операції, яку щойно підтвердила людина на цій сторінці (відповідь дії confirm), або null. */
+function confirmedOperationId(fetcher: ConfirmFetcher): string | null {
+  return fetcher.data?.ok && fetcher.data.intent === "confirm" ? fetcher.data.operationId : null;
+}
+
+function ConfirmPanel({ data, confirmFetcher, progressId }: { data: Data; confirmFetcher: ConfirmFetcher; progressId: string | null }) {
   const t = useT();
   const locale = useLocale();
   const previewFetcher = useFetcher<typeof action>();
-  const confirmFetcher = useFetcher<typeof action>();
   const dryRun = data.dryRun;
-  const canPreview = Boolean(dryRun && dryRun.ready > 0 && data.carrierReady && !data.active);
+  // Поки на сторінці прогрес (підтверджено / ?operation=) — нова перевірка не створюється автоматично.
+  const canPreview = Boolean(dryRun && dryRun.ready > 0 && data.carrierReady && !data.active && !progressId);
   const previewRef = useRef(previewFetcher);
   previewRef.current = previewFetcher;
   const excludeValue = data.exclude.join(",");
@@ -332,9 +371,7 @@ function ConfirmPanel({ data }: { data: Data }) {
     void previewRef.current.submit({ intent: "preview", filter: data.filterQuery, exclude: excludeValue }, { method: "post" });
   }, [canPreview, data.filterQuery, excludeValue]);
 
-  const confirmed = confirmFetcher.data?.ok && confirmFetcher.data.intent === "confirm" ? confirmFetcher.data.operationId : null;
-  const operationId = confirmed ?? data.operationId;
-  if (operationId) return <InlineProgress operationId={operationId} isDemo={data.mode === "demo"} />;
+  if (progressId) return <InlineProgress operationId={progressId} isDemo={data.mode === "demo"} />;
   if (!canPreview || !isBackground(data.kind)) return null;
 
   const preview = previewFetcher.data?.ok && previewFetcher.data.intent === "preview" ? previewFetcher.data.preview : null;
@@ -418,40 +455,16 @@ function DryRunSummary({ data }: { data: Data }) {
   );
 }
 
-/** Об'єднаний PDF етикеток частини — через fetch (у вбудованому застосунку App Bridge додає токен сесії). */
-async function openLabelsPdf(url: string): Promise<string | null> {
-  let response: Response;
-  try {
-    response = await window.fetch(url, { credentials: "same-origin", redirect: "manual", headers: { Accept: "application/pdf" } });
-  } catch {
-    return "packing.labels.error.network";
-  }
-  if (response.type === "opaqueredirect" || response.redirected) return "packing.labels.error.session";
-  const type = (response.headers.get("Content-Type") ?? "").split(";")[0]?.trim().toLowerCase();
-  if (response.ok && type === "application/pdf") {
-    const objectUrl = URL.createObjectURL(new Blob([await response.arrayBuffer()], { type: "application/pdf" }));
-    window.open(objectUrl, "_blank");
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
-    return null;
-  }
-  if (response.status === 403) return "packing.labels.error.forbidden";
-  if (type === "application/json") {
-    const body = (await response.json().catch(() => null)) as { error?: string } | null;
-    return body?.error ?? "packing.labels.error.generic";
-  }
-  return "packing.labels.error.generic";
-}
-
 function DocumentsView({ data }: { data: Data }) {
   const t = useT();
   const href = useHref();
   const plan = data.documents;
+  const [labels, setLabels] = useState<LabelsOutcome | null>(null);
   if (!plan) return null;
   const partLabel = (p: (typeof plan.printParts)[number]) => t("bulkOp.docs.part", { index: p.index, first: p.firstOrderNumber, last: p.lastOrderNumber, count: p.count });
-  const [labelsError, setLabelsError] = useState<string | null>(null);
   const onLabels = async (path: string) => {
-    setLabelsError(null);
-    setLabelsError(await openLabelsPdf(href(path)));
+    setLabels(null);
+    setLabels(await downloadLabels(href(path)));
   };
   return (
     <Stack gap={4}>
@@ -501,7 +514,7 @@ function DocumentsView({ data }: { data: Data }) {
       {plan.labelParts.length > 0 ? (
         <Card title={t("bulkOp.docs.labelParts", { size: MAX_LABEL_ORDERS })}>
           <Stack gap={2}>
-            {labelsError ? <Banner tone="critical">{t(labelsError)}</Banner> : null}
+            {labels ? <LabelsBanner outcome={labels} isDemo={data.mode === "demo"} /> : null}
             {plan.labelParts.map((p) => (
               <Stack key={p.index} direction="horizontal" gap={2} wrap align="center">
                 <Text>{partLabel(p)}</Text>
@@ -518,9 +531,11 @@ function DocumentsView({ data }: { data: Data }) {
   );
 }
 
-function BusyBanner({ data, t }: { data: Data; t: TFunction }) {
+/** «Зараз виконується інша операція цього виду» — але не для власної операції, прогрес якої вже на сторінці. */
+function BusyBanner({ data, t, progressId }: { data: Data; t: TFunction; progressId: string | null }) {
   const href = useHref();
   if (!data.active) return null;
+  if (progressId && data.active.operationId === progressId) return null;
   return (
     <Banner tone="warning">
       <p>{t("bulkOp.busy")}</p>
@@ -533,21 +548,57 @@ function BusyBanner({ data, t }: { data: Data; t: TFunction }) {
   );
 }
 
+/**
+ * Намір Sidekick на цій сторінці: поки чекає відповіді — пояснення й «Закрити без змін» (response.closed()); після
+ * відповіді — підтвердження, що Sidekick отримав результат. Без наміру (звичайне відкриття, демо) — нічого.
+ */
+function SidekickIntentBanner({ intent, t }: { intent: SidekickIntent; t: TFunction }) {
+  if (intent.phase === "pending") {
+    return (
+      <Banner tone="info" title={t("bulkOp.sidekick.title")}>
+        <Stack gap={2}>
+          <Text>{t("bulkOp.sidekick.pending")}</Text>
+          <div>
+            <Button size="sm" onClick={() => void intent.close()}>
+              {t("bulkOp.sidekick.close")}
+            </Button>
+          </div>
+        </Stack>
+      </Banner>
+    );
+  }
+  if (intent.phase === "answered") return <Banner tone="success">{t("bulkOp.sidekick.answered")}</Banner>;
+  if (intent.phase === "failed") return <Banner tone="warning">{t("bulkOp.sidekick.failed")}</Banner>;
+  return null;
+}
+
 export default function BulkOperationPage() {
   const data = useLoaderData<typeof loader>();
   const t = useT();
+  const intent = useSidekickIntent();
+  // Підтвердження — тут (а не в ConfirmPanel): id операції потрібен відповіді наміру й банеру «зайнято».
+  const confirmFetcher = useFetcher<typeof action>();
+  const confirmedId = confirmedOperationId(confirmFetcher);
+  const progressId = isBackground(data.kind) ? (confirmedId ?? data.operationId) : null;
+  useBulkStageFilterTool({ kind: data.kind, operationStarted: Boolean(progressId), readyCount: data.dryRun?.ready ?? data.documents?.ready ?? null });
+  // Людина підтвердила саме цей список → Sidekick отримує лише id операції (без персональних даних), один раз.
+  const { phase: intentPhase, complete: completeIntent } = intent;
+  useEffect(() => {
+    if (confirmedId && intentPhase === "pending") void completeIntent({ operationId: confirmedId });
+  }, [confirmedId, intentPhase, completeIntent]);
   return (
     <Page title={t(`bulkOp.title.${data.kind}`)} subtitle={t(`bulkOp.subtitle.${data.kind}`)}>
       <Stack gap={4}>
+        <SidekickIntentBanner intent={intent} t={t} />
         {!data.filterValid ? <Banner tone="critical">{t("bulkOp.filter.invalid")}</Banner> : null}
         {data.filterValid ? <FilterSummary data={data} /> : null}
         {data.kind === "documents.print" ? (
           <DocumentsView data={data} />
         ) : (
           <>
-            <BusyBanner data={data} t={t} />
+            <BusyBanner data={data} t={t} progressId={progressId} />
             <DryRunSummary data={data} />
-            <ConfirmPanel data={data} />
+            <ConfirmPanel data={data} confirmFetcher={confirmFetcher} progressId={progressId} />
             {data.dryRun ? <Problems blocked={data.dryRun.blocked} byReason={data.dryRun.blockedByReason} rows={data.dryRun.blockedOrders} /> : null}
           </>
         )}

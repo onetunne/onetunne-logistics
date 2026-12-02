@@ -8,6 +8,8 @@ import { hasKey, useLocale, useT } from "~/i18n";
 import { NOVA_GLOBAL_CODE } from "~/integrations/carriers/nova-global";
 import type { CarrierCapabilities } from "~/integrations/carriers/types";
 import { countryName, formatDateTime, formatMoney, formatNumber, formatWeight } from "~/lib/format";
+import { BulkEntryLinks } from "~/components/bulk-entry-links";
+import { BULK_ENTRY_KINDS, bulkEntryLinks } from "~/modules/bulk-operations/entry-links.server";
 import { listShipments } from "~/modules/orders/repository.server";
 import { getRequestContext } from "~/server/context.server";
 import {
@@ -67,6 +69,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
   for (const r of rows) statusCounts[r.shipment.status] += 1;
 
   return {
+    // Етап 7: «Масові дії» (без фільтра — сторінка накладних фільтрів не має); лише види, на які актор має дозволи.
+    bulkLinks: bulkEntryLinks(ctx.actor, BULK_ENTRY_KINDS.waybills, null),
     carriers,
     novaGlobalRegistered: carriers.some((c) => c.code === NOVA_GLOBAL_CODE),
     statusCounts,
@@ -221,6 +225,7 @@ export default function WaybillsPage() {
   return (
     <Page title={t("nav.waybills")} subtitle={t("waybills.subtitle")}>
       <Stack gap={5}>
+        <BulkEntryLinks links={data.bulkLinks} />
         <Banner tone="info" title={t(mode === "demo" ? "waybills.info.title" : "waybills.info.titleProduction")}>
           <p>{t(mode === "demo" ? "waybills.info.demo" : "waybills.info.production")}</p>
           <p>{t("waybills.info.notShipped")}</p>

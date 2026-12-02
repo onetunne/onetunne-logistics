@@ -25,7 +25,7 @@ import { businessDate } from "~/modules/warehouse/dates";
 import type { ServiceContext } from "~/server/types";
 import { normalizeOrderNumber, type ToolOutput, type ToolParsedInput } from "../catalog";
 import { RESPONSE_LIST_LIMITS as L } from "../limits";
-import { appLink, gidLink } from "../projections/links";
+import { appLink, shipmentLink } from "../projections/links";
 import { clipOptional, clipText } from "../projections/text";
 import { notFound } from "./errors";
 import { priorityCode } from "./order-sql.server";
@@ -89,10 +89,12 @@ export async function loadOrderStatus(ctx: ServiceContext, input: ToolParsedInpu
     acceptSuggestions: can(actor, "orders.edit") && editable && problems.some((p) => p.hasSuggestion),
   };
 
-  const links: Output["links"] = [appLink(`/orders/${o.id}`, `Order ${o.orderNumber}`.slice(0, 80))];
-  if (active) links.push(gidLink("Shipment", active.id, "Waybill actions", "application/shipment"));
+  // Сторінка замовлення; активна накладна — посилання-ресурс (gid + mimeType наміру shipment_edit); створення накладної —
+  // сторінка /bulk/waybills.create з цим номером (намір створення не має value — gid тут не застосовується).
+  const results: Output["results"] = [appLink(`/orders/${o.id}`)];
+  if (active) results.push(shipmentLink(active.id, o.orderNumber));
   if (available.createWaybill) {
-    links.push(appLink(`/bulk/waybills.create?orders=${encodeURIComponent(o.orderNumber.replace(/^#/, ""))}`, "Create waybill", "application/shipment"));
+    results.push(appLink(`/bulk/waybills.create?orders=${encodeURIComponent(o.orderNumber.replace(/^#/, ""))}`));
   }
 
   return {
@@ -122,6 +124,6 @@ export async function loadOrderStatus(ctx: ServiceContext, input: ToolParsedInpu
       : null,
     packing: packing ? { status: packing.status } : null,
     available,
-    links,
+    results,
   };
 }

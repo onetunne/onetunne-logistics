@@ -337,7 +337,8 @@ export async function markHandedOver(ctx: ServiceContext, shipmentId: string, op
   });
 }
 
-function trackable(adapter: CarrierAdapter | undefined): adapter is CarrierAdapter & Required<Pick<CarrierAdapter, "getTracking">> {
+/** Чи вміє перевізник відстежувати (refreshShipmentTracking → tracking.notSupported). Етап 7: експорт — перегляд масової дії. */
+export function trackable(adapter: CarrierAdapter | undefined): adapter is CarrierAdapter & Required<Pick<CarrierAdapter, "getTracking">> {
   return Boolean(adapter?.capabilities.tracking && adapter.getTracking);
 }
 

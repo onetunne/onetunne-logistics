@@ -7,13 +7,15 @@
  * - ot_shipments_overview: група carrier_deleted ↔ isDeletedAtCarrier; групи не перетинаються;
  * - ot_packing_queue ↔ listPackingQueue (лічильники вкладок);
  * - ot_stock / ot_production_status / ot_restock_recommendations ↔ команди складу (velocity → salesPerDay);
- * - ot_form_link: дозвіл форми, неоднозначний / не знайдений SKU, посилання на форму;
+ * - ot_form_link: дозвіл форми, неоднозначний / не знайдений SKU, точні адреси заповнених форм (S7-4: `?op=…&qty=N`,
+ *   productionPrefill) і prefilled лише коли адреса несе кількість; нічого не записується;
+ * - посилання — масив `results` у формі build-app-data.md (`{ url: "app://app/…" }` / resource_link з mimeType);
  * - ot_operation_status: свої / чужі / усі (власник), operation_id у журналі;
  * - ot_order_status: коди й поля без значень, доступні дії за дозволами.
  */
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, count, desc, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { bulkOperationItems, bulkOperations, commandJournal, orders, productionBatches, shipments } from "~/db/schema";
+import { bulkOperationItems, bulkOperations, commandJournal, inventoryMovements, orders, productionBatches, productVariants, shipments, stockItems } from "~/db/schema";
 import type { Actor } from "~/domain/permissions";
 import { runAssistantTool } from "~/modules/assistant/tools.server";
 import { computeBulkCandidates } from "~/modules/bulk-operations/candidates.server";
@@ -38,6 +40,8 @@ beforeAll(async () => {
 afterAll(async () => {
   await env.close();
 });
+
+type Link = { url?: string; type?: string; uri?: string; name?: string; mimeType?: string };
 
 async function run<T = Record<string, unknown>>(name: string, input: unknown, actor: Actor = OWNER): Promise<T> {
   const r = await executeCommand(env.ctx(actor), { channel: "sidekick", name, input });
@@ -86,9 +90,10 @@ describe("ot_order_status", () => {
   it("codes and field names without values; actions follow permissions", async () => {
     // Демо-замовлення в тестах не перевірені — перевірка даних відкриває POSTAL_CODE_MISSING для #1004 (сценарій демо).
     await validateOrderById(env.ctx(OWNER), await env.orderId("#1004"), "manual");
-    const out = await run<{ problems: Array<{ code: string; field: string | null }>; available: Record<string, boolean>; links: Array<{ uri: string }>; status: string }>("ot_order_status", { orderNumber: "1004" });
+    const out = await run<{ problems: Array<{ code: string; field: string | null }>; available: Record<string, boolean>; results: Link[]; status: string }>("ot_order_status", { orderNumber: "1004" });
     expect(out.problems.some((p) => p.code === "POSTAL_CODE_MISSING" && p.field === "shipping.postalCode")).toBe(true);
-    expect(out.links[0]!.uri).toMatch(/^app:\/app\/orders\/[0-9a-f-]{36}$/);
+    // Сторінка застосунку — форма «embedded app link»: лише url.
+    expect(out.results[0]).toEqual({ url: `app://app/orders/${await env.orderId("#1004")}` });
     const staff = await run<{ available: Record<string, boolean> }>("ot_order_status", { orderNumber: "1004" }, STAFF);
     // Працівник без waybills.manage не може скасувати / переоформити.
     expect(staff.available.cancelWaybill).toBe(false);
@@ -102,9 +107,18 @@ describe("ot_order_status", () => {
       .innerJoin(shipments, eq(shipments.orderId, orders.id))
       .where(and(eq(shipments.status, "created"), sql`${shipments.handedOverAt} is null`))
       .limit(1);
-    const out = await run<{ shipment: { state: string } | null; links: Array<{ uri: string; mimeType?: string }> }>("ot_order_status", { orderNumber: row!.n });
+    const out = await run<{ shipment: { shipmentId: string; state: string } | null; results: Link[] }>("ot_order_status", { orderNumber: row!.n });
     expect(out.shipment?.state).toBe("created");
-    expect(out.links.some((l) => /^gid:\/\/onetunne\/Shipment\//.test(l.uri) && l.mimeType === "application/shipment")).toBe(true);
+    // resource_link: type, uri (gid), name, mimeType — усі обов'язкові (build-app-data.md); gid → {id} наміру shipment_edit.
+    expect(out.results).toContainEqual({
+      type: "resource_link",
+      uri: `gid://onetunne/Shipment/${out.shipment!.shipmentId}`,
+      name: `Waybill of order ${row!.n}`,
+      mimeType: "application/shipment",
+    });
+    // Інших посилань-ресурсів немає; решта — сторінки ({url}).
+    expect(out.results.filter((l) => l.type === "resource_link")).toHaveLength(1);
+    for (const l of out.results.filter((x) => x.type !== "resource_link")) expect(Object.keys(l)).toEqual(["url"]);
   });
 });
 
@@ -128,19 +142,21 @@ describe("ot_bulk_candidates ↔ computeBulkCandidates (the bulk page preview)",
     for (const kind of BULK_PAGE_KINDS) {
       const filters: BulkFilter[] = [{}, { country: "DE" }, { status: ["paid", "awaiting_review"] }];
       for (const filter of filters) {
-        const out = await run<{ ready: number; blocked: number; matched: number; links: Array<{ uri: string }>; blockedByReason: Array<{ code: string; count: number }> }>("ot_bulk_candidates", { kind, filter });
+        const out = await run<{ ready: number; blocked: number; matched: number; scanTruncated: boolean; results: Link[]; blockedByReason: Array<{ code: string; count: number }> }>("ot_bulk_candidates", { kind, filter });
         const set = await computeBulkCandidates(env.ctx(OWNER), kind, filter);
         expect([out.matched, out.ready, out.blocked], `${kind} ${JSON.stringify(filter)}`).toEqual([set.matched, set.ready.length, set.blocked.length]);
+        expect(out.scanTruncated, `${kind} ${JSON.stringify(filter)}`).toBe(set.scanTruncated);
         expect(out.blockedByReason.reduce((s, g) => s + g.count, 0)).toBe(out.blocked);
-        expect(out.links[0]!.uri.startsWith(`app:/app/bulk/${kind}`)).toBe(true);
+        expect(out.results[0]!.url!.startsWith(`app://app/bulk/${kind}`)).toBe(true);
+        expect(Object.keys(out.results[0]!)).toEqual(["url"]);
       }
     }
   });
 
   it("paid orders blocked for waybills point to the bulk data check; missing kind permissions are listed", async () => {
-    const out = await run<{ blockedByReason: Array<{ code: string }>; links: Array<{ uri: string }>; allowed: boolean }>("ot_bulk_candidates", { kind: "waybills.create" });
+    const out = await run<{ blockedByReason: Array<{ code: string }>; results: Link[]; allowed: boolean }>("ot_bulk_candidates", { kind: "waybills.create" });
     expect(out.blockedByReason.some((g) => g.code === "blocked.status")).toBe(true);
-    expect(out.links.some((l) => l.uri.startsWith("app:/app/bulk/orders.revalidate"))).toBe(true);
+    expect(out.results).toContainEqual({ url: "app://app/bulk/orders.revalidate" });
     expect(out.allowed).toBe(true);
     const noBulk: Actor = { ...STAFF, id: "staff-no-bulk", permissions: new Set([...STAFF.permissions].filter((p) => p !== "orders.bulk")) };
     const r = await run<{ allowed: boolean; missingPermissions: string[] }>("ot_bulk_candidates", { kind: "waybills.create" }, noBulk);
@@ -221,9 +237,9 @@ describe("warehouse tools ↔ warehouse commands", () => {
 
 describe("ot_form_link", () => {
   it("permission of the form, exact SKU, ambiguity, batch link; never changes anything", async () => {
-    const ready = await run<{ outcome: string; item: { sku: string } | null; links: Array<{ uri: string }>; prefilled: boolean }>("ot_form_link", { form: "receive_stock", sku: "OT-PH-BLK", quantity: 5 });
-    expect(ready).toMatchObject({ outcome: "ready", item: { sku: "OT-PH-BLK" }, prefilled: false });
-    expect(ready.links[0]!.uri).toMatch(/^app:\/app\/warehouse\/items\/[0-9a-f-]{36}$/);
+    const ready = await run<{ outcome: string; item: { sku: string } | null; results: Link[]; prefilled: boolean }>("ot_form_link", { form: "receive_stock", sku: "OT-PH-BLK", quantity: 5 });
+    expect(ready).toMatchObject({ outcome: "ready", item: { sku: "OT-PH-BLK" }, prefilled: true });
+    expect(ready.results[0]!.url).toMatch(/^app:\/\/app\/warehouse\/items\/[0-9a-f-]{36}\?op=receive_stock&qty=5$/);
     const forbidden = await run<{ outcome: string; missingPermission: string | null }>("ot_form_link", { form: "production_batch", sku: "OT-PH-BLK" }, STAFF);
     expect(forbidden).toMatchObject({ outcome: "forbidden", missingPermission: "production.manage" });
     const missing = await run<{ outcome: string }>("ot_form_link", { form: "mark_defective", sku: "NO-SUCH-SKU" });
@@ -233,11 +249,65 @@ describe("ot_form_link", () => {
     const ambiguous = await run<{ outcome: string }>("ot_form_link", { form: "stock_count", sku: "TWIN-SKU" });
     expect(ambiguous.outcome).toBe("ambiguous");
     const [b] = await env.handle.db.select({ id: productionBatches.id, number: productionBatches.number }).from(productionBatches).limit(1);
-    const receipt = await run<{ outcome: string; batchNumber: string | null; links: Array<{ uri: string }> }>("ot_form_link", { form: "production_receipt", batchNumber: b!.number });
-    expect(receipt).toMatchObject({ outcome: "ready", batchNumber: b!.number });
-    expect(receipt.links[0]!.uri).toBe(`app:/app/production/${b!.id}`);
+    const receipt = await run<{ outcome: string; batchNumber: string | null; results: Link[]; prefilled: boolean }>("ot_form_link", { form: "production_receipt", batchNumber: b!.number, quantity: 3 });
+    expect(receipt).toMatchObject({ outcome: "ready", batchNumber: b!.number, prefilled: false });
+    expect(receipt.results).toEqual([{ url: `app://app/production/${b!.id}` }]);
     const needsRef = await run<{ outcome: string }>("ot_form_link", { form: "production_receipt" });
     expect(needsRef.outcome).toBe("needs_reference");
+  });
+});
+
+describe("ot_form_link: prefilled links (S7-4 contract) — exact URLs, nothing submitted", () => {
+  type FormOut = { outcome: string; prefilled: boolean; quantity: number | null; results: Link[] };
+  const counts = async () => {
+    const [m] = await env.handle.db.select({ n: count() }).from(inventoryMovements);
+    const [b] = await env.handle.db.select({ n: count() }).from(productionBatches);
+    return [Number(m?.n ?? 0), Number(b?.n ?? 0)];
+  };
+
+  it("receive_stock / mark_defective → /warehouse/items/<id>?op=…&qty=N; prefilled only when the URL carries the quantity", async () => {
+    const before = await counts();
+    const [v] = await env.handle.db.select({ id: productVariants.id }).from(productVariants).where(eq(productVariants.sku, "OT-PH-BLK"));
+    const [si] = await env.handle.db.select({ id: stockItems.id }).from(stockItems).where(eq(stockItems.variantId, v!.id));
+    const item = `app://app/warehouse/items/${si?.id ?? v!.id}`;
+    const cases: Array<[Record<string, unknown>, string, boolean]> = [
+      [{ form: "receive_stock", quantity: 5 }, `${item}?op=receive_stock&qty=5`, true],
+      [{ form: "mark_defective", quantity: 2 }, `${item}?op=mark_defective&qty=2`, true],
+      [{ form: "receive_stock", quantity: 100_000 }, `${item}?op=receive_stock&qty=100000`, true],
+      // Без кількості — форма відкривається порожньою (op), але prefilled = false.
+      [{ form: "receive_stock" }, `${item}?op=receive_stock`, false],
+      [{ form: "mark_defective" }, `${item}?op=mark_defective`, false],
+      // Інвентаризація не має ключа заповнення на сторінці — лише картка позиції.
+      [{ form: "stock_count", quantity: 3 }, item, false],
+    ];
+    for (const [extra, url, prefilled] of cases) {
+      const out = await run<FormOut>("ot_form_link", { sku: "OT-PH-BLK", ...extra });
+      expect(out.outcome, JSON.stringify(extra)).toBe("ready");
+      expect(out.results, JSON.stringify(extra)).toEqual([{ url }]);
+      expect(out.prefilled, JSON.stringify(extra)).toBe(prefilled);
+    }
+    // Кількість понад межу форми — помилка входу каталогу, а не мовчазне обрізання.
+    const tooMany = await executeCommand(env.ctx(OWNER), { channel: "sidekick", name: "ot_form_link", input: { form: "receive_stock", sku: "OT-PH-BLK", quantity: 100_001 } });
+    expect(tooMany.ok ? "ok" : tooMany.code).toBe("invalid_input");
+    expect(await counts()).toEqual(before);
+  });
+
+  it("production_batch → /production/new?product=<id>&qty.<variantId>=N (productionPrefill); without quantity only the product", async () => {
+    const before = await counts();
+    const [v] = await env.handle.db.select({ id: productVariants.id, productId: productVariants.productId }).from(productVariants).where(eq(productVariants.sku, "OT-PH-BLK"));
+    const withQty = await run<FormOut>("ot_form_link", { form: "production_batch", sku: "OT-PH-BLK", quantity: 7 });
+    expect(withQty).toMatchObject({ outcome: "ready", prefilled: true, quantity: 7 });
+    expect(withQty.results).toEqual([{ url: `app://app/production/new?product=${v!.productId}&qty.${v!.id}=7` }]);
+    const noQty = await run<FormOut>("ot_form_link", { form: "production_batch", sku: "OT-PH-BLK" });
+    expect(noQty).toMatchObject({ outcome: "ready", prefilled: false, quantity: null });
+    expect(noQty.results).toEqual([{ url: `app://app/production/new?product=${v!.productId}` }]);
+    const noRef = await run<FormOut>("ot_form_link", { form: "production_batch", quantity: 7 });
+    expect(noRef).toMatchObject({ outcome: "ready", prefilled: false });
+    expect(noRef.results).toEqual([{ url: "app://app/production/new" }]);
+    const material = await run<FormOut>("ot_form_link", { form: "material_receive", quantity: 4 });
+    expect(material.prefilled).toBe(false);
+    expect(material.results).toEqual([{ url: "app://app/warehouse/materials" }]);
+    expect(await counts()).toEqual(before);
   });
 });
 
@@ -250,9 +320,10 @@ describe("ot_operation_status (own / foreign / owner)", () => {
       .values({ kind: "waybills.create", actorId: STAFF.id, actorRole: "staff", idsSha256: "a".repeat(64), itemCount: 1, counts: {}, expiresAt: new Date(now.getTime() + 600_000) })
       .returning({ id: bulkOperations.id });
     await env.handle.db.insert(bulkOperationItems).values({ operationId: op!.id, orderId: order!.id, seq: 1 });
-    const own = await run<{ operation: { operationId: string; startedBy: string } | null; links: Array<{ uri: string }> }>("ot_operation_status", { operationId: op!.id }, STAFF);
+    const own = await run<{ operation: { operationId: string; startedBy: string } | null; results: Link[] }>("ot_operation_status", { operationId: op!.id }, STAFF);
     expect(own.operation).toMatchObject({ operationId: op!.id, startedBy: "staff" });
-    expect(own.links[0]!.uri).toBe(`app:/app/bulk/waybills.create?operation=${op!.id}`);
+    // Лише сторінка прогресу: у операції немає наміру, тож посилання-ресурсу (mimeType) немає.
+    expect(own.results).toEqual([{ url: `app://app/bulk/waybills.create?operation=${op!.id}` }]);
     const other: Actor = { ...STAFF, id: "another-staff" };
     const foreign = await run<{ operation: unknown }>("ot_operation_status", { operationId: op!.id }, other);
     expect(foreign.operation).toBeNull();

@@ -95,8 +95,8 @@ export async function loadProblemsSummary(ctx: ServiceContext, input: Input): Pr
     byCategory: PROBLEM_CATEGORIES.filter((c) => (byCategoryMap.get(c) ?? 0) > 0).map((c) => ({ category: c, count: byCategoryMap.get(c)! })),
     groups,
     truncated: sorted.length > groups.length,
-    links: [
-      appLink(pathWithQuery("/problems", { category: input.category, source: input.source, severity: input.severity, country: input.country }), "Problems"),
+    results: [
+      appLink(pathWithQuery("/problems", { category: input.category, source: input.source, severity: input.severity, country: input.country })),
     ],
   };
 }

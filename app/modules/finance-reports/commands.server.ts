@@ -548,8 +548,8 @@ export type FinanceCommandOutcome =
 export interface RunFinanceCommandOptions {
   /** true — людина натиснула «Підтвердити» САМЕ для цієї команди з цими параметрами (лише для write). */
   confirmed?: boolean;
-  /** Канал для журналу. */
-  via?: "telegram" | "assistant" | "command";
+  /** Канал для журналу ("sidekick" — інструменти Sidekick командного шару, етап 7). */
+  via?: "telegram" | "assistant" | "command" | "sidekick";
 }
 
 const zodIssues = (e: z.ZodError) => e.issues.slice(0, 20).map((i) => ({ path: i.path.join(".") || "_", message: i.message.slice(0, 200) }));

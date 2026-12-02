@@ -1,11 +1,14 @@
 /**
- * Етап 7 (S7-1): посилання-ресурси у відповідях інструментів (docs/stage7-design.md §6): `app:/app/<шлях>` на сторінку
- * застосунку з тим самим змістом або `gid://onetunne/<Тип>/<uuid>` для ланцюжка «дані → намір» (mimeType = тип наміру).
- * Підпис (`name`) — фіксований англійський текст сервера (ASCII), ніколи не дані покупця. Параметри запиту — лише коди,
- * дати, номери замовлень, SKU/номери партій магазину; ключі — з наявних сторінок.
+ * Етап 7 (S7-1; форма посилань — інтеграційний раунд I-B за build-app-data.md): посилання в масиві `results` відповіді
+ * інструмента даних (docs/stage7-design.md §6):
+ * - `appLink(path)` → `{ url: "app://app/<шлях>" }` — сторінка застосунку з тим самим змістом (форма «embedded app
+ *   links» документації: лише поле url, без type/name/mimeType);
+ * - `shipmentLink(id, orderNumber)` → `{ type: "resource_link", uri: "gid://onetunne/Shipment/<uuid>", name, mimeType:
+ *   "application/shipment" }` — ланцюжок «дані → намір» (mimeType = тип наміру shipment_edit; Sidekick підставляє
+ *   останній сегмент gid у `{id}` адреси наміру). Підпис — фіксований англійський текст + номер замовлення магазину.
+ * Параметри запиту — лише коди, дати, номери замовлень, SKU/номери партій магазину; ключі — з наявних сторінок.
  */
-import { appGid, appLinkUri, type ResourceLink } from "../catalog";
-import type { IntentType } from "../types";
+import { appGid, appLinkUrl, RESOURCE_LINK_TYPES, type AppPageLink, type ResourceLink } from "../catalog";
 
 type QueryValue = string | number | boolean | null | undefined;
 
@@ -20,12 +23,17 @@ export function pathWithQuery(path: string, params: Record<string, QueryValue> =
   return q ? `${path}?${q}` : path;
 }
 
-/** Посилання на сторінку застосунку (path від кореня застосунку, без /app). */
-export function appLink(path: string, name: string, mimeType?: IntentType): ResourceLink {
-  return { type: "resource_link", uri: appLinkUri(path), name, ...(mimeType ? { mimeType } : {}) };
+/** Посилання на сторінку застосунку (path від кореня застосунку, без /app): `{ url: "app://app/…" }`. */
+export function appLink(path: string): AppPageLink {
+  return { url: appLinkUrl(path) };
 }
 
-/** Посилання-ресурс за gid (ланцюжок дані → намір). */
-export function gidLink(type: "Order" | "Shipment" | "BulkOperation", id: string, name: string, mimeType?: IntentType): ResourceLink {
-  return { type: "resource_link", uri: appGid(type, id), name, ...(mimeType ? { mimeType } : {}) };
+/** Посилання-ресурс на накладну (gid + mimeType наміру `application/shipment`) для дії «змінити накладну». */
+export function shipmentLink(shipmentId: string, orderNumber: string): ResourceLink {
+  return {
+    type: "resource_link",
+    uri: appGid("Shipment", shipmentId),
+    name: `Waybill of order ${orderNumber}`.slice(0, 80),
+    mimeType: RESOURCE_LINK_TYPES.Shipment,
+  };
 }

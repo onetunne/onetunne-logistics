@@ -69,7 +69,12 @@ export const DATA_TOOL_NAMES = [
 ] as const satisfies readonly CommandToolName[];
 export type DataToolName = (typeof DATA_TOOL_NAMES)[number];
 
-type Handler<N extends DataToolName> = (ctx: ServiceContext, input: ToolParsedInput<N>) => Promise<ToolOutput<N>>;
+/** Відомості про виклик для обробника (канал — напр. `via` аудиту фінансових команд). */
+export interface HandlerCall {
+  channel: CommandChannel;
+}
+
+type Handler<N extends DataToolName> = (ctx: ServiceContext, input: ToolParsedInput<N>, call: HandlerCall) => Promise<ToolOutput<N>>;
 
 const HANDLERS: { readonly [N in DataToolName]: Handler<N> } = {
   ot_orders_find: findOrdersForCommand,
@@ -83,10 +88,10 @@ const HANDLERS: { readonly [N in DataToolName]: Handler<N> } = {
   ot_production_status: loadProductionStatus,
   ot_restock_recommendations: loadRestockRecommendations,
   ot_form_link: loadFormLink,
-  ot_finance_summary: (ctx, input) => runFinanceTool(ctx, "ot_finance_summary", input),
-  ot_finance_order: (ctx, input) => runFinanceTool(ctx, "ot_finance_order", input),
-  ot_finance_breakdown: runFinanceBreakdown,
-  ot_finance_attention: (ctx, input) => runFinanceTool(ctx, "ot_finance_attention", input),
+  ot_finance_summary: (ctx, input, call) => runFinanceTool(ctx, "ot_finance_summary", input, call.channel),
+  ot_finance_order: (ctx, input, call) => runFinanceTool(ctx, "ot_finance_order", input, call.channel),
+  ot_finance_breakdown: (ctx, input, call) => runFinanceBreakdown(ctx, input, call.channel),
+  ot_finance_attention: (ctx, input, call) => runFinanceTool(ctx, "ot_finance_attention", input, call.channel),
   ot_help: searchHelp,
 };
 
@@ -285,8 +290,8 @@ export async function executeCommand(ctx: ServiceContext, req: ExecuteCommandReq
   // 4) Виконання (лише читання).
   let raw: unknown;
   try {
-    const handler = HANDLERS[tool.name as DataToolName] as unknown as (c: ServiceContext, i: unknown) => Promise<unknown>;
-    raw = await handler(ctx, parsed.data);
+    const handler = HANDLERS[tool.name as DataToolName] as unknown as (c: ServiceContext, i: unknown, call: HandlerCall) => Promise<unknown>;
+    raw = await handler(ctx, parsed.data, { channel: req.channel });
   } catch (e) {
     const code = errorCodeOf(e);
     if (code === "error") logger.error("commands.tool_failed", { tool: tool.name, kind: e instanceof Error ? e.name : typeof e, code: e instanceof DomainError ? e.code : null });

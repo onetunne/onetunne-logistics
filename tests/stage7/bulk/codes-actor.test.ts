@@ -10,7 +10,7 @@ import { DICTIONARIES } from "~/i18n";
 import { resolveStoredActor } from "~/modules/bulk-operations/actor.server";
 import { BULK_BLOCK_CODES, BULK_RESULT_CODES, domainErrorOutcome, finalStatusFor, isBulkResultCode, waybillOutcome } from "~/modules/bulk-operations/codes";
 import { BULK_KINDS, BULK_PAGE_KINDS, BULK_STATUSES, BULK_ITEM_STATUSES } from "~/modules/commands/types";
-import { DEMO_ACTORS } from "~/server/context.server";
+import { DEMO_ACTORS, resolveShopifyActor, resolveShopifyActorReadOnly } from "~/server/context.server";
 import type { ShipmentRow } from "~/modules/orders/repository.server";
 import { createTestEnv, type TestEnv } from "../../helpers";
 
@@ -65,7 +65,9 @@ describe("resolveStoredActor (no staff registration, current permissions)", () =
     await env.close();
   });
 
-  it("demo actors mirror DEMO_ACTORS exactly (and only in demo mode)", async () => {
+  it("demo actors are exactly DEMO_ACTORS looked up by id (and only in demo mode)", async () => {
+    const ids = Object.values(DEMO_ACTORS).map((make) => make().id);
+    expect(new Set(ids).size).toBe(ids.length);
     for (const key of ["owner", "staff"] as const) {
       const expected = DEMO_ACTORS[key]();
       const actual = await resolveStoredActor(env.handle.db, expected.id, { mode: "demo", ownerIds: new Set() });
@@ -101,5 +103,34 @@ describe("resolveStoredActor (no staff registration, current permissions)", () =
     for (const bogus of ["shopify:", "shopify:unknown", "9300", "shopify:93 00", "demo-owner"]) {
       expect(await resolveStoredActor(env.handle.db, bogus, { mode: "production", ownerIds: new Set() }), bogus).toBeNull();
     }
+  });
+
+  it("resolveShopifyActorReadOnly (context.server) = resolveShopifyActor rules, without insert or last_seen_at", async () => {
+    const owners = new Set(["9400"]);
+    const perms = (a: { role: string; permissions: ReadonlySet<string> }) => ({ role: a.role, permissions: [...a.permissions].sort() });
+    await env.handle.db.insert(staffMembers).values([
+      { shopifyUserId: "9410", displayName: "Fictional limited", role: "staff", permissionOverrides: { revoke: ["orders.bulk"], grant: ["waybills.manage"] } },
+      { shopifyUserId: "9420", displayName: "Fictional off", role: "staff", active: false },
+      { shopifyUserId: "9430", displayName: "Fictional co-owner", role: "owner" },
+    ]);
+    const before = await env.handle.db.select().from(staffMembers).orderBy(staffMembers.shopifyUserId);
+    const readOnly: Record<string, ReturnType<typeof perms>> = {};
+    for (const sub of ["9400", "9410", "9420", "9430", "9499"]) {
+      const actor = await resolveShopifyActorReadOnly(env.handle.db, sub, owners);
+      expect(actor.id).toBe(`shopify:${sub}`);
+      readOnly[sub] = perms(actor);
+    }
+    // Лише читання: жодного нового рядка (9499 не зареєстровано) і last_seen_at не змінено.
+    expect(await env.handle.db.select().from(staffMembers).orderBy(staffMembers.shopifyUserId)).toEqual(before);
+    // Ті самі права, що в реєструючого resolveShopifyActor (той вставляє 9499 і оновлює last_seen_at).
+    for (const sub of ["9400", "9410", "9420", "9430", "9499"]) {
+      expect(perms(await resolveShopifyActor(env.handle.db, sub, owners)), sub).toEqual(readOnly[sub]);
+    }
+    const [registered] = await env.handle.db.select().from(staffMembers).where(eq(staffMembers.shopifyUserId, "9499"));
+    expect(registered?.lastSeenAt).toBeInstanceOf(Date);
+    expect(readOnly["9420"]!.permissions).toEqual([]);
+    expect(readOnly["9430"]!.role).toBe("owner");
+    // Збережений актор масової операції — той самий результат (без реєстрації).
+    expect(perms((await resolveStoredActor(env.handle.db, "shopify:9410", { mode: "production", ownerIds: owners }))!)).toEqual(readOnly["9410"]);
   });
 });

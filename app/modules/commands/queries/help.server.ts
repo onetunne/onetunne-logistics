@@ -22,19 +22,19 @@ export async function searchHelp(ctx: ServiceContext, input: ToolParsedInput<"ot
     includeOwnerArticles: canFinance(ctx.actor, "view"),
     limit: HELP_RESULT_LIMIT,
   });
-  const links: Output["links"] = [];
+  const results: Output["results"] = [];
   const seen = new Set<string>();
   for (const h of hits) {
     for (const l of h.article.links) {
-      if (links.length >= RESPONSE_LIST_LIMITS.links || seen.has(l.path)) continue;
+      if (results.length >= RESPONSE_LIST_LIMITS.links || seen.has(l.path)) continue;
       seen.add(l.path);
-      links.push(appLink(l.path, l.name));
+      results.push(appLink(l.path));
     }
   }
-  if (links.length === 0) links.push(appLink("/", "Dashboard"));
+  if (results.length === 0) results.push(appLink("/"));
   return {
     total,
     articles: hits.map((h) => ({ slug: h.article.slug, title: h.article.title, summary: h.article.summary, language: h.article.language, topic: h.article.topic })),
-    links,
+    results,
   };
 }

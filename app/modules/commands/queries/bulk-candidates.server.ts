@@ -7,9 +7,10 @@
  * refreshShipmentTracking, черга друку) у їхньому порядку, типовий набір статусів виду, фільтр bulkFilterConditions.
  * Тож «готові N / заблоковані M» у відповіді Sidekick і на сторінці перегляду — одне й те саме число на той самий
  * момент. Тут лише проєкція: лічильники, приклади номерів (≤ 10 готових, ≤ 3 на причину), бракуючі дозволи виду
- * (BULK_KIND_PERMISSIONS), частини друку (DOCUMENT_PART_SIZE), посилання на сторінку з тим самим фільтром (mimeType
- * наміру для ланцюжка дані → намір); для накладних із заблокованими за статусом («оплачені», ще не перевірені) —
- * посилання на масову перевірку даних (orders.revalidate), §5.1.
+ * (BULK_KIND_PERMISSIONS), частини друку (DOCUMENT_PART_SIZE), ознака scanTruncated (фільтр охопив більше за
+ * BULK_SCAN_LIMIT замовлень — Sidekick просить звузити фільтр), посилання `app://` на сторінку з тим самим фільтром
+ * (наміри створення — за інструкцією розширення, без gid: у них немає `value`); для накладних із заблокованими за
+ * статусом («оплачені», ще не перевірені) — посилання на масову перевірку даних (orders.revalidate), §5.1.
  */
 import { computeBulkCandidates, groupBlocked } from "~/modules/bulk-operations/candidates.server";
 import { can, type Permission } from "~/domain/permissions";
@@ -17,7 +18,7 @@ import type { ServiceContext } from "~/server/types";
 import { bulkFilterToQuery, type BulkFilter, type ToolOutput, type ToolParsedInput } from "../catalog";
 import { BULK_MAX_ITEMS, DOCUMENT_PART_SIZE, RESPONSE_LIST_LIMITS as L } from "../limits";
 import { appLink } from "../projections/links";
-import { BULK_DOCUMENTS, BULK_KIND_PERMISSIONS, type BulkDocument, type BulkPageKind, type IntentType } from "../types";
+import { BULK_DOCUMENTS, BULK_KIND_PERMISSIONS, type BulkDocument, type BulkPageKind } from "../types";
 
 type Output = ToolOutput<"ot_bulk_candidates">;
 
@@ -34,21 +35,6 @@ export function documentParts(ready: number, docs: readonly BulkDocument[]): num
   const print = docs.some((d) => d !== "labels") ? Math.ceil(n / printSize) : 0;
   const labels = docs.includes("labels") ? Math.ceil(n / DOCUMENT_PART_SIZE.labels) : 0;
   return print + labels;
-}
-
-const KIND_LINK_NAMES: Record<BulkPageKind, string> = {
-  "waybills.create": "Create waybills (bulk)",
-  "orders.revalidate": "Check order data (bulk)",
-  "orders.resync": "Re-read orders from Shopify (bulk)",
-  "shipments.refresh_tracking": "Refresh tracking (bulk)",
-  "documents.print": "Print documents (bulk)",
-};
-
-/** Тип наміру для посилання (ланцюжок «дані → намір», §6). */
-function intentTypeFor(kind: BulkPageKind, docs: readonly BulkDocument[] | null): IntentType | undefined {
-  if (kind === "waybills.create") return "application/shipment";
-  if (kind !== "documents.print" || !docs) return undefined;
-  return docs.every((d) => d === "invoice") ? "application/invoice" : "application/packing-slip";
 }
 
 /** Сторінка /bulk/:kind з тим самим фільтром (bulkFilterToQuery; найбільший фільтр ≤ 500 символів — тест S7-0). */
@@ -68,10 +54,10 @@ export async function loadBulkCandidates(ctx: ServiceContext, input: ToolParsedI
   const docs = input.kind === "documents.print" ? BULK_DOCUMENTS.filter((d) => (input.docs?.length ? input.docs : DEFAULT_PRINT_DOCS).includes(d)) : null;
   const missing = missingKindPermissions(ctx.actor, input.kind);
   const groups = groupBlocked(set.blocked, L.groupSamples);
-  const links: Output["links"] = [appLink(bulkPagePath(input.kind, filter, docs), KIND_LINK_NAMES[input.kind], intentTypeFor(input.kind, docs))];
+  const results: Output["results"] = [appLink(bulkPagePath(input.kind, filter, docs))];
   // «Оплачені» (paid) ще не перевірені: накладну створює лише awaiting_review — спершу масова перевірка даних (§5.1).
   if (input.kind === "waybills.create" && set.blocked.some((b) => b.code === "blocked.status" && b.status === "paid")) {
-    links.push(appLink(bulkPagePath("orders.revalidate", filter, null), KIND_LINK_NAMES["orders.revalidate"]));
+    results.push(appLink(bulkPagePath("orders.revalidate", filter, null)));
   }
   return {
     kind: input.kind,
@@ -84,6 +70,7 @@ export async function loadBulkCandidates(ctx: ServiceContext, input: ToolParsedI
     allowed: missing.length === 0,
     missingPermissions: missing,
     parts: docs ? documentParts(set.ready.length, docs) : null,
-    links,
+    scanTruncated: set.scanTruncated,
+    results,
   };
 }

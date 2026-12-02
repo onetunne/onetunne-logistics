@@ -107,11 +107,17 @@ describe("ot_help through the dispatcher", () => {
     const r = await executeCommand(env.ctx(STAFF), { channel: "sidekick", name: "ot_help", input: { query: "накладна статус фінанси прибуток" } });
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    const out = r.output as { articles: Array<{ slug: string; topic: string }>; links: Array<{ uri: string }> };
+    const out = r.output as { articles: Array<{ slug: string; topic: string }>; results: Array<Record<string, string>> };
     expect(out.articles.length).toBeGreaterThan(0);
     expect(out.articles.length).toBeLessThanOrEqual(3);
     expect(out.articles.some((a) => a.topic === "finance")).toBe(false);
-    expect(out.links.every((l) => l.uri.startsWith("app:/app"))).toBe(true);
+    // Посилання на сторінки — форма «embedded app link» (лише url з app://app/…), без повторів.
+    expect(out.results.length).toBeGreaterThan(0);
+    for (const l of out.results) {
+      expect(Object.keys(l)).toEqual(["url"]);
+      expect(l.url).toMatch(/^app:\/\/app\//);
+    }
+    expect(new Set(out.results.map((l) => l.url)).size).toBe(out.results.length);
     const o = await executeCommand(env.ctx(OWNER), { channel: "sidekick", name: "ot_help", input: { query: "фінанси прибуток", topic: "finance" } });
     expect(o.ok && (o.output as { articles: Array<{ topic: string }> }).articles.every((a) => a.topic === "finance")).toBe(true);
     expect(o.ok && (o.output as { articles: unknown[] }).articles.length).toBeGreaterThan(0);

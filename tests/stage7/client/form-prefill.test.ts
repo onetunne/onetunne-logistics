@@ -1,7 +1,9 @@
 /**
- * Етап 7 (S7-4): заповнення форм складу з посилання Sidekick (`ot_form_link`) — app/hooks/use-form-prefill.ts і
- * мінімальна зміна pages/warehouse-item.tsx. Лише заповнення: форма розгорнута з кількістю, НІЧОГО не надсилається
- * (рух складу не створюється), права ті самі (без warehouse.receive форми немає). PGlite; TEST_DATABASE_URL — PostgreSQL.
+ * Етап 7 (S7-4): заповнення форм складу з посилання Sidekick (`ot_form_link`) — app/lib/form-prefill.ts (чисті правила,
+ * спільні з сервером), app/hooks/use-form-prefill.ts (хук + повторний експорт) і мінімальна зміна pages/warehouse-item.tsx.
+ * Лише заповнення: форма розгорнута з кількістю, НІЧОГО не надсилається (рух складу не створюється), права ті самі (без
+ * warehouse.receive форми немає). Інтеграція: посилання, яке повертає `ot_form_link`, відкриває саме цю заповнену форму
+ * (картка позиції; нова партія — loader форми підставляє кількість). PGlite; TEST_DATABASE_URL — PostgreSQL.
  */
 import { count, eq } from "drizzle-orm";
 import { createElement as h } from "react";
@@ -9,10 +11,12 @@ import { renderToString } from "react-dom/server";
 import { Outlet, StaticRouterProvider, createStaticHandler, createStaticRouter } from "react-router";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ShellData } from "~/components/shell-types";
-import { inventoryMovements, productVariants } from "~/db/schema";
+import { inventoryMovements, productionBatches, productVariants } from "~/db/schema";
 import { makeActor, type Actor } from "~/domain/permissions";
 import { DICTIONARIES, type Locale } from "~/i18n";
+import * as lib from "~/lib/form-prefill";
 import { FORM_KINDS } from "~/modules/commands/catalog";
+import { executeCommand } from "~/modules/commands/dispatch.server";
 import { ensureStockItemForVariant } from "~/modules/inventory/ledger.server";
 import { MAX_OPERATION_QUANTITY } from "~/modules/warehouse/constants";
 import type { RequestContext } from "~/server/types";
@@ -31,13 +35,17 @@ const NO_RECEIVE: Actor = makeActor({ id: "s7-4-viewer", displayName: "Viewer", 
 
 let env: TestEnv;
 let itemPage: typeof import("~/pages/warehouse-item");
+let batchPage: typeof import("~/pages/production-batch");
 let stockItemId = "";
+let variant: { id: string; productId: string };
 
 beforeAll(async () => {
   env = await createTestEnv();
   itemPage = await import("~/pages/warehouse-item");
-  const [variant] = await env.handle.db.select({ id: productVariants.id }).from(productVariants).where(eq(productVariants.sku, "OT-GR-BLK"));
-  stockItemId = await ensureStockItemForVariant(env.handle.db, variant!.id);
+  batchPage = await import("~/pages/production-batch");
+  const [v] = await env.handle.db.select({ id: productVariants.id, productId: productVariants.productId }).from(productVariants).where(eq(productVariants.sku, "OT-GR-BLK"));
+  variant = v!;
+  stockItemId = await ensureStockItemForVariant(env.handle.db, variant.id);
 });
 afterAll(async () => {
   await env.close();
@@ -101,6 +109,15 @@ async function movementCount(): Promise<number> {
 }
 
 describe("parse / build (pure)", () => {
+  it("the pure helpers live in app/lib/form-prefill.ts; the hook module re-exports the same functions", () => {
+    expect(parseItemFormPrefill).toBe(lib.parseItemFormPrefill);
+    expect(itemFormPrefillSearch).toBe(lib.itemFormPrefillSearch);
+    expect(FORM_PREFILL_KEYS).toBe(lib.FORM_PREFILL_KEYS);
+    expect(ITEM_PREFILL_FORMS).toBe(lib.ITEM_PREFILL_FORMS);
+    expect(lib.isPrefillQuantity(MAX_OPERATION_QUANTITY)).toBe(true);
+    for (const q of [0, -1, 1.5, MAX_OPERATION_QUANTITY + 1, Number.NaN, null, undefined]) expect(lib.isPrefillQuantity(q), String(q)).toBe(false);
+  });
+
   it("the two prefillable forms are catalog FORM_KINDS; round trip", () => {
     for (const f of ITEM_PREFILL_FORMS) expect(FORM_KINDS).toContain(f);
     expect(itemFormPrefillSearch("receive_stock", 5)).toBe("?op=receive_stock&qty=5");
@@ -155,5 +172,56 @@ describe("warehouse item page: prefill renders values but does not submit", () =
     const html = await render("?op=receive_stock&qty=7", NO_RECEIVE);
     expect(html).not.toContain('id="wh-receive-qty"');
     expect(valueOf(html, "wh-receive-qty")).toBeNull();
+  });
+});
+
+describe("ot_form_link → page: the returned link opens exactly the pre-filled form (nothing is submitted)", () => {
+  /** app://app/<шлях> → шлях застосунку з /app (як його відкриє Shopify у вбудованому застосунку). */
+  const pathOf = (url: string) => {
+    expect(url.startsWith("app://app/")).toBe(true);
+    return url.slice("app://app".length);
+  };
+  async function formLink(input: Record<string, unknown>): Promise<{ url: string; prefilled: boolean }> {
+    const r = await executeCommand(env.ctx(OWNER), { channel: "sidekick", name: "ot_form_link", input: { sku: "OT-GR-BLK", ...input } }, { journal: false });
+    expect(r.ok ? "ok" : r.code).toBe("ok");
+    const out = (r.ok ? r.output : null) as { prefilled: boolean; results: Array<{ url: string }> };
+    expect(out.results).toHaveLength(1);
+    return { url: out.results[0]!.url, prefilled: out.prefilled };
+  }
+
+  it("receive_stock qty 9 → /warehouse/items/<id>?op=receive_stock&qty=9 renders «Receive» open with 9", async () => {
+    const before = await movementCount();
+    const link = await formLink({ form: "receive_stock", quantity: 9 });
+    expect(link).toEqual({ url: `app://app/warehouse/items/${stockItemId}?op=receive_stock&qty=9`, prefilled: true });
+    const path = pathOf(link.url);
+    const html = await render(path.slice(path.indexOf("?")));
+    expect(detailsTag(html, DICTIONARIES.uk["warehouse.op.receive.title"]!)).toMatch(/\bopen=""/);
+    expect(valueOf(html, "wh-receive-qty")).toBe("9");
+    expect(await movementCount()).toBe(before);
+  });
+
+  it("mark_defective without quantity → the defect form opens empty; prefilled = false", async () => {
+    const link = await formLink({ form: "mark_defective" });
+    expect(link).toEqual({ url: `app://app/warehouse/items/${stockItemId}?op=mark_defective`, prefilled: false });
+    const path = pathOf(link.url);
+    const html = await render(path.slice(path.indexOf("?")));
+    expect(detailsTag(html, DICTIONARIES.uk["warehouse.op.defect.title"]!)).toMatch(/\bopen=""/);
+    expect(valueOf(html, "wh-defect-qty")).toBe("");
+  });
+
+  it("production_batch qty 12 → the new-batch loader selects the product and pre-fills 12 for the variant; no batch is created", async () => {
+    const [before] = await env.handle.db.select({ n: count() }).from(productionBatches);
+    const link = await formLink({ form: "production_batch", quantity: 12 });
+    expect(link).toEqual({ url: `app://app/production/new?product=${variant.productId}&qty.${variant.id}=12`, prefilled: true });
+    m.ctx = { ...env.ctx(OWNER), mode: "production", basePath: "/app", locale: "uk" } as RequestContext;
+    const data = (await batchPage.loader({ request: new Request(`http://localhost${pathOf(link.url).replace(/^/, "/app")}`), params: { batchId: "new" }, context: {} } as never)) as {
+      mode: string;
+      editor: { selected: string[]; values: Record<string, { qty: number }> };
+    };
+    expect(data.mode).toBe("create");
+    expect(data.editor.selected).toEqual([variant.productId]);
+    expect(data.editor.values).toEqual({ [variant.id]: { qty: 12 } });
+    const [after] = await env.handle.db.select({ n: count() }).from(productionBatches);
+    expect(after!.n).toBe(before!.n);
   });
 });

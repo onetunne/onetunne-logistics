@@ -79,9 +79,9 @@ export async function loadShipmentsOverview(ctx: ServiceContext, input: ToolPars
     groups,
     trackingEnabled: tracking.enabled,
     lastTrackingCheckAt: lastAt && !Number.isNaN(lastAt.getTime()) ? lastAt.toISOString() : null,
-    links: [
-      appLink("/waybills", "Waybills"),
-      appLink(pathWithQuery("/bulk/shipments.refresh_tracking", { country: input.country }), "Refresh tracking (bulk)"),
+    results: [
+      appLink("/waybills"),
+      appLink(pathWithQuery("/bulk/shipments.refresh_tracking", { country: input.country })),
     ],
   };
 }

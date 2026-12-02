@@ -91,29 +91,28 @@ export async function findOrdersForCommand(ctx: ServiceContext, input: Input): P
       problemCodes: (r.problem_codes ?? []).filter((c) => /^[A-Z][A-Z0-9_]{2,63}$/.test(c)).slice(0, RESPONSE_LIST_LIMITS.orderRowProblemCodes),
       delay: r.delay,
     })),
-    links: ordersLinks(input),
+    results: ordersLinks(input),
   };
 }
 
 /** Посилання: список замовлень (фільтри сторінки «Замовлення»); без накладної — масове створення з тим самим фільтром. */
-function ordersLinks(input: Input): Output["links"] {
-  const links: Output["links"] = [
+function ordersLinks(input: Input): Output["results"] {
+  const links: Output["results"] = [
     appLink(
       pathWithQuery("/orders", {
         status: input.status?.length === 1 ? input.status[0] : undefined,
         country: input.country,
         problems: input.hasProblems === true,
       }),
-      "Orders",
     ),
   ];
   if (input.problemCategory || input.problemCode) {
-    links.push(appLink(pathWithQuery("/problems", { category: input.problemCategory, country: input.country }), "Problems"));
+    links.push(appLink(pathWithQuery("/problems", { category: input.problemCategory, country: input.country })));
   }
   if (input.noWaybill === true) {
     const filter = bulkFilterOf(input);
     const q = bulkFilterToQuery(filter);
-    links.push(appLink(q ? `/bulk/waybills.create?${q}` : "/bulk/waybills.create", "Create waybills (bulk)", "application/shipment"));
+    links.push(appLink(q ? `/bulk/waybills.create?${q}` : "/bulk/waybills.create"));
   }
   return links;
 }

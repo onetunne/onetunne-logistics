@@ -113,7 +113,7 @@ describe("response size budget (8 000 chars, worst case with 500 orders)", () =>
 
 describe("fitToBudget", () => {
   it("trims only truncatable lists, sets truncated/returned, never changes numbers", () => {
-    const big = { total: 999, returned: 50, truncated: false, orders: Array.from({ length: 50 }, (_, i) => ({ n: i, pad: "x".repeat(200) })), links: [] };
+    const big = { total: 999, returned: 50, truncated: false, orders: Array.from({ length: 50 }, (_, i) => ({ n: i, pad: "x".repeat(200) })), results: [] };
     const fit = fitToBudget(big, 2_000)!;
     expect(fit.trimmed).toBe(true);
     expect(fit.chars).toBeLessThanOrEqual(2_000);
@@ -126,8 +126,22 @@ describe("fitToBudget", () => {
   });
 
   it("returns null (too_large) when nothing may be trimmed", () => {
-    const rows = { result: { rows: Array.from({ length: 50 }, () => ({ value: "1.00", pad: "x".repeat(300) })) }, links: [] };
+    const rows = { result: { rows: Array.from({ length: 50 }, () => ({ value: "1.00", pad: "x".repeat(300) })) }, results: [] };
     expect(fitToBudget(rows, 2_000)).toBeNull();
     expect(fitToBudget({ a: 1 }, 2_000)).toEqual({ output: { a: 1 }, chars: 7, trimmed: false });
+  });
+
+  it("never trims the `results` links (even next to `truncated`): data lists go first, links alone → too_large", () => {
+    const link = (i: number) => ({ url: `app://app/orders?page=${i}&pad=${"y".repeat(400)}` });
+    const mixed = { total: 99, truncated: false, orders: Array.from({ length: 20 }, (_, i) => ({ n: i, pad: "x".repeat(100) })), results: [link(1), link(2), link(3)] };
+    const fit = fitToBudget(mixed, 2_000)!;
+    expect(fit).not.toBeNull();
+    const out = fit.output as typeof mixed;
+    expect(out.results).toEqual(mixed.results);
+    expect(out.orders.length).toBeLessThan(20);
+    expect(out.truncated).toBe(true);
+    // Лише посилання не вміщаються — їх не вкорочуємо (і не ставимо truncated): too_large.
+    const linksOnly = { total: 0, truncated: false, orders: [], results: [link(1), link(2), link(3), link(4)] };
+    expect(fitToBudget(linksOnly, 1_000)).toBeNull();
   });
 });

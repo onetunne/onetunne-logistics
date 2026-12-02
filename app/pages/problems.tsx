@@ -16,6 +16,8 @@ import { isOrderStatus, type OrderStatus } from "~/domain/order-status";
 import { requirePermission } from "~/domain/permissions";
 import { hasKey, makeT, useLocale, useT, type Locale } from "~/i18n";
 import { localizeCode, localizeParams } from "~/i18n/localize";
+import { BulkEntryLinks } from "~/components/bulk-entry-links";
+import { BULK_ENTRY_KINDS, bulkEntryLinks, problemsPageBulkFilter } from "~/modules/bulk-operations/entry-links.server";
 import { countryName, formatDateTime, formatNumber } from "~/lib/format";
 import { and, eq } from "drizzle-orm";
 import { issues } from "~/db/schema";
@@ -240,6 +242,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
     totalIssues: result.totalIssues,
     page: result.page,
     pages: result.pages,
+    // Етап 7: «Масові дії» — лише види, на які актор має дозволи (перевіряє й сама сторінка /bulk/:kind).
+    bulkLinks: bulkEntryLinks(ctx.actor, BULK_ENTRY_KINDS.problems, problemsPageBulkFilter(filters)),
   };
 }
 
@@ -465,6 +469,8 @@ export default function ProblemsPage() {
     <Page title={t("nav.problems")} subtitle={t("problems.subtitle")}>
       <Stack gap={4}>
         <ActionBanner data={actionData} />
+
+        <BulkEntryLinks links={data.bulkLinks} />
 
         {isOpen ? (
           <Grid columns={{ xs: 3 }} gap={2}>

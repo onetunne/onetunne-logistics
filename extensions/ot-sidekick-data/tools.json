@@ -174,7 +174,7 @@
   {
     "$schema": "https://extensions.shopifycdn.com/shopifycloud/schemas/v1/tool.json",
     "name": "ot_bulk_candidates",
-    "description": "Dry run of a bulk action before anything happens: how many orders match the filter and are ready, how many are blocked and why (reason codes such as validation, status, carrier_not_configured, shipper_incomplete), sample order numbers, and a link to the bulk page where a person reviews and confirms. Kinds: waybills.create, orders.revalidate (safe automatic fixes), orders.resync (re-read from Shopify), shipments.refresh_tracking, documents.print. Changes nothing.",
+    "description": "Dry run of a bulk action before anything happens: how many orders match the filter and are ready, how many are blocked and why (reason codes), sample order numbers, and a link to the bulk page where a person reviews and confirms. Kinds: waybills.create, orders.revalidate (safe automatic fixes), orders.resync (re-read from Shopify), shipments.refresh_tracking, documents.print. scanTruncated true: only the first 5000 matching orders were checked, so ask the merchant to narrow the filter. Changes nothing.",
     "inputSchema": {
       "type": "object",
       "properties": {

@@ -28,11 +28,8 @@ const RUNS = 5;
  * Значення — виміряний максимум, який тест не дає перевищити.
  */
 export const MEASURED_OVER_BUDGET: Partial<Record<DataToolName, { queries: number; why: string }>> = {
-  ot_packing_queue: { queries: 10, why: "listPackingQueue (лічильники вкладок сторінки: count + рядок + групи + 5 запитів фільтрів + позиції) + 1 запит терміновості" },
-  ot_bulk_candidates: {
-    queries: 58,
-    why: "computeBulkCandidates S7-3 (той самий перегляд, що сторінка) читає позиції кожного готового awaiting_review замовлення окремо (N+1) — REQUEST S7-3: одне читання позицій для всіх кандидатів",
-  },
+  // ot_packing_queue: каталог тепер 10 (виміряно: listPackingQueue — лічильники вкладок сторінки + 1 запит терміновості).
+  // ot_bulk_candidates: N+1 усунуто в інтеграційному раунді (I-A, loadLineItemsByOrder) — 6 запитів, каталог 14.
 };
 
 /** Найважчі входи інструментів (для бюджету — найгірший випадок, а не типовий). */
@@ -106,7 +103,7 @@ describe.skipIf(!PG)("per-tool query budget on PostgreSQL", () => {
     }, 120_000);
   }
 
-  it("ot_bulk_candidates scaling (report only): queries grow with ready orders (N+1 in computeBulkCandidates)", async () => {
+  it("ot_bulk_candidates scaling: query count stays within the catalog budget regardless of ready orders", async () => {
     const ctx = countingCtx();
     for (const kind of ["waybills.create", "orders.revalidate", "orders.resync", "shipments.refresh_tracking", "documents.print"] as const) {
       queries = 0;
@@ -116,6 +113,7 @@ describe.skipIf(!PG)("per-tool query budget on PostgreSQL", () => {
       expect(r.ok).toBe(true);
       const out = r.ok ? (r.output as { matched: number; ready: number }) : { matched: 0, ready: 0 };
       report.push({ tool: `ot_bulk_candidates ${kind} (matched ${out.matched}, ready ${out.ready})`, queries, maxMs: ms, budget: commandToolByName("ot_bulk_candidates")!.queryBudget });
+      expect(queries, kind).toBeLessThanOrEqual(commandToolByName("ot_bulk_candidates")!.queryBudget);
     }
   }, 120_000);
 });

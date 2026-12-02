@@ -15,6 +15,8 @@ import { ORDER_STATUSES, isOrderStatus, type OrderStatus } from "~/domain/order-
 import { requirePermission } from "~/domain/permissions";
 import { useLocale, useT } from "~/i18n";
 import { countryName, formatDateTime, formatMoney } from "~/lib/format";
+import { BulkEntryLinks } from "~/components/bulk-entry-links";
+import { BULK_ENTRY_KINDS, bulkEntryLinks, ordersPageBulkFilter } from "~/modules/bulk-operations/entry-links.server";
 import {
   countOpenIssues,
   countOrdersByStatus,
@@ -150,6 +152,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       byStatus,
     },
     countries,
+    // Етап 7: «Масові дії» — лише види, на які актор має дозволи (перевіряє й сама сторінка /bulk/:kind).
+    bulkLinks: bulkEntryLinks(ctx.actor, BULK_ENTRY_KINDS.orders, ordersPageBulkFilter(filters)),
   };
 }
 
@@ -413,6 +417,8 @@ export default function OrdersPage() {
     <Page title={t("nav.orders")} subtitle={t("orders.subtitle")}>
       <Stack gap={4}>
         <ActionBanner data={actionData} />
+
+        <BulkEntryLinks links={data.bulkLinks} />
 
         <Tabs items={tabs} selected={selectedTab} ariaLabel={t("orders.tabs.label")} />
 

@@ -258,8 +258,10 @@ describe("processing (stored actor, chunks, idempotent service per item)", () =>
     expect(await processBulkOperationChunk(fresh.ctx(DEMO_OWNER), p.operationId!, { maxItems: 20, deadlineAt: FAR_DEADLINE() })).toMatchObject({ processed: 0, remaining: 0, status: "completed" });
     const view = await getBulkOperationStatus(fresh.ctx(DEMO_OWNER), { operationId: p.operationId! });
     expect(view).toMatchObject({ status: "completed", startedBy: "owner", itemCount: ready.length, counts: { done: ready.length, pending: 0, skipped: 0, failed: 0, alreadyExists: 0 } });
-    // Відповідь інструмента ot_operation_status (S7-1) — сувора схема каталогу.
-    expect(() => commandToolByName("ot_operation_status")!.output.parse({ operation: view, links: [] })).not.toThrow();
+    // Відповідь інструмента ot_operation_status (S7-1) — сувора схема каталогу для поля operation (назва поля посилань
+    // відповіді — справа командного шару, тут не перевіряється).
+    const outputShape = (commandToolByName("ot_operation_status")!.output as unknown as { shape: Record<string, { parse(v: unknown): unknown }> }).shape;
+    expect(() => outputShape.operation!.parse(view)).not.toThrow();
   });
 
   it("a new preview after completion: those orders now have an active waybill (blocked), nothing to confirm", async () => {

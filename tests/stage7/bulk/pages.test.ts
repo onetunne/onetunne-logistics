@@ -15,7 +15,10 @@ import { renderPage } from "../../stage6/analytics/render";
 import { DEMO_OWNER, DEMO_STAFF, itemRows, openBulkEnv, operationRow, validatePaidOrders } from "./helpers";
 
 const m = vi.hoisted(() => ({ ctx: null as RequestContext | null }));
-vi.mock("~/server/context.server", () => ({
+// Решта експортів — справжні: обробка операції (демо-«насос») відновлює збереженого актора через DEMO_ACTORS /
+// resolveShopifyActorReadOnly з context.server (bulk-operations/actor.server.ts).
+vi.mock("~/server/context.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/server/context.server")>()),
   getRequestContext: async () => {
     if (!m.ctx) throw new Error("test context is not set");
     return m.ctx;
@@ -109,6 +112,22 @@ describe("bulk page: dry run, preview and ONE confirmation", () => {
     expect((await loadBulk("documents.print", "?intent=packing_slip_create")).documents!.docs).toEqual(["packing", "labels"]);
     expect((await loadBulk("documents.print", "?intent=invoice_create&docs=labels")).documents!.docs).toEqual(["labels"]);
     expect((await loadBulk("documents.print", "?intent=bogus")).documents!.docs).toEqual(["packing", "invoice", "labels"]);
+    // Справжня форма Shopify: ?intent=<URL-encoded JSON { action, type, value, data }> (лише перше завантаження).
+    const json = (v: unknown) => `?intent=${encodeURIComponent(JSON.stringify(v))}`;
+    expect((await loadBulk("documents.print", json({ action: "create", type: "application/invoice", value: null, data: {} }))).documents!.docs).toEqual(["invoice"]);
+    expect((await loadBulk("documents.print", json({ action: "create", type: "application/packing-slip", data: { status: ["packed"] } }))).documents!.docs).toEqual([
+      "packing",
+      "labels",
+    ]);
+    // Намір іншої сторінки, невідомий тип, зламаний JSON — як без наміру (усі документи); docs= однаково має пріоритет.
+    for (const q of [json({ action: "create", type: "application/shipment" }), json({ action: "edit", type: "application/invoice" }), "?intent=%7Bbroken"]) {
+      expect((await loadBulk("documents.print", q)).documents!.docs, q).toEqual(["packing", "invoice", "labels"]);
+    }
+    expect((await loadBulk("documents.print", `${json({ action: "create", type: "application/invoice" })}&docs=labels`)).documents!.docs).toEqual(["labels"]);
+    // Фільтр — лише з окремих параметрів запиту (mapTo query_param), не з data наміру: data не звужує й не розширює.
+    const withData = await loadBulk("documents.print", json({ action: "create", type: "application/invoice", data: { orderNumbers: ["#1001"], status: ["packed"] } }));
+    expect(withData.filter).toEqual({});
+    expect(withData.documents!.matched).toBe((await loadBulk("documents.print")).documents!.matched);
     // Фільтр із рядка запиту (ті самі ключі, що в намірі Sidekick): номери без «#» нормалізуються.
     const one = await loadBulk("waybills.create", "?orders=1001,1002");
     expect(one.filter.orderNumbers).toEqual(["#1001", "#1002"]);
@@ -132,6 +151,20 @@ describe("bulk page: dry run, preview and ONE confirmation", () => {
     // Сторінка показує поточну операцію виду («зайнято»), нова не підтверджується.
     const busy = await loadBulk("waybills.create");
     expect(busy.active).toMatchObject({ operationId: preview.preview.operationId, mine: true, status: "queued" });
+  });
+
+  it("busy banner: not shown for the person's own operation whose progress is on the page (?operation=); shown otherwise", async () => {
+    const [op] = await env.handle.db.select().from(bulkOperations).where(eq(bulkOperations.status, "queued"));
+    expect(op).toBeDefined();
+    const busyText = DICTIONARIES.uk["bulkOp.busy"]!;
+    const html = async (query: string) =>
+      (await renderPage(bulkPage as never, `${BASE}/bulk/waybills.create${query}`, { actor: DEMO_OWNER, locale: "uk", basePath: "/demo", path: "bulk/:kind" })).html;
+    expect(await html("")).toContain(busyText);
+    const own = await html(`?operation=${op!.id}`);
+    expect(own).not.toContain(busyText);
+    expect(own).toContain(DICTIONARIES.uk["bulkOp.progress.title"]!);
+    // Інша операція (видима, але не та, що на сторінці) — банер лишається.
+    expect(await html(`?operation=00000000-0000-4000-8000-000000000000`)).toContain(busyText);
   });
 
   it("demo pump: each same-origin progress request processes ≤ DEMO_PUMP_MAX_ITEMS items until completed; cross-origin and production GET change nothing", async () => {

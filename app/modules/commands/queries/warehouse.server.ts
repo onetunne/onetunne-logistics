@@ -79,7 +79,7 @@ export async function loadStock(ctx: ServiceContext, input: ToolParsedInput<"ot_
         levels: STOCK_LEVEL_STATUSES.map((status) => ({ status, count: r.status[status] ?? 0 })),
         alerts: STOCK_ALERT_KINDS.map((kind) => ({ kind, count: r.openAlerts[kind] ?? 0 })),
         materialAlerts: r.materialAlerts,
-        links: [appLink("/warehouse", "Warehouse")],
+        results: [appLink("/warehouse")],
       };
     }
     case "item": {
@@ -107,7 +107,7 @@ export async function loadStock(ctx: ServiceContext, input: ToolParsedInput<"ot_
           planned: m.planned,
           nextReadyDate: m.nextReadyDate,
         })),
-        links: [appLink(pathWithQuery("/warehouse", { q: input.sku ?? input.barcode }), "Warehouse")],
+        results: [appLink(pathWithQuery("/warehouse", { q: input.sku ?? input.barcode }))],
       };
     }
     case "low": {
@@ -117,7 +117,7 @@ export async function loadStock(ctx: ServiceContext, input: ToolParsedInput<"ot_
         total: r.total,
         truncated: r.truncated,
         items: r.items.map((i) => ({ ...i, sku: sku(i.sku), title: clipText(i.title), variant: clipOptional(i.variant) })),
-        links: [appLink(pathWithQuery("/warehouse", { status: "low" }), "Low stock")],
+        results: [appLink(pathWithQuery("/warehouse", { status: "low" }))],
       };
     }
     case "materials": {
@@ -136,7 +136,7 @@ export async function loadStock(ctx: ServiceContext, input: ToolParsedInput<"ot_
           threshold: m.threshold,
           low: m.status !== "ok",
         })),
-        links: [appLink("/warehouse/materials", "Packaging materials")],
+        results: [appLink("/warehouse/materials")],
       };
     }
   }
@@ -179,7 +179,7 @@ export async function loadProductionStatus(ctx: ServiceContext, input: ToolParse
       batches: [],
       total: 1,
       truncated: false,
-      links: [appLink(pathWithQuery("/production", { q: d.number }), "Production")],
+      results: [appLink(pathWithQuery("/production", { q: d.number }))],
     };
   }
   const limit = Math.min(input.limit ?? L.batches, L.batches);
@@ -199,7 +199,7 @@ export async function loadProductionStatus(ctx: ServiceContext, input: ToolParse
     })),
     total: r.total,
     truncated: r.total > r.rows.length,
-    links: [appLink(pathWithQuery("/production", { overdue: input.overdueOnly === true }), "Production")],
+    results: [appLink(pathWithQuery("/production", { overdue: input.overdueOnly === true }))],
   };
 }
 
@@ -230,6 +230,6 @@ export async function loadRestockRecommendations(ctx: ServiceContext, input: Too
       coverDays: i.coverDays,
       stockOutDate: i.stockOutDate,
     })),
-    links: [appLink("/warehouse/analytics", "Warehouse analytics")],
+    results: [appLink("/warehouse/analytics")],
   };
 }

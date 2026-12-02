@@ -16,7 +16,12 @@
  *    · повторний запуск НЕ дублює: повторне підтвердження тієї самої перевірки відхилено («вже підтверджено»), той самий
  *      список замовлень → 0 готових (причина «вже є активна накладна»), у «Накладних» — рівно одна накладна на замовлення;
  *    · друк частинами /demo/bulk/documents.print (лист — сторінка друку 200, етикетки — PDF), намір `?intent=invoice_create`
- *      → лише інвойси; інші види (orders.resync, shipments.refresh_tracking) — 0 готових у демо з причиною;
+ *      і справжня форма Shopify `?intent=<URL-encoded JSON { action, type, value, data }>` → лише інвойси / листи й
+ *      етикетки; інші види (orders.resync, shipments.refresh_tracking) — 0 готових у демо з причиною;
+ *    · після власного підтвердження банер «Зараз виконується інша операція цього виду» НЕ показується (ні під час, ні
+ *      після), а після завершення лічильники перевірки оновлюються (loader перечитується);
+ *    · кнопки «Масові дії» на «Замовленнях», «Проблемах», «Накладних», «Комплектації» → /demo/bulk/<вид> (фільтр сторінки
+ *      переноситься, коли має точний відповідник); на 320 px група переноситься без виходу за екран;
  *    · невідомий вид → 404; /demo/sidekick/shipment/* немає (404); /api/sidekick/tools/* у демо: GET 405, чужий Origin 403,
  *      пісочниця Shopify без ключів → 503 (робочий режим не вмикається);
  *  - працівник (ПК 1280): чужа операція → 404; підтвердження чужої перевірки відхилено («інший користувач»), скасування
@@ -262,6 +267,8 @@ async function postForm(context, p, form) {
 }
 
 const FINISHED_UK = /Завершено з пропусками|Завершено|Зупинено|Скасовано/;
+/** Текст банера «зайнято» (bulkOp.busy) — початок рядка. */
+const BUSY_UK = "Зараз виконується інша операція цього виду";
 const FINISHED_EN = /Completed with skips|Completed|Stopped|Cancelled/;
 
 /** Дочекатися кінцевого стану операції в картці прогресу на сторінці /bulk/:kind (опитування самої сторінки). */
@@ -323,6 +330,26 @@ async function smallTapTargets(page) {
     }
     return small;
   });
+}
+
+/** Посилання групи «Масові дії» (nav[aria-label]) у <main>, у порядку на сторінці. */
+async function entryLinks(page, label = "Масові дії") {
+  return page.locator(`main nav[aria-label="${label}"] a`).evaluateAll((els) => els.map((a) => a.getAttribute("href") ?? ""));
+}
+
+/** Група «Масові дії» на телефоні: усі кнопки в межах екрана, висота ≥ 24 px, група не ширша за екран. */
+async function entryGroupFits(page, label = "Масові дії") {
+  return page.evaluate((lbl) => {
+    const nav = document.querySelector(`main nav[aria-label="${lbl}"]`);
+    if (!nav) return { ok: false, reason: "no group" };
+    const vw = document.documentElement.clientWidth;
+    const bad = [];
+    for (const a of nav.querySelectorAll("a")) {
+      const r = a.getBoundingClientRect();
+      if (r.left < -0.5 || r.right > vw + 0.5 || r.height < 24) bad.push({ text: (a.textContent ?? "").trim(), left: Math.round(r.left), right: Math.round(r.right), h: Math.round(r.height) });
+    }
+    return { ok: bad.length === 0 && nav.scrollWidth <= nav.clientWidth + 1, bad, vw, nav: nav.scrollWidth };
+  }, label);
 }
 
 /** PII-перевірка тексту сторінок масових операцій: жодних email, телефонів, «вул.» тощо (дані демо вигадані). */
@@ -434,6 +461,10 @@ try {
     const sample = (await mainText(p)).match(/Приклади готових: ([#\d, ]+)/)?.[1] ?? "";
     state.sampleReady = sample.split(",").map((s) => s.trim()).filter(Boolean);
     await button.click();
+    await p.locator("section.ot-card:has(.ot-card__title:text-matches('Прогрес операції'))").waitFor({ timeout: ACTION_TIMEOUT });
+    await settle(p);
+    const busyDuring = await p.locator(".ot-banner", { hasText: BUSY_UK }).count();
+    ck(busyDuring === 0, `no «another operation is running» banner for the person's own operation while it runs (${busyDuring})`);
     await waitInlineFinished(p);
     const progress = await cardValues(p, /Прогрес операції/);
     ck(num(progress["Виконано"]) === ready, `done = ${progress["Виконано"]} (= ${ready})`);
@@ -441,10 +472,27 @@ try {
     const href = await p.locator("section.ot-card:has(.ot-card__title:text-matches('Прогрес операції')) a[href*='/demo/operations/']").first().getAttribute("href");
     state.waybillOp = href?.match(UUID_RE)?.[0] ?? null;
     state.waybillCount = ready;
-    // Відомий дефект S7-3 (звіт S7-5): після власного підтвердження банер «Зараз виконується інша операція цього виду»
-    // показує ВЛАСНУ операцію й лишається після її завершення (дані loader не оновлюються).
-    const busy = await p.locator(".ot-banner", { hasText: "Зараз виконується інша операція цього виду" }).count();
-    if (busy > 0) observations.push({ step: "waybills.create after confirm", note: "stale busy banner shows the person's own (finished) operation as «another operation running»" });
+    // Кінцевий стан → loader перечитується: лічильники перевірки оновлені (усі готові тепер з активною накладною), банера
+    // «зайнято» немає (раніше — застарілий банер власної завершеної операції, звіт S7-5).
+    const refreshed = await p
+      .waitForFunction(
+        () => {
+          for (const card of document.querySelectorAll("main section.ot-card")) {
+            if ((card.querySelector(".ot-card__title")?.textContent ?? "").trim() !== "Перевірка") continue;
+            for (const row of card.querySelectorAll(".ot-kv__row")) {
+              if (row.querySelector(".ot-kv__label")?.textContent?.trim() === "Готові") return row.querySelector(".ot-kv__value")?.textContent?.trim() === "0";
+            }
+          }
+          return false;
+        },
+        null,
+        { timeout: ACTION_TIMEOUT * 2, polling: 250 },
+      )
+      .then(() => true)
+      .catch(() => false);
+    ck(refreshed, "after completion the check counts refresh (ready → 0: every order now has an active waybill)");
+    const busyAfter = await p.locator(".ot-banner", { hasText: BUSY_UK }).count();
+    ck(busyAfter === 0, `no stale «another operation is running» banner after the own operation finished (${busyAfter})`);
     ck(Boolean(state.waybillOp), "operation id");
   });
 
@@ -503,6 +551,46 @@ try {
     await visit(p, "/demo/bulk/documents.print?intent=invoice_create", ck, { name: "documents.print ?intent=invoice_create" });
     ck(await p.locator("#doc-invoice").isChecked(), "invoice checked");
     ck(!(await p.locator("#doc-packing").isChecked()) && !(await p.locator("#doc-labels").isChecked()), "packing slips and labels not checked");
+    // Справжня форма Shopify (build-app-actions.md «Read the incoming intent»): ?intent=<URL-encoded JSON>.
+    const intentJson = (v) => `?intent=${encodeURIComponent(JSON.stringify(v))}`;
+    await visit(p, `/demo/bulk/documents.print${intentJson({ action: "create", type: "application/invoice", value: null, data: {} })}`, ck, { name: "documents.print ?intent=<JSON invoice>" });
+    ck(await p.locator("#doc-invoice").isChecked(), "JSON intent (invoice): invoice checked");
+    ck(!(await p.locator("#doc-packing").isChecked()) && !(await p.locator("#doc-labels").isChecked()), "JSON intent (invoice): packing slips and labels not checked");
+    await visit(p, `/demo/bulk/documents.print${intentJson({ action: "create", type: "application/packing-slip", data: { status: ["packed"] } })}`, ck, { name: "documents.print ?intent=<JSON packing slip>" });
+    ck((await p.locator("#doc-packing").isChecked()) && (await p.locator("#doc-labels").isChecked()), "JSON intent (packing slip): packing slips and labels checked");
+    ck(!(await p.locator("#doc-invoice").isChecked()), "JSON intent (packing slip): invoice not checked");
+    ck(/Без додаткового фільтра/.test(await mainText(p)), "intent data does not become a filter (filter fields come only as separate query parameters)");
+    await visit(p, `/demo/bulk/documents.print?intent=${encodeURIComponent("{broken")}`, ck, { name: "documents.print ?intent=<broken JSON>" });
+    ck((await p.locator("#doc-packing").isChecked()) && (await p.locator("#doc-invoice").isChecked()) && (await p.locator("#doc-labels").isChecked()), "broken intent → ignored (all documents)");
+  });
+
+  await step("entry buttons «Масові дії» on Orders, Problems, Waybills and Picking lead to /demo/bulk/<kind>", D, p, async (ck) => {
+    const expected = {
+      "/demo/orders": ["/demo/bulk/waybills.create", "/demo/bulk/orders.revalidate", "/demo/bulk/orders.resync"],
+      "/demo/problems": ["/demo/bulk/orders.revalidate"],
+      "/demo/waybills": ["/demo/bulk/waybills.create", "/demo/bulk/shipments.refresh_tracking"],
+      "/demo/picking": ["/demo/bulk/documents.print"],
+    };
+    for (const [url, links] of Object.entries(expected)) {
+      await visit(p, url, ck, { name: url });
+      ck((await entryLinks(p)).join(" ") === links.join(" "), `${url}: «Масові дії» → ${links.join(", ")} (${(await entryLinks(p)).join(", ")})`);
+    }
+    await visit(p, "/demo/orders?status=paid", ck, { name: "/demo/orders?status=paid" });
+    ck((await entryLinks(p)).every((h) => h.endsWith("?status=paid")), `the status filter is carried (${(await entryLinks(p)).join(", ")})`);
+    await visit(p, "/demo/orders?q=10", ck, { name: "/demo/orders?q=10" });
+    ck((await entryLinks(p)).every((h) => !h.includes("?")), "a search (no exact bulk equivalent) is not carried");
+    await visit(p, "/demo/orders", ck, { name: "/demo/orders (click)" });
+    await p.locator(`main nav[aria-label="Масові дії"] a[href="/demo/bulk/orders.revalidate"]`).click();
+    await p.waitForURL(/\/demo\/bulk\/orders\.revalidate/, { timeout: ACTION_TIMEOUT });
+    await settle(p);
+    ck(new URL(p.url()).pathname === "/demo/bulk/orders.revalidate", `click → ${new URL(p.url()).pathname}`);
+    // Перехід на клієнті: URL змінюється раніше за рендер нової сторінки — чекаємо заголовок, а не читаємо одразу.
+    const opened = await p
+      .locator("main h1", { hasText: "Масова перевірка" })
+      .waitFor({ timeout: ACTION_TIMEOUT })
+      .then(() => true)
+      .catch(() => false);
+    ck(opened, "the bulk re-check page opened");
   });
 
   await step("other kinds in demo: re-read from Shopify and tracking refresh show reasons and nothing to confirm", D, p, async (ck) => {
@@ -546,6 +634,9 @@ try {
     });
     await visit(s, `/demo/bulk/waybills.create?operation=${state.waybillOp}`, ck, { name: "bulk page with owner's ?operation=" });
     ck((await s.locator("section.ot-card:has(.ot-card__title:text-matches('Прогрес операції'))").count()) === 0, "owner's progress is not shown to staff");
+    // Типовий працівник має дозволи масових дій (orders.bulk + waybills.create / orders.edit, packing.perform) — кнопки є.
+    await visit(s, "/demo/orders", ck, { name: "staff /demo/orders" });
+    ck((await entryLinks(s)).length === 3, `staff sees the bulk entry buttons on Orders (${(await entryLinks(s)).length})`);
   });
 
   await step("staff cannot confirm or cancel the owner's check (bound to the person who made it)", S, s, async (ck) => {
@@ -587,6 +678,13 @@ try {
             const small = await smallTapTargets(m);
             if (small.length) tapFindings.push({ role, viewport: M.viewport, screen: name, count: small.length, sample: small.slice(0, 6) });
             ck(small.length === 0, `${name}: tap targets ≥ 24 px (${small.length} small)`);
+          }
+          // Кнопки «Масові дії» на сторінках розділів: група переноситься, нічого не виходить за екран (лише ця група —
+          // решта сторінок перевіряється E2E етапів 5–6).
+          for (const url of ["/demo/orders", "/demo/problems", "/demo/waybills", "/demo/picking"]) {
+            await go(m, url);
+            const fit = await entryGroupFits(m);
+            ck(fit.ok, `${url}: «Масові дії» wraps within ${ph.w} px, buttons ≥ 24 px tall (${JSON.stringify(fit.bad ?? fit.reason ?? [])})`);
           }
         });
         if (ph.w === 390 && role === "owner") {
@@ -630,6 +728,8 @@ try {
         ck(!raw, `${name}: no raw i18n keys${raw ? ` («${raw[0]}»)` : ""}`);
       }
       ck(FINISHED_EN.test(await mainText(e)), "status label in English");
+      await visit(e, "/demo/orders", ck, { name: "orders (en)" });
+      ck((await entryLinks(e, "Bulk actions")).length === 3, "«Bulk actions» group in English");
     });
     await enCtx.close();
   }
