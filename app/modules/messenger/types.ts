@@ -277,6 +277,14 @@ export interface ActionDefinition<P extends Record<string, unknown> = Record<str
   permissions: readonly Permission[];
   ownerOnly?: boolean;
   async: boolean;
+  /**
+   * Чи потрібне підтвердження людиною (типово true). false — лише ВАЖКЕ ЧИТАННЯ без змін (PDF перевізника, об'єднані
+   * етикетки, пакети інвойсів, експорт фінансів): без кнопки «Підтвердити», але так само поза вебхуком —
+   * startDeferredAction (confirm.server.ts): рядок messenger_confirmations одразу «executing», завдання messenger.action
+   * (у демо — одразу після відповіді). Дію з confirm: false НЕ можна запустити через cf:y, а дію з підтвердженням —
+   * через startDeferredAction (S8-1A, відхилення в docs/stage8-design.md §18).
+   */
+  confirm?: boolean;
   /** Перевірка й нормалізація payload (zod усередині) — недійсне → помилка «invalid». */
   parse(payload: unknown): P;
   execute(req: ActionRequest<P>): Promise<ActionResult>;

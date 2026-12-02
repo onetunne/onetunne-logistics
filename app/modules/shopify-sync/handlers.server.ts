@@ -8,6 +8,8 @@ import { runTrackingPollJob } from "~/modules/tracking/tracking.server";
 import { createInventorySyncHandlers } from "~/modules/inventory-sync/handlers.server";
 import { createFinanceJobHandlers } from "~/modules/finance/jobs.server";
 import { createBulkJobHandlers } from "~/modules/bulk-operations/jobs.server";
+import { createMessengerJobHandlers } from "~/modules/messenger/jobs.server";
+import type { MessengerTransport } from "~/modules/messenger/types";
 import { logger } from "~/lib/logger.server";
 import {
   markCollectionDeleted,
@@ -209,7 +211,26 @@ export function createSyncHandlers(deps: SyncDeps): JobHandlers {
     ...createFinanceJobHandlers({ db: deps.db, serviceContext: deps.serviceContext, admin: deps.admin }),
     // Етап 7: масові операції (bulk.operation — від імені збереженого актора) і щоденне очищення (commands.purge).
     ...createBulkJobHandlers({ db: deps.db, serviceContext: deps.serviceContext }),
+    // Етап 8: дії Telegram-бота після підтвердження (messenger.action — від імені прив'язаного користувача) і щоденне
+    // очищення таблиць бота (messenger.purge).
+    ...createMessengerJobHandlers({ db: deps.db, baseCtx: deps.serviceContext, transport: telegramJobTransport }),
   };
+}
+
+/**
+ * Етап 8: транспорт Telegram для фонових дій бота — лише з токеном (telegramBotToken: TELEGRAM_BOT_TOKEN без пробілів,
+ * порожній → null; тоді дія завершується «transport_unavailable»). Модулі Telegram завантажуються ліниво — лише коли
+ * завдання справді виконується.
+ */
+async function telegramJobTransport(): Promise<MessengerTransport | null> {
+  const { telegramBotToken } = await import("~/modules/telegram/setup.server");
+  const token = telegramBotToken();
+  if (!token) return null;
+  const [{ TelegramTransport }, { createTelegramClient }] = await Promise.all([
+    import("~/modules/telegram/transport.server"),
+    import("~/integrations/telegram/client.server"),
+  ]);
+  return new TelegramTransport(createTelegramClient(token));
 }
 
 export const defaultAdmin = adminClientFor;

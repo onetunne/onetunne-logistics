@@ -10,6 +10,7 @@ import { enqueueJob, jobStats, retryDeadJobs } from "~/modules/jobs/queue.server
 // Реєстри типів завдань — лише клієнт-безпечні модулі (jobTypeKey експортується зі сторінки, тож потрапляє в клієнтську збірку).
 import { INVENTORY_SYNC_JOB } from "~/modules/inventory-sync/jobs";
 import { FINANCE_JOB } from "~/modules/finance/jobs";
+import { MESSENGER_JOB } from "~/modules/messenger/jobs";
 import { JOB } from "~/modules/shopify-sync/jobs";
 import {
   currentShop,
@@ -38,12 +39,13 @@ export const STAGE3_SCOPES = ["write_merchant_managed_fulfillment_orders", "writ
 
 /**
  * Реєстри типів фонових завдань → ключ перекладу shopify.jobs.type.<ключ>: етапи 2–5 (JOB) — <ключ JOB>, склад етапу 5 —
- * inventory.<ключ>, фінанси й курси етапу 6 — finance.<ключ>.
+ * inventory.<ключ>, фінанси й курси етапу 6 — finance.<ключ>, Telegram-бот етапу 8 — messenger.<ключ>.
  */
 const JOB_LABEL_REGISTRIES: ReadonlyArray<readonly [string, Readonly<Record<string, string>>]> = [
   ["", JOB],
   ["inventory.", INVENTORY_SYNC_JOB],
   ["finance.", FINANCE_JOB],
+  ["messenger.", MESSENGER_JOB],
 ];
 
 /** Тип фонового завдання → ключ перекладу (shopify.jobs.type.<ключ>); невідомий тип → null (показується технічна назва). */
