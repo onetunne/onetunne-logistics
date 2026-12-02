@@ -82,7 +82,7 @@ async function financeRow(batchId: string) {
   expect(row, batchId).toBeDefined();
   return row!;
 }
-const stats = (offset: number, period: "30" | "90" | "365") => loadProductionStats(env.db, { today: addIsoDays(today, offset), period, includeCosts: true });
+const stats = (offset: number, period: "30" | "90" | "365") => loadProductionStats(env.db, { today: addIsoDays(today, offset), period, actor: OWNER });
 
 beforeAll(async () => {
   env = await openCostEnv();

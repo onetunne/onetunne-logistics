@@ -182,11 +182,12 @@ function Kpis({ data, t, locale }: SectionProps) {
   );
 }
 
-function Extras({ data, t }: SectionProps) {
+function Extras({ data, t, locale }: SectionProps) {
   const s = data.page.stats;
   const c = data.currency;
   return (
     <Card title={t("financeShipping.section.extra")}>
+      <Stack gap={3}>
       <Grid columns={{ xs: 1, md: 3 }} gap={3}>
         {(
           [
@@ -203,6 +204,13 @@ function Extras({ data, t }: SectionProps) {
           </Stack>
         ))}
       </Grid>
+      {s.creditOnly.waybills > 0 ? (
+        // Накладні лише з кредитом (нарахування в іншому документі / періоді) — не «від'ємна вартість відправлення» (R4-17).
+        <Text variant="body-sm" tone="subdued">
+          {t("financeShipping.kpi.creditOnly", { n: s.creditOnly.waybills, amount: formatMoney(s.creditOnly.amount, c, locale) })}
+        </Text>
+      ) : null}
+      </Stack>
     </Card>
   );
 }
@@ -213,6 +221,10 @@ function Countries({ data, t, locale }: SectionProps) {
   const m = (v: string | null) => (v === null ? "—" : formatMoney(v, c, locale));
   return (
     <Card title={t("financeShipping.section.countries")}>
+      <Stack gap={2}>
+      <Text variant="body-sm" tone="subdued">
+        {t("financeShipping.countries.note")}
+      </Text>
       <DataTable
         caption={t("financeShipping.section.countries")}
         rows={rows}
@@ -224,11 +236,13 @@ function Countries({ data, t, locale }: SectionProps) {
           { key: "avg", header: t("financeShipping.col.average"), align: "end", render: (r) => m(r.averageCost) },
           { key: "kg", header: t("financeShipping.col.perKg"), align: "end", render: (r) => m(r.perKg) },
           { key: "fc", header: t("financeShipping.col.forecast"), align: "end", render: (r) => (r.averageForecast === null ? "—" : `≈ ${m(r.averageForecast)}`) },
-          { key: "diff", header: t("financeShipping.col.difference"), align: "end", render: (r) => m(r.difference) },
+          // Різниця — лише за накладними з І прогнозом, І фактом (R4-10); у дужках — їхня кількість.
+          { key: "diff", header: t("financeShipping.col.difference"), align: "end", render: (r) => (r.difference === null ? "—" : t("financeShipping.col.differenceValue", { amount: m(r.difference), n: r.comparable })) },
           { key: "paid", header: t("financeShipping.col.paid"), align: "end", hideOnMobile: true, render: (r) => m(r.averagePaid) },
           { key: "days", header: t("financeShipping.col.days"), align: "end", hideOnMobile: true, render: (r) => (r.averageDeliveryDays === null ? "—" : formatDecimal(Number(r.averageDeliveryDays), locale, { maximumFractionDigits: 1 })) },
         ]}
       />
+      </Stack>
     </Card>
   );
 }

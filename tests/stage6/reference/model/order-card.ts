@@ -26,7 +26,8 @@ export interface OrderCard {
   fees: CardAmount & { state: string | null };
   partner: { net: CardAmount; accrued: CardAmount; adjustments: CardAmount; state: string | null };
   taxCollected: CardAmount;
-  paidByCustomer: { received: string; refunded: string; net: string } | null;
+  /** Сума null — «—»: платежі є, але всі тестові й не рахуються (R2-01, F4). */
+  paidByCustomer: { received: string | null; refunded: string | null; net: string | null } | null;
   /** Прибуток: Факт (final), «≈ Прогноз» (preliminary) або null з переліком відсутнього (incomplete). */
   profit: { kind: "fact" | "forecast" | "hidden"; value: string | null; margin: string | null; missing: RefComponent[] };
 }
@@ -45,7 +46,11 @@ function amountOf(items: ReadonlyArray<{ amount: string; currency: string; fxOn:
   return { byCurrency: Object.fromEntries([...by.entries()].map(([c, v]) => [c, str(v)])), converted: missing || items.length === 0 ? null : str(total) };
 }
 
-export function orderCard(j: RefJournal, orderId: string, currency: string, ctx: ConvertContext, transactions?: readonly RefTransactionFact[]): OrderCard {
+/**
+ * `includeTestTransactions` — тестові транзакції замовлення рахуються в «Оплачено покупцем» (тестове замовлення з
+ * includeTestOrders, order-posting.ts `refIncludesTestTransactions`, огляд S5 R2-01).
+ */
+export function orderCard(j: RefJournal, orderId: string, currency: string, ctx: ConvertContext, transactions?: readonly RefTransactionFact[], includeTestTransactions = false): OrderCard {
   const meta = j.orders.find((m) => m.orderId === orderId);
   const es = j.entries.filter((e) => e.orderId === orderId);
   const pick = (cats: readonly RefCategory[], pred?: (e: (typeof es)[number]) => boolean) => es.filter((e) => cats.includes(e.category) && (!pred || pred(e)));
@@ -87,7 +92,7 @@ export function orderCard(j: RefJournal, orderId: string, currency: string, ctx:
       state: st("partner"),
     },
     taxCollected: a(["tax_collected_memo"]),
-    paidByCustomer: transactions ? paidByCustomer(transactions) : null,
+    paidByCustomer: transactions ? paidByCustomer(transactions, includeTestTransactions) : null,
     profit,
   };
 }

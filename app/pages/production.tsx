@@ -145,7 +145,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const [options, activeBatches, stats] = await Promise.all([
     listBatchFilterOptions(ctx.db),
     countActiveBatches(ctx.db),
-    loadProductionStats(ctx.db, { today, period: filters.stats, includeCosts }),
+    loadProductionStats(ctx.db, { today, period: filters.stats, actor: ctx.actor }),
   ]);
   const counts = list.statusCounts;
   return {

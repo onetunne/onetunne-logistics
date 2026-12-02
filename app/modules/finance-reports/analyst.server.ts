@@ -26,6 +26,7 @@ import { loadPnlRange } from "~/modules/finance-analytics/pnl.server";
 import { completenessOf } from "~/modules/finance-analytics/views";
 import { listOrderFinance } from "~/modules/order-finance/list.server";
 import { returnStats } from "~/modules/returns/stats.server";
+import { pnlLineState } from "./export-datasets.server";
 import { loadShippingStatistics } from "~/modules/shipping-costs/stats.server";
 import type { ServiceContext } from "~/server/types";
 
@@ -205,7 +206,8 @@ export async function buildFinanceAnalystDataset(ctx: ServiceContext, input: Fin
       key: r.line,
       actual: r.line === "PR" ? r.actual : (r.columns?.total ?? r.actual),
       forecast: r.forecast,
-      state: r.line === "PR" ? (r.actual === null ? (r.forecast === null ? "missing" : "forecast") : c.incomplete + c.preliminary > 0 ? "partial" : "actual") : "actual",
+      // R9-38: стан рядка — з повноти (як у файлі експорту), ніколи «actual» для рядків з прогнозом / незавершеними замовленнями.
+      state: pnlLineState(r, { preliminary: c.preliminary, incomplete: c.incomplete }),
     })),
     completeness: {
       orders: c.orders,
@@ -225,7 +227,8 @@ export async function buildFinanceAnalystDataset(ctx: ServiceContext, input: Fin
       const s = summarizePart(b.part);
       return { key: b.key, from: b.from, to: b.to, turnover: fromMinor(s.turnover), netRevenue: fromMinor(s.netRevenue), profitFact: str(s.profitFact), profitForecast: str(s.profitForecast), orders: s.coverage.orders };
     }),
-    products: [...ranking.rows, ...ranking.hidden].map((p) => {
+    // showIncomplete: true — неповні товари вже в rows; `hidden` їх лише перелічує (S5 R6-21: без подвійного обліку).
+    products: ranking.rows.map((p) => {
       const l = ranking.labels[p.key];
       return {
         sku: l?.sku ?? null,

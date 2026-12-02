@@ -83,8 +83,9 @@ vi.mock("~/integrations/shopify/admin-client.server", async (importOriginal) => 
 
 const SHOP = "ot-returns.myshopify.com";
 const APP_URL = "https://ot-app.example.com";
-// Етап 6 (WP3): товари 15–16 — звірка повернень за рядками повернень Shopify (NO_RESTOCK / RETURN), справжній шлях синхронізації.
-const N = 16;
+// Етап 6 (WP3): товари 15–16 — звірка повернень за рядками повернень Shopify (NO_RESTOCK / RETURN), справжній шлях синхронізації;
+// S5 (R10-43): 17–18 — CANCEL / LEGACY_RESTOCK з поверненням на склад.
+const N = 18;
 
 let hd: DatabaseHandle;
 let ctx: ServiceContext;
@@ -569,7 +570,7 @@ describe("stage 6: Shopify restock comes from refund lines (NO_RESTOCK regressio
   const financeAdmin = fakeFinanceAdmin(finance);
 
   /** Відшкодування в Shopify: синхронізація етапу 2 (currentQuantity 0) і фінансів (рядок повернення з видом). */
-  async function refundInShopify(n: number, orderNo: number, restock: "NO_RESTOCK" | "RETURN") {
+  async function refundInShopify(n: number, orderNo: number, restock: "NO_RESTOCK" | "RETURN" | "CANCEL" | "LEGACY_RESTOCK") {
     const orderGid = `gid://shopify/Order/${orderNo}`;
     const updatedAt = new Date(Date.now() + 1000).toISOString();
     const refunded = fulfilledOrder(n, orderNo, 1);
@@ -578,7 +579,7 @@ describe("stage 6: Shopify restock comes from refund lines (NO_RESTOCK regressio
     refunded.lineItems.nodes[0]!.currentQuantity = 0;
     await upsertOrder(ctx, mapOrder(refunded), "live");
     const lineGid = refunded.lineItems.nodes[0]!.id;
-    const ref = financeRefund({ amount: "29.90", lines: [refundLine(lineGid, 1, restock, restock === "RETURN", "29.90")] });
+    const ref = financeRefund({ amount: "29.90", lines: [refundLine(lineGid, 1, restock, restock !== "NO_RESTOCK", "29.90")] });
     finance.set(orderGid, {
       finance: financeNode(orderGid, {
         updatedAt,
@@ -630,6 +631,32 @@ describe("stage 6: Shopify restock comes from refund lines (NO_RESTOCK regressio
     expect(await reconcileItem(16)).toEqual(["match"]);
     expect(await onHand(16)).toBe(12);
   });
+
+  // S5 (R10-43): Shopify поповнює «доступно» й для CANCEL (скасування позиції, ще не виконаної в Shopify — напр. застосунок
+  // уже передав, а виконання в Shopify ще не створено) і LEGACY_RESTOCK з restocked = true. Раніше звірка рахувала лише
+  // RETURN — повернута Shopify одиниця ставала хибною розбіжністю (рішення власника) замість очікуваного повернення.
+  for (const [n, orderNo, restock] of [
+    [17, 9817, "CANCEL"],
+    [18, 9818, "LEGACY_RESTOCK"],
+  ] as const) {
+    it(`${restock} + restocked: Shopify's +1 is an expected return (pending until received), not a conflict`, async () => {
+      const o = await shippedOrder(n, orderNo); // склад 11, Shopify 11
+      const { orderGid } = await refundInShopify(n, orderNo, restock);
+      setShopify(n, level(n).available + 1); // Shopify поповнив
+      expect(await syncFinance(orderGid)).toMatchObject({ status: "synced", refundLines: 1 });
+      expect(await timing(n)).toMatchObject({ returnsPending: 1, uncertain: true });
+      // Звірка до надходження посилки: різницю +1 пояснює очікуване повернення (невизначеність, без автоприйняття), а не
+      // «невідома зміна в Shopify» (до виправлення: returnsPending 0, uncertain false — як ручна зміна, рішення власника).
+      await reconcileItem(n);
+      expect(await observation(n)).toMatchObject({ diff: 1, returnsPending: 1, uncertain: true });
+      await returnReceipt(n, 1, o.id); // посилка надійшла: склад 12 = Shopify 12
+      expect(await timing(n)).toMatchObject({ returnsPending: 0, uncertain: false });
+      expect(await reconcileItem(n)).toEqual(["closed"]); // розбіжність закривається сама (збіг)
+      expect(await openConflict(n)).toBeNull();
+      expect(await reconcileItem(n)).toEqual(["match"]);
+      expect(await onHand(n)).toBe(12);
+    });
+  }
 
   it("stale refund facts (the order changed in Shopify after the finance sync) fall back to the quantity rule", async () => {
     // Замовлення 9815 знову змінилося в Shopify (новіший updatedAt), фінанси ще не перечитано: рядки повернень можуть бути

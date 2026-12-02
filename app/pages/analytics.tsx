@@ -94,7 +94,19 @@ async function profitTab(ctx: RequestContext, period: ReturnType<typeof analytic
   };
 }
 
-async function compareTab(ctx: RequestContext, current: DateRange, base: DateRange, currency: string) {
+/** Чи той самий діапазон (порівняння періоду з самим собою — заборонено, R9-33). */
+const sameRange = (a: DateRange, b: DateRange) => a.from === b.from && a.to === b.to;
+
+/**
+ * Вкладка «Порівняння» (§12.2). База — шаблон або «Порівняти з» PeriodBar (типово попередній період); немає бази
+ * («Без порівняння») або база збігається з поточним періодом — `noBase` (EmptyState), НІКОЛИ не порівняння періоду з
+ * самим собою (усі Δ = 0 читалися б як «без змін», R9-33). «Валовий прибуток» / «Валова маржа» — рядок звіту P&L
+ * GP = NR + F (та сама база, що рядки «Чиста виручка» й «Собівартість» поруч, R9-34), не показник плитки «за N з M».
+ */
+async function compareTab(ctx: RequestContext, current: DateRange, base: DateRange | null, currency: string) {
+  if (base === null || sameRange(current, base)) {
+    return { kind: "compare" as const, current, base: null, rows: [], baseComplete: false, empty: false, noBase: true };
+  }
   const [a, b, oa, ob] = await Promise.all([
     loadPnlRange(ctx, { ...current, currency, granularity: "month" }),
     loadPnlRange(ctx, { ...base, currency, granularity: "month" }),
@@ -124,8 +136,8 @@ async function compareTab(ctx: RequestContext, current: DateRange, base: DateRan
     money("netRevenue", fa.netRevenue, fb.netRevenue),
     money("refunds", fa.refunds, fb.refunds),
     money("cogs", fa.cogs, fb.cogs),
-    money("grossProfit", fa.grossProfit.value, fb.grossProfit.value),
-    pct("grossMargin", fa.grossProfit.margin, fb.grossProfit.margin),
+    money("grossProfit", fa.grossProfitLine.value, fb.grossProfitLine.value),
+    pct("grossMargin", fa.grossProfitLine.margin, fb.grossProfitLine.margin),
     money("profitFact", fa.profitFact, fb.profitFact),
     money("profitForecast", fa.profitForecast, fb.profitForecast),
     pct("orderMargin", fa.orderMargin.fact, fb.orderMargin.fact),
@@ -145,11 +157,11 @@ async function compareTab(ctx: RequestContext, current: DateRange, base: DateRan
   return {
     kind: "compare" as const,
     current,
-    base,
+    base: base as DateRange | null,
     rows,
     baseComplete: complete,
-    profitLabel: a.profitLabel,
     empty,
+    noBase: false,
   };
 }
 
@@ -169,7 +181,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const today = businessDate(ctx.now());
   const period = analyticsPeriodOf(sp, today, {
     preset: "last30",
-    compare: tab === "profit" ? "previous" : "none",
+    // «Порівняння» без шаблону — типово попередній період (§12.1, R9-33), як «Прибуток».
+    compare: tab === "profit" || tab === "compare" ? "previous" : "none",
   });
   const { value: settings } = await getFinanceSettings(ctx);
   const display = displayCurrenciesOf(settings);
@@ -377,13 +390,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
     }
     case "compare": {
       const template = compareTemplateOf(sp);
-      const ranges =
-        template && template !== "custom"
-          ? templateRanges(template, today)
-          : {
-              current: period.range,
-              base: period.compareRange ?? { ...period.range },
-            };
+      // Без шаблону — період і «Порівняти з» панелі періоду; база ніколи не підставляється поточним періодом.
+      const ranges: { current: DateRange; base: DateRange | null } =
+        template && template !== "custom" ? templateRanges(template, today) : { current: period.range, base: period.compareRange };
       return {
         ...head,
         template: template ?? "custom",
@@ -421,7 +430,7 @@ export default function AnalyticsPage() {
             {t(financeLabelKeys.notice("demo"))}
           </Text>
         ) : null}
-        {d.tab !== "forecast" && d.tab !== "compare" ? (
+        {d.tab !== "forecast" && (d.tab !== "compare" || !("template" in d) || d.template === "custom") ? (
           <Card>
             <Stack gap={2}>
               <PeriodBar
@@ -431,7 +440,7 @@ export default function AnalyticsPage() {
                 compare={d.period.compare}
                 allowCustom
                 showGranularity={d.tab === "profit" || d.tab === "sales"}
-                showCompare={d.tab === "profit" || d.tab === "sales"}
+                showCompare={d.tab === "profit" || d.tab === "sales" || d.tab === "compare"}
                 extra={<CurrencySwitch current={d.currency} options={d.displayCurrencies} showLabel />}
               />
               <Text variant="body-sm" tone="subdued">
@@ -1220,6 +1229,8 @@ function CompareTab({ d, c }: { d: Data; c: NonNullable<Of<"compare">> }) {
   const href = useHref();
   const template = "template" in d ? d.template : "custom";
   const link = (tpl: string) => `${href("analytics")}?tab=compare&template=${tpl}&currency=${d.currency}`;
+  // «Свій період» — панель періоду з «Порівняти з» (без шаблону; типово попередній період).
+  const customLink = `${href("analytics")}?tab=compare&period=${d.period.preset}${d.period.preset === "custom" ? `&from=${d.period.range.from}&to=${d.period.range.to}` : ""}&compare=${d.period.compare === "none" ? "previous" : d.period.compare}&currency=${d.currency}`;
   const fmt = (kind: string, v: string | null) =>
     kind === "money" ? moneyText(v, d.currency, locale) : kind === "percent" ? formatPercent(v, locale) : (v ?? "—");
   return (
@@ -1231,15 +1242,24 @@ function CompareTab({ d, c }: { d: Data; c: NonNullable<Of<"compare">> }) {
               {t(`analytics.compare.template.${k}`)}
             </Link>
           ))}
+          <Link to={customLink} aria-current={template === "custom" ? "page" : undefined}>
+            {t("analytics.compare.template.custom")}
+          </Link>
         </Stack>
-        <Text variant="body-sm" tone="subdued">
-          {t("analytics.compare.ranges", {
-            current: formatDateRange(c.current, locale),
-            base: formatDateRange(c.base, locale),
-          })}
-        </Text>
+        {c.base ? (
+          <Text variant="body-sm" tone="subdued">
+            {t("analytics.compare.ranges", {
+              current: formatDateRange(c.current, locale),
+              base: formatDateRange(c.base, locale),
+            })}
+          </Text>
+        ) : null}
       </Card>
-      {c.empty ? (
+      {c.noBase || !c.base ? (
+        <div data-testid="analytics-compare-no-base">
+          <EmptyState title={t("analytics.compare.noBase")} description={t("analytics.compare.noBaseHelp")} />
+        </div>
+      ) : c.empty ? (
         <EmptyState title={t("analytics.empty")} />
       ) : (
         <Card title={t("analytics.compare.title")} padded={false}>
@@ -1287,7 +1307,7 @@ function CompareTab({ d, c }: { d: Data; c: NonNullable<Of<"compare">> }) {
           />
           <div style={{ padding: "12px 16px" }}>
             <Text variant="caption" tone="subdued">
-              {c.baseComplete ? t("analytics.compare.note") : t("analytics.compare.baseIncomplete")}
+              {c.baseComplete ? t("analytics.compare.note") : t("analytics.compare.baseIncomplete")} {t("analytics.compare.grossLineNote")}
             </Text>
           </div>
         </Card>

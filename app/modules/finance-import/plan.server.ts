@@ -16,6 +16,9 @@
  *   накладну), збиткова доставка (на замовлення), валюта; підсумок рахунку vs Σ рядків документа, що проводить.
  * Порівняння сум — у валюті порогів (`finance.shippingVariance.currency`, типово UAH), кожна сума — за курсом своєї дати;
  * немає курсу чи прогнозу — перевірка пропускається (не 0).
+ * «Сума за рахунком» звіряється ПО ВАЛЮТІ (огляд S5, R4-11): з Σ рядків тієї самої валюти; рядки іншої валюти, які
+ * підсумок не покриває, — теж розбіжність (`controlTotal.foreign`), збереження потребує підтвердження.
+ * Підозрілі рядки підсумків (R4-08, rows.ts) — `suspectedTotals`; без рішення власника збереження заблоковано.
  */
 import { and, asc, eq, inArray, isNull, notExists, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -59,7 +62,7 @@ import {
 } from "./classify";
 import { sumMinor, totalsByCurrency } from "./money-utils";
 import type { CarrierImportProfile } from "./profile";
-import { mapRows, type ImportRowLine, type RowError } from "./rows";
+import { lineRef, mapRows, type ImportRowLine, type RowError, type SuspectedTotalReason, type TotalDecision } from "./rows";
 import type { ParsedUpload } from "./parse.server";
 
 const reversals = alias(financeEntries, "fe_imp_rev");
@@ -85,7 +88,33 @@ export interface ImportMapping {
 export interface ImportOptions {
   replace?: { reason: string } | null;
   confirmSeparate?: { reason: string } | null;
+  /** Рішення власника щодо підозрілих рядків підсумків (ключ `<аркуш>:<рядок>`, R4-08). */
+  totalDecisions?: Readonly<Record<string, TotalDecision>> | null;
 }
+
+/** Рядок без номера, схожий на підсумок (R4-08), і рішення власника (null — немає: збереження заблоковано). */
+export interface SuspectedTotal {
+  ref: string;
+  sheet: string;
+  rowNumber: number;
+  reason: SuspectedTotalReason;
+  serviceName: string | null;
+  amount: string;
+  currency: string;
+  decision: TotalDecision | null;
+}
+
+/** Звірка «Суми за рахунком» (R4-11): `lines` — Σ рядків валюти підсумку; `foreign` — Σ рядків інших валют. */
+export interface ControlCheck {
+  amount: string;
+  currency: string;
+  lines: string;
+  mismatch: string | null;
+  foreign: Record<string, string> | null;
+}
+
+/** Підсумок рахунку не збігається з рядками (сума або валюта). */
+export const controlDiffers = (c: ControlCheck | null): boolean => Boolean(c && (c.mismatch !== null || c.foreign !== null));
 
 export type ImportRefusal =
   | { code: "invoice_number_required" }
@@ -186,7 +215,9 @@ export interface ImportPlan {
   childDocIds: string[];
   /** Документ, що проводитиме номер після збереження, якщо це не новий (напр. специфікація лишається). */
   postingDocAfter: ExistingDoc | "new" | null;
-  controlTotal: { amount: string; currency: string; lines: string; mismatch: string | null } | null;
+  controlTotal: ControlCheck | null;
+  /** Підозрілі рядки підсумків (R4-08) з рішеннями власника. */
+  suspectedTotals: SuspectedTotal[];
   /** «Сума за рахунком» (власника або єдиний рядок «Разом») — control_total документа. */
   control: { amount: string; currency: string } | null;
   replaces: { invoiceId: string; invoiceNumber: string; reversedCost: string; newCost: string; currency: string | null; lines: number } | null;
@@ -218,6 +249,10 @@ export interface ImportSummary {
   replaces: ImportPlan["replaces"];
   rowErrors: number;
   zeroRows: number;
+  /** Підозрілі рядки підсумків без рішення власника (збереження заблоковано). */
+  suspectedTotals: number;
+  /** Рядки кредит-ноти з додатною сумою у файлі, проведені як кредит (R4-09). */
+  signFlipped: number;
 }
 
 /** Діючі документи перевізника (магазин типово). */
@@ -396,7 +431,13 @@ const waybillKeyOf = (c: WaybillCandidate | null) => (c ? (c.kind === "shipment"
 export async function buildImportPlan(db: DbOrTx, input: BuildPlanInput): Promise<ImportPlan> {
   const { parsed, meta, mapping, settings, mode } = input;
   const sheet = parsed.sheets[mapping.sheetIndex];
-  const mapped = sheet ? mapRows(sheet, mapping.headerRow, mapping.profile) : { lines: [], errors: [], zeroRows: 0, invoiceNumberFromFile: null, invoiceDateFromFile: null };
+  const mapped = sheet
+    ? mapRows(sheet, mapping.headerRow, mapping.profile, { documentKind: meta.documentKind, totalDecisions: input.options.totalDecisions ?? null })
+    : { lines: [], errors: [], zeroRows: 0, invoiceNumberFromFile: null, invoiceDateFromFile: null, signFlipped: 0 };
+  const decisions = input.options.totalDecisions ?? {};
+  const suspectedTotals: SuspectedTotal[] = mapped.lines
+    .filter((l) => l.suspectedTotal !== null)
+    .map((l) => ({ ref: lineRef(l), sheet: l.sheet, rowNumber: l.rowNumber, reason: l.suspectedTotal!, serviceName: l.serviceName, amount: l.amount, currency: l.currency, decision: decisions[lineRef(l)] ?? null }));
   const invoiceNumber = (meta.invoiceNumber.trim() || mapped.invoiceNumberFromFile || "").slice(0, 64);
   const invoiceNumberNorm = groupNumberNorm(meta.documentKind, invoiceNumber);
   const invoiceDate = meta.invoiceDate || mapped.invoiceDateFromFile || null;
@@ -496,11 +537,13 @@ export async function buildImportPlan(db: DbOrTx, input: BuildPlanInput): Promis
   const childDocIds = meta.documentKind === "invoice" ? active.filter((d) => sameBase(d) && d.documentKind !== "invoice").map((d) => d.id) : [];
 
   // Суми.
+  const costRowsOf = async (d: ExistingDoc) =>
+    (await db.select({ amount: carrierInvoiceLines.amount, currency: carrierInvoiceLines.currency }).from(carrierInvoiceLines).where(and(eq(carrierInvoiceLines.invoiceId, d.id), inArray(carrierInvoiceLines.lineKind, ["charge", "credit"])))).map((r) => ({
+      amount: r.amount,
+      currency: r.currency.trim(),
+    }));
   const costOf = async (d: ExistingDoc): Promise<string> => {
-    if (d.rowCount > 0) {
-      const rows = await db.select({ amount: carrierInvoiceLines.amount }).from(carrierInvoiceLines).where(and(eq(carrierInvoiceLines.invoiceId, d.id), inArray(carrierInvoiceLines.lineKind, ["charge", "credit"])));
-      return fromMinor(sumMinor(rows.map((r) => r.amount)));
-    }
+    if (d.rowCount > 0) return fromMinor(sumMinor((await costRowsOf(d)).map((r) => r.amount)));
     return d.controlTotal ?? "0.00";
   };
   const newCost = lines.length > 0 ? fromMinor(sumMinor(lines.map((l) => l.amount))) : (newDoc.controlTotal ?? "0.00");
@@ -519,12 +562,21 @@ export async function buildImportPlan(db: DbOrTx, input: BuildPlanInput): Promis
             const inv = groupDocs.find((d) => d.documentKind === "invoice" && d.controlTotal !== null);
             return inv ? { amount: inv.controlTotal!, currency: inv.currency ?? control?.currency ?? settings.reportingCurrency } : control;
           })();
-    let posterLinesSum: string | null = null;
-    if (posting && lines.length > 0) posterLinesSum = fromMinor(sumMinor(lines.map((l) => l.amount)));
-    else if (postingDocAfter && postingDocAfter !== "new" && postingDocAfter.rowCount > 0) posterLinesSum = await costOf(postingDocAfter);
-    if (invoiceControl && posterLinesSum !== null) {
-      const d = toMinor(invoiceControl.amount) - toMinor(posterLinesSum);
-      controlTotal = { amount: fromMinor(toMinor(invoiceControl.amount)), currency: invoiceControl.currency, lines: posterLinesSum, mismatch: d === 0n ? null : fromMinor(d) };
+    // Σ рядків документа, що проводить, ПО ВАЛЮТІ (R4-11): підсумок звіряється з рядками своєї валюти.
+    let posterByCurrency: Record<string, string> | null = null;
+    if (posting && lines.length > 0) posterByCurrency = totalsByCurrency(lines);
+    else if (postingDocAfter && postingDocAfter !== "new" && postingDocAfter.rowCount > 0) posterByCurrency = totalsByCurrency(await costRowsOf(postingDocAfter));
+    if (invoiceControl && posterByCurrency !== null) {
+      const same = posterByCurrency[invoiceControl.currency] ?? "0.00";
+      const foreign = Object.entries(posterByCurrency).filter(([c, a]) => c !== invoiceControl.currency && toMinor(a) !== 0n);
+      const d = toMinor(invoiceControl.amount) - toMinor(same);
+      controlTotal = {
+        amount: fromMinor(toMinor(invoiceControl.amount)),
+        currency: invoiceControl.currency,
+        lines: fromMinor(toMinor(same)),
+        mismatch: d === 0n ? null : fromMinor(d),
+        foreign: foreign.length > 0 ? Object.fromEntries(foreign) : null,
+      };
     }
   }
 
@@ -660,7 +712,7 @@ export async function buildImportPlan(db: DbOrTx, input: BuildPlanInput): Promis
       if (r.flagged) add("shipping_loss", null, { orderId, amount: fromMinor(r.lossMinor), currency: vc });
     }
   }
-  if (controlTotal?.mismatch) add("invoice_total_mismatch", null, { amount: controlTotal.mismatch, currency: controlTotal.currency });
+  if (controlDiffers(controlTotal)) add("invoice_total_mismatch", null, { amount: controlTotal!.mismatch, currency: controlTotal!.currency });
 
   const noNumber = lines.filter((l) => l.code === "no_number");
   const charges = lines;
@@ -683,6 +735,8 @@ export async function buildImportPlan(db: DbOrTx, input: BuildPlanInput): Promis
     replaces,
     rowErrors: mapped.errors.length,
     zeroRows: mapped.zeroRows,
+    suspectedTotals: suspectedTotals.filter((x) => x.decision === null).length,
+    signFlipped: mapped.signFlipped,
   };
   const affected = new Set<string>(orderIds);
   for (const d of [unpostDoc, replacedDoc]) {
@@ -708,6 +762,7 @@ export async function buildImportPlan(db: DbOrTx, input: BuildPlanInput): Promis
     childDocIds,
     postingDocAfter,
     controlTotal,
+    suspectedTotals,
     control,
     replaces,
     summary,

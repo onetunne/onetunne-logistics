@@ -2,21 +2,24 @@
  * Етап 6, WP1: читання для сторінки «Фінанси → Курси» (docs/stage6-design.md §18.2). Кожна функція — requireFinance
  * (finance.view + роль owner). Вибір курсу — те саме правило, що rateFor (pickRate, §5.4): ручний на дату → автоматичний
  * на дату (НБУ у робочому режимі, демо — у демо) → запасний ≤ fallbackDays днів назад із позначкою → «Без курсу».
+ * S5 (R1-00): стан дати форми ручного курсу (місяць закрито → лише додати курс на дату без курсу) і перелік дат курсу,
+ * яких бракує записам ВІДКРИТИХ місяців (той самий підрахунок, що чек-лист закриття: валюта запису й кожна валюта показу).
  */
 import { and, count, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
-import { fxRates, jobs } from "~/db/schema";
+import { financeEntries, financePeriods, fxRates, jobs } from "~/db/schema";
 import { FX_QUOTE_CURRENCY } from "~/domain/finance";
 import { DomainError } from "~/lib/errors";
 import { addDays, eachDay, isoWeekday, parseIsoDate } from "~/lib/periods";
 import { requireFinance } from "~/modules/finance/core/access.server";
 import { listFinanceChanges } from "~/modules/finance/core/change-log.server";
+import { isMonthClosed, monthOf } from "~/modules/finance/core/closed-month.server";
 import { loadFinanceSettings } from "~/modules/finance/core/settings.server";
-import { ensureFinanceState } from "~/modules/finance/core/store.server";
+import { DEFAULT_STORE_ID, ensureFinanceState } from "~/modules/finance/core/store.server";
 import { FINANCE_JOB } from "~/modules/finance/jobs";
 import { getSetting } from "~/modules/settings/settings.server";
 import type { ServiceContext } from "~/server/types";
 import { loadRateRows } from "./impact.server";
-import { pickRate, type RateSourceLabel } from "./rate-for.server";
+import { createRateResolver, pickRate, rateWindowOf, type RateSourceLabel } from "./rate-for.server";
 import { automaticRateSources } from "./sql";
 
 type ViewCtx = Pick<ServiceContext, "db" | "actor" | "mode">;
@@ -233,4 +236,68 @@ export async function getCheckoutRatesView(ctx: ViewCtx): Promise<CheckoutRatesV
   requireFinance(ctx, "view");
   const [checkout, novaPost] = await Promise.all([getSetting(ctx.db, "checkoutRates"), getSetting(ctx.db, "novaPost")]);
   return { baseCurrency: novaPost.tariffCurrency, enabled: checkout.enabled, rates: checkout.fxRates.map((r) => ({ currency: r.currency, rate: r.rate })) };
+}
+
+/** Місяць дати форми ручного курсу: закритий → курс можна лише додати на дату без жодного курсу (S5, R1-00). */
+export async function getRateDateMonth(ctx: ViewCtx, date: string): Promise<{ month: string; closed: boolean }> {
+  requireFinance(ctx, "view");
+  const d = parseIsoDate(date);
+  if (!d) throw new DomainError("financeFx.error.dateInvalid", 400);
+  return { month: monthOf(d), closed: await isMonthClosed(ctx.db, d) };
+}
+
+/** Найбільше рядків переліку «Курси, потрібні записам відкритих місяців». */
+export const NEEDED_RATES_LIMIT = 30;
+
+export interface NeededRate {
+  /** Валюта, якої бракує (валюта запису або валюта показу). */
+  currency: string;
+  /** Дата курсу (`fx_on` записів). */
+  date: string;
+  /** Записів відкритих місяців, яким бракує цього курсу. */
+  entries: number;
+  /** Дата курсу — у закритому місяці (курс можна лише додати, R1-00). */
+  monthClosed: boolean;
+}
+
+/**
+ * Дати курсу, яких бракує записам ВІДКРИТИХ місяців (місяць `recognized_on` не закрито), — для кожної валюти показу й
+ * валюти самого запису, за правилом rateFor (зокрема запасний курс). Той самий підрахунок, що пункт чек-листа
+ * «Є курси для всіх валют показу» (computeChecklistFacts), але з датами: дата курсу може лежати в закритому місяці
+ * (виручка за датою оплати, пізні записи). Новіші дати першими; щонайбільше NEEDED_RATES_LIMIT рядків + загальна кількість.
+ */
+export async function listRatesNeededByOpenMonths(ctx: ViewCtx): Promise<{ rows: NeededRate[]; total: number }> {
+  requireFinance(ctx, "view");
+  const settings = await loadFinanceSettings(ctx.db);
+  const display = settings.displayCurrencies;
+  const closedRows = await ctx.db
+    .select({ month: financePeriods.month })
+    .from(financePeriods)
+    .where(and(eq(financePeriods.storeId, DEFAULT_STORE_ID), eq(financePeriods.status, "closed")));
+  const closed = new Set(closedRows.map((r) => r.month));
+  const recognizedMonth = sql<string>`to_char(${financeEntries.recognizedOn}, 'YYYY-MM-01')`;
+  const pairs = await ctx.db
+    .select({ currency: financeEntries.currency, fxOn: financeEntries.fxOn, month: recognizedMonth, n: count() })
+    .from(financeEntries)
+    .where(eq(financeEntries.storeId, DEFAULT_STORE_ID))
+    .groupBy(financeEntries.currency, financeEntries.fxOn, recognizedMonth);
+  const points = pairs.filter((p) => !closed.has(p.month)).map((p) => ({ currency: p.currency.trim(), fxOn: p.fxOn, n: Number(p.n) }));
+  const window = rateWindowOf(points, display);
+  if (!window) return { rows: [], total: 0 };
+  const resolver = await createRateResolver(ctx.db, window, { mode: ctx.mode });
+  const needed = new Map<string, NeededRate>();
+  for (const p of points) {
+    const lacking = new Set<string>();
+    if (resolver.scaled(p.currency, p.fxOn) === null) lacking.add(p.currency);
+    for (const d of display) if (resolver.scaled(d, p.fxOn) === null) lacking.add(d);
+    for (const c of lacking) {
+      if (c === FX_QUOTE_CURRENCY) continue;
+      const key = `${c}|${p.fxOn}`;
+      const row = needed.get(key) ?? { currency: c, date: p.fxOn, entries: 0, monthClosed: closed.has(monthOf(p.fxOn)) };
+      row.entries += p.n;
+      needed.set(key, row);
+    }
+  }
+  const rows = [...needed.values()].sort((a, b) => (a.date === b.date ? a.currency.localeCompare(b.currency) : a.date < b.date ? 1 : -1));
+  return { rows: rows.slice(0, NEEDED_RATES_LIMIT), total: rows.length };
 }

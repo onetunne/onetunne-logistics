@@ -1,7 +1,9 @@
 /**
  * Етап 6, WP8: таблиця «Прибутки і збитки» (docs/stage6-design.md §2.2, §2.6): стовпці повноти «Остаточні замовлення»,
- * «Попередні (факт + прогноз)», «Без повних даних», «Витрати періоду», «Разом»; рядок прибутку заповнено лише для «Факт»
- * (остаточні + період) і «≈ Прогноз» (+ попередні), у «Без повних даних» і «Разом» — «—». ПК і планшет — таблиця; телефон
+ * «Попередні (факт + прогноз)», «Без повних даних», «Витрати періоду», «Разом»; рядок прибутку заповнено для «Факт»
+ * (остаточні + період) і «≈ Прогноз» (+ попередні), у «Без повних даних» — «—». «Разом» рядка прибутку (S5, R9-36;
+ * відхилення §21.5): «Чистий прибуток» (§2.7, profitLabelFor) без попередніх замовлень — саме значення; інакше «Факт X /
+ * ≈ Y» — ніколи «—» поряд із підписом «показано чистий прибуток». ПК і планшет — таблиця; телефон
  * — список «Факт» / «≈ Прогноз» (решта стовпців — у розгортанні). Довідкові рядки — окремо, не в прибутку.
  * Назва підсумку — за §2.7 (profitLabel). Порівняння — стовпці «Порівняння», «Δ», «Δ %» (за потреби).
  */
@@ -46,6 +48,11 @@ export function PnlTable({ rows, currency, profitLabel, t, locale, compare, line
   const memo = compact ? [] : rows.filter((r) => MEMO.has(r.line));
   const pr = rows.find((r) => r.line === "PR");
   const kind = (line: string) => (line === "PR" ? "is-profit" : TOTALS.has(line) ? "is-total" : SUBS.has(line) ? "is-sub" : MEMO.has(line) ? "is-memo" : "");
+  /** «Разом» рядка прибутку (R9-36): значення — лише «Чистий прибуток» без прогнозу, що відрізняється; інакше «Факт X / ≈ Y». */
+  const profitTotalCell = (r: ReportPnlRow) => {
+    if (profitLabel === "net_profit" && r.actual !== null && (r.forecast === null || r.forecast === undefined || r.forecast === r.actual)) return m(r.actual);
+    return t("financeDashboard.pnl.profitTotalSplit", { fact: m(r.actual), forecast: r.forecast === null || r.forecast === undefined ? DASH : forecastText(r.forecast, currency, locale) });
+  };
   const prelimCell = (r: ReportPnlRow) => {
     if (!r.columns) return DASH;
     if (r.line === "PR") return r.columns.preliminary === null ? DASH : forecastText(r.columns.preliminary, currency, locale);
@@ -89,7 +96,7 @@ export function PnlTable({ rows, currency, profitLabel, t, locale, compare, line
                 <td>{prelimCell(r)}</td>
                 <td>{c && c.incomplete !== null ? m(c.incomplete) : DASH}</td>
                 <td>{m(c?.period)}</td>
-                <td>{c && c.total !== null ? m(c.total) : DASH}</td>
+                <td data-col="total">{r.line === "PR" ? profitTotalCell(r) : c && c.total !== null ? m(c.total) : DASH}</td>
                 {compare ? (
                   <>
                     <td>{m(cmp?.actual)}</td>

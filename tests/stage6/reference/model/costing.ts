@@ -39,7 +39,15 @@ export interface CostLayer {
   qtyIn: number;
   qtyOpen: number;
   valueOpen: Cents;
-  /** deficit — оцінка продажу, що його створила; return_without_cost — оцінка продажу, з якого повернуто. */
+  /**
+   * Лише defect (огляд S5, R3-04): вартість одиниць шару НЕВІДОМА (defect_mark забрав одиниці без вартості) — valueOpen
+   * тоді не діє; ремонт повертає такі одиниці невідомими (return_without_cost, пов'язаний з оцінкою defect_mark).
+   */
+  unvalued?: boolean;
+  /**
+   * deficit — оцінка продажу, що його створила; return_without_cost — оцінка продажу (чи defect_mark), з якого
+   * повернуто; defect — оцінка defect_mark, що створила шар.
+   */
   saleValuationId: string | null;
   from: "unknown" | "deficit" | null;
   createdSeq: number;
@@ -198,7 +206,33 @@ export function runCosting(movements: readonly CostMovement[], opts: CostingOpti
       sv.valuedValue = (sv.valuedValue ?? 0n) + vs;
       const c = valuation({ movementId: sourceId, kind: "sale_completion", reason: sv.reason, occurredOn: sv.occurredOn, qty: ts, value: vs, knownQty: ts, unknownQty: 0, deficitQty: 0, orderId: sv.orderId, after: null });
       effect(c.id, outflowCategory(sv.reason, sv.orderId), -vs, sv.occurredOn, sv.orderId, "completion");
+      if (sv.reason === "defect_mark") valueDefectLayer(sv.id, ts, vs);
     }
+  }
+  /**
+   * Завершені одиниці defect_mark, що ще в браку (R3-04): k = min(ts, шар без вартості) одиниць отримують вартість —
+   * у шар браку з вартістю того самого руху, інакше шар без вартості стає відомим (усі одиниці) або новий шар (частина).
+   */
+  function valueDefectLayer(markValuationId: string, ts: number, vs: Cents) {
+    const mine = layers.filter((l) => l.kind === "defect" && l.saleValuationId === markValuationId && l.qtyOpen > 0);
+    const u = mine.find((l) => l.unvalued);
+    if (!u) return;
+    const k = Math.min(ts, u.qtyOpen);
+    const vk = k === ts ? vs : mulDiv(vs, BigInt(k), BigInt(ts));
+    const known = mine.find((l) => !l.unvalued);
+    if (!known && k === u.qtyOpen) {
+      u.unvalued = false;
+      u.valueOpen = vk;
+      return;
+    }
+    u.qtyOpen -= k;
+    if (known) {
+      known.qtyIn += k;
+      known.qtyOpen += k;
+      known.valueOpen += vk;
+      return;
+    }
+    layers.push({ id: `L${++layerSeq}`, kind: "defect", reason: "defect_mark", qtyIn: k, qtyOpen: k, valueOpen: vk, saleValuationId: markValuationId, from: null, createdSeq: u.createdSeq });
   }
   /** Вихід q (§6.3): невідомі шари FIFO → відомий пул за середньою → дефіцитний шар без вартості. */
   const outflow = (m: { id: string; date: string; qty: number }, reason: string, orderId: string | null): CostValuation => {
@@ -298,7 +332,10 @@ export function runCosting(movements: readonly CostMovement[], opts: CostingOpti
         const cat = outflowCategory(m.reason, m.orderId ?? null);
         effect(v.id, cat, -v.value, m.date, cat === "inventory_loss" || cat === "packaging_unlinked" ? null : (m.orderId ?? null), m.reason === "test_sale" ? "test_order" : m.reason);
         if (m.reason === "defect_mark") {
-          addLayer({ kind: "defect", reason: "defect_mark", qtyIn: m.qty, valueOpen: v.value, saleValuationId: null, from: null });
+          // R3-04: одиниці без вартості — окремий шар з невідомою вартістю (не 0), відомі — шар з їхньою вартістю.
+          const unvalued = v.unknownQty + v.deficitQty;
+          if (unvalued > 0) addLayer({ kind: "defect", reason: "defect_mark", qtyIn: unvalued, unvalued: true, saleValuationId: v.id, from: null });
+          if (v.knownQty > 0) addLayer({ kind: "defect", reason: "defect_mark", qtyIn: v.knownQty, valueOpen: v.value, saleValuationId: v.id, from: null });
         }
         break;
       }
@@ -312,7 +349,7 @@ export function runCosting(movements: readonly CostMovement[], opts: CostingOpti
         for (const l of open("defect")) {
           if (rem === 0) break;
           const t = Math.min(rem, l.qtyOpen);
-          l.valueOpen -= t === l.qtyOpen ? l.valueOpen : mulDiv(l.valueOpen, BigInt(t), BigInt(l.qtyOpen));
+          if (!l.unvalued) l.valueOpen -= t === l.qtyOpen ? l.valueOpen : mulDiv(l.valueOpen, BigInt(t), BigInt(l.qtyOpen));
           l.qtyOpen -= t;
           rem -= t;
         }
@@ -321,18 +358,40 @@ export function runCosting(movements: readonly CostMovement[], opts: CostingOpti
       case "defect_repair": {
         let rem = m.qty;
         let value = 0n;
+        // R3-04: одиниці шарів без вартості повертаються невідомими — шар return_without_cost, пов'язаний з оцінкою
+        // defect_mark (пізніше завершення того виходу піде в цей шар, у пул, а не в збиток).
+        const back: Array<{ markValuationId: string; qty: number }> = [];
         for (const l of open("defect")) {
           if (rem === 0) break;
           const t = Math.min(rem, l.qtyOpen);
-          const v = t === l.qtyOpen ? l.valueOpen : mulDiv(l.valueOpen, BigInt(t), BigInt(l.qtyOpen));
-          l.valueOpen -= v;
+          if (l.unvalued) back.push({ markValuationId: l.saleValuationId!, qty: t });
+          else {
+            const v = t === l.qtyOpen ? l.valueOpen : mulDiv(l.valueOpen, BigInt(t), BigInt(l.qtyOpen));
+            l.valueOpen -= v;
+            value += v;
+          }
           l.qtyOpen -= t;
-          value += v;
           rem -= t;
         }
+        const unvaluedQty = back.reduce((a, b) => a + b.qty, 0);
         onHand += m.qty;
-        inflowToPool(m.qty, value, m.date, m.id);
-        const v = valuation({ movementId: m.id, kind: "inflow", reason: "defect_repair", occurredOn: m.date, qty: m.qty, value, knownQty: m.qty, unknownQty: 0, deficitQty: 0, orderId: null });
+        if (m.qty - unvaluedQty > 0) inflowToPool(m.qty - unvaluedQty, value, m.date, m.id);
+        for (const b of back) {
+          const sv = valuations.find((x) => x.id === b.markValuationId)!;
+          let left = b.qty;
+          for (const from of ["unknown", "deficit"] as const) {
+            const key = from === "unknown" ? "pendUnknown" : "pendDeficit";
+            const t = Math.min(left, sv[key] ?? 0);
+            if (t <= 0) continue;
+            sv[key] = (sv[key] ?? 0) - t;
+            addLayer({ kind: "unknown", reason: "return_without_cost", qtyIn: t, saleValuationId: sv.id, from });
+            left -= t;
+          }
+          // Решта (лише у штучних послідовностях: defect_mark у від'ємний залишок, який склад не дозволяє) — шар без
+          // вартості, що чекає ручної собівартості «до залишку».
+          if (left > 0) addLayer({ kind: "unknown", reason: "return_without_cost", qtyIn: left, saleValuationId: null, from: null });
+        }
+        const v = valuation({ movementId: m.id, kind: "inflow", reason: "defect_repair", occurredOn: m.date, qty: m.qty, value, knownQty: m.qty - unvaluedQty, unknownQty: unvaluedQty, deficitQty: 0, orderId: null });
         effect(v.id, "inventory_gain", value, m.date, null, "defect_repair");
         break;
       }

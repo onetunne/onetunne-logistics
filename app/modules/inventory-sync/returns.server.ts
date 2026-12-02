@@ -25,7 +25,8 @@
  * (або ручного поповнення в Shopify). Тому склад має вказувати замовлення в поверненні, коли воно відоме.
  *
  * Етап 6 (docs/stage6-design.md §14.3 п. 6): «повернено на склад Shopify» для звірки береться з рядків повернень коштів
- * (order_refund_lines: restock_type = RETURN і restocked = true — лише тоді Shopify поповнює «доступно»), а не з різниці
+ * (order_refund_lines: restocked = true з видом RETURN / CANCEL / LEGACY_RESTOCK — лише тоді Shopify поповнює «доступно»;
+ * S5, R10-43: раніше лише RETURN), а не з різниці
  * «списано − поточна кількість»: повернення коштів без повернення на склад (NO_RESTOCK) теж зменшує currentQuantity, але
  * на склад Shopify нічого не повертає й інакше «пояснювало» б справжні розбіжності. Рядки беруться, лише коли факти
  * повернень замовлення повні (order_shopify_finance.snapshot.status.refunds = complete) і не старші за замовлення
@@ -53,7 +54,8 @@ export const RETURN_PENDING_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
 
 export interface OrderReturns {
   /**
-   * Списані (передані) одиниці позиції, повернені на склад Shopify: з рядків повернень (RETURN + restocked), коли факти
+   * Списані (передані) одиниці позиції, повернені на склад Shopify: з рядків повернень (RETURN / CANCEL / LEGACY_RESTOCK +
+   * restocked), коли факти
    * повернень є; інакше (і для підказок форми) — яких більше немає в поточній кількості (повернено/відшкодовано).
    */
   returned: number;
@@ -141,7 +143,8 @@ export function parseReturnsSnapshot(v: unknown): ReturnsSnapshot {
 }
 
 /**
- * Основа «повернено в Shopify»: restocked — звірка (рядки повернень RETURN + restocked, коли факти є; інакше кількість);
+ * Основа «повернено в Shopify»: restocked — звірка (рядки повернень SHOPIFY_RESTOCKING_TYPES + restocked, коли факти є;
+ * інакше кількість);
  * quantity — підказки форми повернення (поточна кількість менша за списану: повернено або відшкодовано).
  */
 export type ReturnsBasis = "restocked" | "quantity";
@@ -154,10 +157,23 @@ function refundFactsUsable(orderId: AnyColumn) {
       and (${orders.shopifyUpdatedAt} is null or (sf.shopify_updated_at is not null and sf.shopify_updated_at >= ${orders.shopifyUpdatedAt}))))`;
 }
 
-/** Етап 6: одиниці позиції, які Shopify повернув на склад (рядки повернень RETURN + restocked). */
+/**
+ * Види рядків повернення коштів, за якими Shopify повертає одиниці в «доступно», коли restocked = true (етап 6, S5,
+ * R10-43): RETURN (повернення), CANCEL (скасування ще не виконаної в Shopify позиції — напр. передано застосунком, а
+ * виконання в Shopify ще не створено), LEGACY_RESTOCK (старі замовлення). NO_RESTOCK — ніколи. Об'єднаний MIXED
+ * (facts.server.ts) не має ознаки restocked для кожного виду — не рахується (консервативно, як і раніше). Межа «не
+ * більше списаних» (least(consumedQty, …)) не дає зарахувати скасування до передачі.
+ */
+export const SHOPIFY_RESTOCKING_TYPES = ["RETURN", "CANCEL", "LEGACY_RESTOCK"] as const;
+
+/** Етап 6: одиниці позиції, які Shopify повернув на склад (рядки повернень SHOPIFY_RESTOCKING_TYPES + restocked). */
 function restockedQty(orderId: AnyColumn, lineGid: AnyColumn) {
+  const types = sql.join(
+    SHOPIFY_RESTOCKING_TYPES.map((t) => sql`${t}`),
+    sql`, `,
+  );
   return sql`coalesce((select sum(rl.quantity) from ${orderRefundLines} rl join ${orderRefunds} rr on rr.id = rl.refund_id
-    where rr.order_id = ${orderId} and rl.shopify_line_item_id = ${lineGid} and rl.restock_type = 'RETURN' and rl.restocked is true), 0)`;
+    where rr.order_id = ${orderId} and rl.shopify_line_item_id = ${lineGid} and rl.restock_type in (${types}) and rl.restocked is true), 0)`;
 }
 
 /** Стан повернень позицій складу (запити; викликати під блокуванням балансу для узгодженості з рухами). */

@@ -21,17 +21,19 @@ import { formatDateTime, formatMoney } from "~/lib/format";
 import { requireFinanceOr403 } from "~/modules/finance/core/access.server";
 import { financeLabelKeys } from "~/modules/finance/core/labels";
 import { getFinanceSettings } from "~/modules/finance/core/settings.server";
-import { carrierOptionsFor } from "~/modules/finance-import/carriers";
+import { carrierOptionsFor, defaultImportCarrier } from "~/modules/finance-import/carriers";
 import { checkImport, inspectImport, saveImport, type CheckResult, type InspectResult, type ImportRefusalView, type SaveImportResult } from "~/modules/finance-import/import.server";
 import { getCarrierInvoice } from "~/modules/finance-import/invoices.server";
 import { IMPORT_MAX_FILE_BYTES } from "~/modules/finance-import/limits";
-import { COLUMN_TARGETS, type CarrierImportProfile, type ColumnTarget } from "~/modules/finance-import/profile";
+import { COLUMN_TARGETS, type CarrierImportProfile, type ChargeTypeRule, type ColumnTarget } from "~/modules/finance-import/profile";
+import type { TotalDecision } from "~/modules/finance-import/rows";
+import { CHARGE_TYPES } from "~/domain/finance";
 import { saveImportProfile } from "~/modules/finance-import/profiles.server";
 import { formFileBytes, readLimitedForm } from "~/modules/finance-import/upload.server";
 import type { UploadInput } from "~/modules/finance-import/parse.server";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
-import { Badge, Banner, Button, Card, Checkbox, ConfirmSubmitButton, DataTable, Grid, Page, Select, Stack, Text, TextField } from "~/ui";
+import { Badge, Banner, Button, Card, Checkbox, ConfirmSubmitButton, DataTable, Disclosure, Grid, Page, Select, Stack, Text, TextField } from "~/ui";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -53,6 +55,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   return {
     demo: ctx.mode === "demo",
     carriers: carrierOptionsFor(ctx.mode),
+    defaultCarrier: defaultImportCarrier(ctx.mode),
     currencies: [...new Set([settings.reportingCurrency, ...settings.displayCurrencies])],
     reportingCurrency: settings.reportingCurrency,
     operationId: globalThis.crypto.randomUUID(),
@@ -122,6 +125,8 @@ export async function action({ request }: ActionFunctionArgs) {
       replace: form.has("replace") ? { reason: replaceReason } : null,
       confirmSeparate: form.has("confirmSeparate") ? { reason: separateReason } : null,
       replaceInvoiceId: UUID_RE.test(formString(form, "replaceInvoiceId")) ? formString(form, "replaceInvoiceId") : null,
+      // Рішення щодо підозрілих рядків підсумків (R4-08); сервіс перевіряє формат (validateTotalDecisions).
+      totalDecisions: json<unknown>(formString(form, "totalDecisions")),
     };
     if (intent === "check") {
       const r = await checkImport(ctx, common);
@@ -179,12 +184,14 @@ export default function FinanceShippingImportPage() {
   const [file, setFile] = useState<File | null>(null);
   const [text, setText] = useState("");
   const [meta, setMeta] = useState<Meta>({
-    carrierCode: data.replace?.carrierCode ?? data.carriers[0] ?? "nova_post",
+    // Демо — тестовий перевізник (зразок містить лише його TEST-номери, R9-42).
+    carrierCode: data.replace?.carrierCode ?? data.defaultCarrier,
     documentKind: data.replace?.documentKind ?? "invoice",
     invoiceNumber: data.replace?.invoiceNumber ?? "",
     invoiceDate: "",
     controlTotal: "",
-    controlCurrency: data.reportingCurrency,
+    // Порожньо — валюта рядків файлу (R4-11): підсумок звіряється з рядками своєї валюти.
+    controlCurrency: "",
     accountRef: data.replace?.accountRef ?? "",
   });
   const [inspect, setInspect] = useState<InspectResult | null>(null);
@@ -200,6 +207,7 @@ export default function FinanceShippingImportPage() {
   const [replaceManual, setReplaceManual] = useState(true);
   const [profileName, setProfileName] = useState("");
   const [profileSaved, setProfileSaved] = useState<number | null>(null);
+  const [totalDecisions, setTotalDecisions] = useState<Record<string, TotalDecision>>({});
   const busy = fetcher.state !== "idle";
 
   useEffect(() => {
@@ -214,6 +222,7 @@ export default function FinanceShippingImportPage() {
       setInspect(r.inspect);
       setMapping({ sheetIndex: r.inspect.sheetIndex, headerRow: r.inspect.headerRow, profile: r.inspect.profile });
       setCheck(null);
+      setTotalDecisions({});
       setStep(2);
     } else if (r.intent === "check") {
       setCheck(r.check);
@@ -235,7 +244,12 @@ export default function FinanceShippingImportPage() {
     if (source === "file" && file) fd.set("file", file, file.name);
     if (source === "text") fd.set("csvText", text);
     fd.set("meta", JSON.stringify(overrideMeta ?? meta));
-    if (mapping) fd.set("mapping", JSON.stringify({ ...mapping, sheetName: inspect?.sheets[mapping.sheetIndex]?.name ?? null }));
+    if (mapping) {
+      // Порожні правила типу витрати (щойно додані) не надсилаються — профіль їх не приймає.
+      const profile = { ...mapping.profile, chargeTypeRules: mapping.profile.chargeTypeRules.filter((r) => r.text.trim() !== "") };
+      fd.set("mapping", JSON.stringify({ ...mapping, profile, sheetName: inspect?.sheets[mapping.sheetIndex]?.name ?? null }));
+    }
+    fd.set("totalDecisions", JSON.stringify(totalDecisions));
     fd.set("operationId", data.operationId);
     if (data.replace) fd.set("replaceInvoiceId", data.replace.invoiceId);
     if (replaceMode) {
@@ -285,6 +299,7 @@ export default function FinanceShippingImportPage() {
         ) : null}
         {step === 2 && inspect && mapping ? (
           <StepColumns
+            key={`${inspect.sha256}:${mapping.sheetIndex}:${mapping.headerRow}`}
             t={t}
             data={data}
             inspect={inspect}
@@ -319,6 +334,13 @@ export default function FinanceShippingImportPage() {
             setConfirmMismatch={setConfirmMismatch}
             replaceManual={replaceManual}
             setReplaceManual={setReplaceManual}
+            totalDecisions={totalDecisions}
+            onDecide={(ref, decision) => {
+              const next = { ...totalDecisions, [ref]: decision };
+              setTotalDecisions(next);
+              // Стан ще не застосовано в цьому виклику — рішення передаються явно.
+              send("check", { totalDecisions: JSON.stringify(next) });
+            }}
             onBack={() => setStep(2)}
             onRecheck={(m, extra) => {
               if (m) setMeta(m);
@@ -403,7 +425,13 @@ function StepFile({ data, t, meta, setMeta, source, setSource, file, setFile, te
           <TextField label={t("financeShipping.import.number")} name="invoiceNumber" value={meta.invoiceNumber} onChange={set("invoiceNumber")} helpText={t("financeShipping.import.numberHelp")} maxLength={64} disabled={Boolean(data.replace)} />
           <TextField label={t("financeShipping.import.date")} name="invoiceDate" type="date" value={meta.invoiceDate} onChange={set("invoiceDate")} />
           <TextField label={t("financeShipping.import.control")} name="controlTotal" inputMode="decimal" value={meta.controlTotal} onChange={set("controlTotal")} />
-          <Select label={t("financeShipping.import.controlCurrency")} name="controlCurrency" value={meta.controlCurrency} onChange={set("controlCurrency")} options={data.currencies.map((c) => ({ value: c, label: c }))} />
+          <Select
+            label={t("financeShipping.import.controlCurrency")}
+            name="controlCurrency"
+            value={meta.controlCurrency}
+            onChange={set("controlCurrency")}
+            options={[{ value: "", label: t("financeShipping.import.controlCurrencyLines") }, ...data.currencies.map((c) => ({ value: c, label: c }))]}
+          />
           <TextField label={t("financeShipping.import.account")} name="accountRef" value={meta.accountRef} onChange={set("accountRef")} maxLength={64} disabled={Boolean(data.replace)} />
         </Grid>
         {source === "file" ? (
@@ -478,7 +506,26 @@ function StepColumns({ t, data, inspect, mapping, setMapping, busy, onBack, onRe
   const header = sheet?.header ?? [];
   const width = Math.max(header.length, ...(sheet?.sample ?? []).map((r) => r.length));
   const cols = Array.from({ length: Math.min(width, 60) }, (_v, i) => i);
-  const ready = p.columns.waybill !== null && p.columns.amount !== null && p.decimalSeparator !== null && (p.columns.currency !== null || p.constCurrency);
+  // Чого бракує для «Перевірити» — показується поруч із вимкненою кнопкою (R9-42).
+  const missing = [
+    ...(p.columns.waybill === null ? ["waybill"] : []),
+    ...(p.columns.amount === null ? ["amount"] : []),
+    ...(p.decimalSeparator === null ? ["decimal"] : []),
+    ...(p.columns.currency === null && !p.constCurrency ? ["currency"] : []),
+  ];
+  const ready = missing.length === 0;
+  const [labelsText, setLabelsText] = useState(p.totalLabels.join(", "));
+  const setLabels = (text: string) => {
+    setLabelsText(text);
+    const labels = text
+      .split(/[,;\n]/)
+      .map((x) => x.trim().slice(0, 60))
+      .filter(Boolean)
+      .slice(0, 30);
+    setP("totalLabels", labels);
+  };
+  const rules = p.chargeTypeRules;
+  const setRule = (i: number, patch: Partial<ChargeTypeRule>) => setP("chargeTypeRules", rules.map((r, k) => (k === i ? { ...r, ...patch } : r)));
   return (
     <Card title={t("financeShipping.import.columns")}>
       <Stack gap={3}>
@@ -599,6 +646,51 @@ function StepColumns({ t, data, inspect, mapping, setMapping, busy, onBack, onRe
           ) : null}
         </Grid>
         <Checkbox label={t("financeShipping.import.withVat")} name="withVat" checked={p.amountsIncludeVat} onChange={(e) => setP("amountsIncludeVat", e.target.checked)} />
+        {!p.amountsIncludeVat && p.columns.vat === null ? <Banner tone="warning">{t("financeShipping.import.vatColumnRequired")}</Banner> : null}
+        <TextField
+          label={t("financeShipping.import.totalLabels")}
+          name="totalLabels"
+          value={labelsText}
+          onChange={(e) => setLabels(e.target.value)}
+          helpText={t("financeShipping.import.totalLabelsHelp")}
+          maxLength={1000}
+        />
+        <Disclosure summary={t("financeShipping.import.rules", { n: rules.length })}>
+          <Stack gap={2}>
+            <Text variant="body-sm" tone="subdued">
+              {t("financeShipping.import.rulesHelp")}
+            </Text>
+            {rules.map((r, i) => (
+              <Grid key={i} columns={{ xs: 1, md: 4 }} gap={2}>
+                <Select
+                  label={t("financeShipping.import.rule.match")}
+                  name={`rule-${i}-match`}
+                  value={r.match}
+                  onChange={(e) => setRule(i, { match: e.target.value === "exact" ? "exact" : "contains" })}
+                  options={(["contains", "exact"] as const).map((m) => ({ value: m, label: t(`financeShipping.import.rule.${m}`) }))}
+                />
+                <TextField label={t("financeShipping.import.rule.text")} name={`rule-${i}-text`} value={r.text} onChange={(e) => setRule(i, { text: e.target.value.slice(0, 100) })} maxLength={100} />
+                <Select
+                  label={t("financeShipping.import.rule.type")}
+                  name={`rule-${i}-type`}
+                  value={r.chargeType}
+                  onChange={(e) => setRule(i, { chargeType: e.target.value as ChargeTypeRule["chargeType"] })}
+                  options={CHARGE_TYPES.map((c) => ({ value: c, label: t(`financeShipping.chargeType.${c}`) }))}
+                />
+                <div>
+                  <Button variant="plain" onClick={() => setP("chargeTypeRules", rules.filter((_r, k) => k !== i))}>
+                    {t("financeShipping.import.rule.remove")}
+                  </Button>
+                </div>
+              </Grid>
+            ))}
+            <div>
+              <Button onClick={() => setP("chargeTypeRules", [...rules, { match: "contains", text: "", chargeType: "other" }])} disabled={rules.length >= 100}>
+                {t("financeShipping.import.rule.add")}
+              </Button>
+            </div>
+          </Stack>
+        </Disclosure>
         <Grid columns={{ xs: 1, md: 2 }} gap={3}>
           <TextField label={t("financeShipping.import.profileName")} name="profileName" value={profileName} onChange={(e) => setProfileName(e.target.value)} maxLength={80} />
           <div>
@@ -614,6 +706,11 @@ function StepColumns({ t, data, inspect, mapping, setMapping, busy, onBack, onRe
             {t("financeShipping.import.check")}
           </Button>
         </Stack>
+        {!ready ? (
+          <Text variant="body-sm" tone="subdued">
+            {t("financeShipping.import.checkDisabled", { items: missing.map((k) => t(`financeShipping.import.missing.${k}`)).join(", ") })}
+          </Text>
+        ) : null}
       </Stack>
     </Card>
   );
@@ -637,6 +734,8 @@ interface StepCheckProps {
   setConfirmMismatch: (v: boolean) => void;
   replaceManual: boolean;
   setReplaceManual: (v: boolean) => void;
+  totalDecisions: Record<string, TotalDecision>;
+  onDecide: (ref: string, decision: TotalDecision) => void;
   onBack: () => void;
   onRecheck: (meta?: Meta, extra?: Record<string, string>) => void;
   onSave: () => void;
@@ -650,7 +749,7 @@ function StepCheck(props: StepCheckProps) {
   const noNumberAmount = Object.entries(s.noNumber.byCurrency).map(([c, a]) => m(a, c)).join(" · ") || "0";
   const refusal = check.refusal;
   const sameNumber = refusal?.code.startsWith("same_number_kind");
-  const blocked = Boolean(refusal) || s.rowErrors > 0 || (check.controlMismatch && !props.confirmMismatch);
+  const blocked = Boolean(refusal) || s.rowErrors > 0 || s.suspectedTotals > 0 || (check.controlMismatch && !props.confirmMismatch);
   const counters = useMemo(
     () =>
       [
@@ -690,12 +789,26 @@ function StepCheck(props: StepCheckProps) {
               {`${t("financeShipping.import.fileTotals")}: ${Object.entries(s.fileTotalsByCurrency).map(([c, a]) => m(a, c)).join(" · ")}`}
             </Text>
           ) : null}
+          {s.signFlipped > 0 ? <Banner tone="info">{t("financeShipping.import.creditFlipped", { n: s.signFlipped })}</Banner> : null}
           {s.controlTotal ? (
-            s.controlTotal.mismatch === null ? (
+            !check.controlMismatch ? (
               <Banner tone="success">{t("financeShipping.import.control.ok", { amount: m(s.controlTotal.amount, s.controlTotal.currency) })}</Banner>
             ) : (
               <Banner tone="warning">
-                <p>{t("financeShipping.import.control.mismatch", { amount: m(s.controlTotal.amount, s.controlTotal.currency), lines: m(s.controlTotal.lines, s.controlTotal.currency), mismatch: m(s.controlTotal.mismatch, s.controlTotal.currency) })}</p>
+                {s.controlTotal.mismatch !== null ? (
+                  <p>{t("financeShipping.import.control.mismatch", { amount: m(s.controlTotal.amount, s.controlTotal.currency), lines: m(s.controlTotal.lines, s.controlTotal.currency), mismatch: m(s.controlTotal.mismatch, s.controlTotal.currency) })}</p>
+                ) : null}
+                {s.controlTotal.foreign ? (
+                  <p>
+                    {t("financeShipping.import.control.foreign", {
+                      amount: m(s.controlTotal.amount, s.controlTotal.currency),
+                      currency: s.controlTotal.currency,
+                      foreign: Object.entries(s.controlTotal.foreign)
+                        .map(([c, a]) => m(a, c))
+                        .join(" · "),
+                    })}
+                  </p>
+                ) : null}
                 <Checkbox label={t("financeShipping.import.confirmMismatch")} name="confirmTotalMismatch" checked={props.confirmMismatch} onChange={(e) => props.setConfirmMismatch(e.target.checked)} />
               </Banner>
             )
@@ -785,6 +898,34 @@ function StepCheck(props: StepCheckProps) {
           ) : null}
         </Stack>
       </Card>
+      {check.suspectedTotals.length > 0 ? (
+        <Card title={t("financeShipping.import.suspected.title")}>
+          <Stack gap={3}>
+            <Text variant="body-sm" tone="subdued">
+              {t("financeShipping.import.suspected.help")}
+            </Text>
+            {check.suspectedTotals.map((x) => (
+              <Stack key={x.ref} gap={2}>
+                <Text weight="semibold">{t("financeShipping.import.suspected.row", { n: x.rowNumber, service: x.serviceName ?? "—", amount: m(x.amount, x.currency) })}</Text>
+                <Text variant="body-sm" tone="subdued">
+                  {t(`financeShipping.import.suspected.reason.${x.reason}`)}
+                </Text>
+                {x.decision ? (
+                  <Badge tone={x.decision === "total" ? "neutral" : "warning"}>{t(`financeShipping.import.suspected.decided.${x.decision}`)}</Badge>
+                ) : null}
+                <Stack direction="horizontal" gap={2}>
+                  <Button onClick={() => props.onDecide(x.ref, "total")} disabled={busy || x.decision === "total"}>
+                    {t("financeShipping.import.suspected.asTotal")}
+                  </Button>
+                  <Button onClick={() => props.onDecide(x.ref, "charge")} disabled={busy || x.decision === "charge"}>
+                    {t("financeShipping.import.suspected.asCharge")}
+                  </Button>
+                </Stack>
+              </Stack>
+            ))}
+          </Stack>
+        </Card>
+      ) : null}
       {check.rowErrors.length > 0 ? (
         <Card title={t("financeShipping.import.rowErrors")}>
           <Stack gap={1}>

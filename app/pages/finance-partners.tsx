@@ -174,7 +174,31 @@ function AmbiguousCard({ data, t, locale }: SectionProps) {
   );
 }
 
-function ledgerCell(p: PartnerListItem, field: "accrued" | "payable" | "paid", locale: Locale, t: TFunction): string {
+/**
+ * «Нараховано» списку — ЧИСТА винагорода (нарахування + коригування / скасування, S5 R5-19): скасована повністю показує 0,
+ * а не первинне нарахування; коли коригування ≠ 0 — другий рядок «у т.ч. нараховано … · коригування …» (як у картці).
+ */
+function NetCell({ p, t, locale }: { p: PartnerListItem; t: TFunction; locale: Locale }) {
+  if (p.ledger.length === 0) return <>{t("partners.list.noCommissions")}</>;
+  return (
+    <Stack gap={1}>
+      {p.ledger.map((l) => (
+        <Stack gap={0} key={l.currency}>
+          <Text as="span" numeric>
+            {formatMoney(l.net, l.currency, locale)}
+          </Text>
+          {l.adjustments !== "0.00" ? (
+            <Text as="span" variant="caption" tone="subdued">
+              {t("partners.commissions.breakdown", { accrued: formatMoney(l.accrued, l.currency, locale), adjustments: formatMoney(l.adjustments, l.currency, locale) })}
+            </Text>
+          ) : null}
+        </Stack>
+      ))}
+    </Stack>
+  );
+}
+
+function ledgerCell(p: PartnerListItem, field: "payable" | "paid", locale: Locale, t: TFunction): string {
   if (p.ledger.length === 0) return t("partners.list.noCommissions");
   return p.ledger.map((l) => formatMoney(l[field], l.currency, locale)).join(" · ");
 }
@@ -242,7 +266,7 @@ function PartnersTable({ data, t, locale }: SectionProps) {
           },
           { key: "rate", header: t("partners.list.rate"), align: "end", render: (p) => formatRateBp(p.rateBp, locale) },
           { key: "orders", header: t("partners.list.orders"), align: "end", render: (p) => String(p.ordersInPeriod) },
-          { key: "accrued", header: t("partners.list.accrued"), align: "end", render: (p) => ledgerCell(p, "accrued", locale, t) },
+          { key: "net", header: t("partners.list.net"), align: "end", render: (p) => <NetCell p={p} t={t} locale={locale} /> },
           { key: "expected", header: t("partners.list.expected"), align: "end", render: (p) => moneyList(p.expected, locale) },
           { key: "payable", header: t("partners.list.payable"), align: "end", render: (p) => ledgerCell(p, "payable", locale, t) },
           { key: "paid", header: t("partners.list.paid"), align: "end", render: (p) => ledgerCell(p, "paid", locale, t) },

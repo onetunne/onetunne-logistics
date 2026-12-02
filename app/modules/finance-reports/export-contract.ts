@@ -28,8 +28,20 @@ export const DATASET_GROUPS: ReadonlyArray<{ key: "reports" | "operations" | "an
   { key: "reference", datasets: ["fx_rates"] },
 ];
 
-/** Найбільше рядків даних у файлі / на аркуші (більше → обрізано, X-Export-Truncated: 1, сторінка попереджає). */
+/** Найбільше рядків даних у файлі CSV (більше → обрізано, X-Export-Truncated: 1, сторінка попереджає). */
 export const FINANCE_EXPORT_MAX_ROWS = 50_000;
+/**
+ * Найбільше рядків даних у книзі XLSX — разом на всіх аркушах (S5 R6-22). Книга будується в пам'яті процесу сервера
+ * (write-excel-file): виміряно на PostgreSQL з 50 000 записів журналу, Node 22, `--max-old-space-size=192` — `entries`
+ * XLSX 50 000 рядків → V8 OOM (процес падає), 20 000 → потрібно > 128 МБ купи, 10 000 → ≤ 96 МБ (разом із ≈ 48 МБ
+ * самого застосунку). Більше рядків → XLSX не будується (помилка `xlsxTooLarge` з порадою взяти CSV або коротший період).
+ */
+export const FINANCE_EXPORT_XLSX_MAX_ROWS = 10_000;
+
+/** Ліміт рядків для формату: CSV — FINANCE_EXPORT_MAX_ROWS на таблицю, XLSX — FINANCE_EXPORT_XLSX_MAX_ROWS на книгу. */
+export function exportRowLimit(format: FinanceExportFormat): number {
+  return format === "xlsx" ? FINANCE_EXPORT_XLSX_MAX_ROWS : FINANCE_EXPORT_MAX_ROWS;
+}
 /** Найдовший текст клітинки (довший — обрізано з «…»). */
 export const FINANCE_EXPORT_MAX_TEXT = 2_000;
 

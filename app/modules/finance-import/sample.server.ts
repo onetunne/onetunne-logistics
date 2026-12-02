@@ -53,7 +53,8 @@ export const DEMO_SAMPLE_PROFILE: CarrierImportProfile = {
   decimalSeparator: ",",
   thousandsSeparator: "",
   dateFormat: "dd.mm.yyyy",
-  amountsIncludeVat: false,
+  // «Сума» зразка — до сплати (огляд S5, R4-12: «суми без ПДВ» тепер потребують колонки ПДВ; у зразку її немає).
+  amountsIncludeVat: true,
   weightUnit: "kg",
   chargeTypeRules: [...DEFAULT_CHARGE_TYPE_RULES],
   totalLabels: [...DEFAULT_TOTAL_LABELS],

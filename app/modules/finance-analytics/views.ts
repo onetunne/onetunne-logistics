@@ -3,7 +3,7 @@
  * відсутнє — null («—»), ніколи не 0 (F4). Повнота (§2.6, CompletenessSummary), маркер плитки, рядки P&L, порівняння.
  */
 import { ORDER_COMPONENTS, type CompletenessMarker, type OrderComponent, type ProfitLabel } from "~/domain/finance";
-import { fromMinor } from "~/lib/decimal";
+import { fromMinor, marginPercent } from "~/lib/decimal";
 import type { ReportPnlRow } from "~/modules/finance/core/contracts";
 import { completenessMarker, emptyCompleteness, type CompletenessSummary } from "~/modules/finance/core/states";
 import { compareValues, comparePercentPoints } from "./metrics";
@@ -17,7 +17,13 @@ export interface PnlFigures {
   refunds: string;
   chargebacks: string;
   cogs: string;
+  /**
+   * Показник плитки «Валовий прибуток» (§2.3): лише замовлення з фактичними виручкою й собівартістю («за N з M») +
+   * коригування партій періоду. НЕ рядок звіту P&L — поруч із підсумками T/NR/F не показується (R9-34).
+   */
   grossProfit: { value: string; ordersValue: string; periodAdjustment: string; orders: number; margin: string | null };
+  /** Рядок звіту P&L «Валовий прибуток» GP = NR + F (§2.2, «Разом» усіх стовпців) і маржа GP / NR — для стислого P&L і порівняння. */
+  grossProfitLine: { value: string; margin: string | null };
   profitFact: string | null;
   profitForecast: string | null;
   factValue: string;
@@ -46,6 +52,7 @@ export function pnlFigures(p: PnlPart, sum: PnlSummary = summarizePart(p)): PnlF
       orders: sum.grossProfit.orders,
       margin: sum.grossProfit.margin,
     },
+    grossProfitLine: { value: fromMinor(sum.totals.total.GP), margin: marginPercent(sum.totals.total.GP, sum.totals.total.NR) },
     profitFact: str(sum.profitFact),
     profitForecast: str(sum.profitForecast),
     factValue: fromMinor(sum.factValue),

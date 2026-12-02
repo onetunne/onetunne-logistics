@@ -169,7 +169,7 @@ async function alertRows(db: Db) {
 
 describe("demo production history: production statistics on a fresh demo", () => {
   it("90 days (default): receipts, good/defective, defect rate, on-time and late batches, defects by model and colour", async () => {
-    const s = await loadProductionStats(env.handle.db, { today: today(), period: "90", includeCosts: true });
+    const s = await loadProductionStats(env.handle.db, { today: today(), period: "90", actor: OWNER });
     expect(s.totals).toEqual({ good: 114, defective: 4, produced: 118, defectRate: 3.4, receipts: 3, batches: 2 });
     expect(s.timeliness).toEqual({ completed: 2, onTime: 1, late: 1, withoutDate: 0, onTimeRate: 50 });
     // «Без моделі» — останнім (groupDefects), решта — більше виготовлено вище.
@@ -194,11 +194,11 @@ describe("demo production history: production statistics on a fresh demo", () =>
   });
 
   it("30 days: only the late batch received 19 days ago; a year: the same as 90 days", async () => {
-    const s30 = await loadProductionStats(env.handle.db, { today: today(), period: "30" });
+    const s30 = await loadProductionStats(env.handle.db, { today: today(), period: "30", actor: STAFF });
     expect(s30.totals).toMatchObject({ good: 22, defective: 1, receipts: 1, batches: 1 });
     expect(s30.timeliness).toMatchObject({ completed: 1, onTime: 0, late: 1 });
     expect(s30.costs).toBeNull();
-    const s365 = await loadProductionStats(env.handle.db, { today: today(), period: "365" });
+    const s365 = await loadProductionStats(env.handle.db, { today: today(), period: "365", actor: STAFF });
     expect(s365.totals).toMatchObject({ good: 114, defective: 4, receipts: 3, batches: 2 });
   });
 
@@ -546,7 +546,7 @@ describe("demo production history: idempotent seed, reset", () => {
     await resetDemoData(env.ctx(OWNER));
     const db = env.handle.db;
     expect((await historyBatches(db)).map((b) => b.status)).toEqual(["closed", "received"]);
-    const s = await loadProductionStats(db, { today: today(), period: "90" });
+    const s = await loadProductionStats(db, { today: today(), period: "90", actor: STAFF });
     expect(s.totals).toMatchObject({ good: 114, defective: 4, receipts: 3, batches: 2 });
     await expectConsumptionAsPlanned(db);
     const balances = await allBalances(db);
@@ -572,7 +572,7 @@ describe("demo production history: an old demo database gets it once on start-up
   it("start-up adds the history once without changing final balances or alerts; batch numbers continue the sequence", async () => {
     const db = old.handle.db;
     // До оновлення — як стара демо-база: статистика порожня, витрат матеріалів немає.
-    expect((await loadProductionStats(db, { today: today(), period: "90" })).totals.receipts).toBe(0);
+    expect((await loadProductionStats(db, { today: today(), period: "90", actor: STAFF })).totals.receipts).toBe(0);
     expect((await listMaterials(db, {}, { now: new Date() })).rows.every((r) => r.consumedRecent === 0)).toBe(true);
     // Власник уже створив партію в старому демо: її номер лишається, історія отримує наступні.
     const own = await createBatch(old.ctx(OWNER), { title: "Партія власника", lines: [{ variantId: (await getBalances(db, { kind: "product" }, { limit: 1 })).rows[0]!.variantId!, quantity: 5 }] });
@@ -602,7 +602,7 @@ describe("demo production history: an old demo database gets it once on start-up
       const p = parseBatchNumber(b.number)!;
       if (p.year === ownSeq.year) expect(p.seq).toBeGreaterThan(ownSeq.seq);
     }
-    const s = await loadProductionStats(db, { today: today(), period: "90" });
+    const s = await loadProductionStats(db, { today: today(), period: "90", actor: STAFF });
     expect(s.totals).toMatchObject({ good: 114, defective: 4, receipts: 3, batches: 2 });
     expect(s.timeliness).toMatchObject({ onTime: 1, late: 1 });
     await expectConsumptionAsPlanned(db);

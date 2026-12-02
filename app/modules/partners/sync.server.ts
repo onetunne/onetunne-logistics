@@ -22,8 +22,13 @@
  *    `partner_commission` = −сума події (витрата). Повтор — нуль нових подій (I3). Дата коригування поточного
  *    партнера — найпізніша дата фактів, не старіших за його останню чинну подію (продажі після визнання — дата Києва
  *    happened_at; спори — decided_on) і рішення про атрибуцію (ухвалене цим викликом або рішення власника, не раніше
- *    тієї події); інакше — сьогодні; не раніше дати визнання. Невідома бажана сума (немає продажів, сума програного спору не внесена, інша валюта спору) чи
- *    неоднозначна атрибуція → подій не створює (проведене не змінюється).
+ *    тієї події; рішення власника — лише в день рішення: його застосовує синхронізація тієї ж транзакції); не раніше дати
+ *    визнання. Немає жодного такого факту (S5, R5-18: факт, прочитаний із запізненням, — повернення до визнання, старіше
+ *    рішення спору чи продаж, старіший за останню подію) → дата найпізнішого відомого факту, НІКОЛИ не «сьогодні»:
+ *    продаж до визнання (і підтверджені власником суми) — дата визнання з is_late_completion (R3, як WP4), продаж після
+ *    визнання / рішення спору — max(дата факту, дата визнання) (R2); fx_on — дата події. Невідома бажана сума (немає
+ *    продажів, сума програного спору не внесена, інша валюта спору) чи неоднозначна атрибуція → подій не створює
+ *    (проведене не змінюється).
  * 3. Замовлення виключено (тестове, вимкнено includeTestOrders, §2.5) → СТОРНО (F2, reverseEntries: дата й fx_on
  *    оригіналу — оригінал + сторно = 0 у будь-якій валюті, I14) усіх чинних записів винагороди замовлення; події
  *    стають нечинними (events.server.ts). Знову враховується → повторне проведення тих самих подій (repostEntries,
@@ -62,7 +67,7 @@ import { fromMinor, toMinorForCurrency } from "~/lib/decimal";
 import { businessDate } from "~/lib/periods";
 import { resolveAttribution, rateOn, type AttributionDecision, type CandidateCode } from "./attribution";
 import { isCodeValidOn, normalizeCode, normalizeOrderCodes } from "./codes";
-import { computeCommission, planCommissionEvents, type CommissionComputation, type CommissionTarget } from "./commission";
+import { computeCommission, isLossOutcome, planCommissionEvents, type CommissionComputation, type CommissionTarget } from "./commission";
 import { loadOrderEvents, type EventRow } from "./events.server";
 import type { Money, PartnerCodeSource, PartnerStatus } from "./types";
 
@@ -208,6 +213,8 @@ export async function syncPartnerCommission(tx: Tx, actor: PostingActor, orderId
   let comp: CommissionComputation | null = null;
   let salesSource: "shopify" | "demo" | null = null;
   let lastFactOn: string | null = null;
+  /** Дата коригування поточного партнера — дата визнання через факт до визнання, прочитаний пізно (R3, R5-18). */
+  let lateFact = false;
   if (attributed && counted) {
     const sales = await tx
       .select({
@@ -229,13 +236,21 @@ export async function syncPartnerCommission(tx: Tx, actor: PostingActor, orderId
         currency: orderDisputes.currency,
         decidedOn: orderDisputes.decidedOn,
         fullPartnerCancellation: orderDisputes.fullPartnerCancellation,
+        firstSeenAt: orderDisputes.firstSeenAt,
+        statusChangedAt: orderDisputes.statusChangedAt,
       })
       .from(orderDisputes)
       .where(eq(orderDisputes.orderId, orderId));
     comp = computeCommission({
       sales: sales.map((s) => ({ agreementKind: s.agreementKind as AgreementKind, lineType: s.lineType, totalAmount: s.totalAmount, totalTax: s.totalTax, currency: s.currency })),
       displayFinancialStatus: facts?.displayFinancialStatus ?? null,
-      disputes: disputes.map((d) => ({ ...d, outcome: d.outcome as DisputeOutcome | null })),
+      disputes: disputes.map((d) => ({
+        outcome: d.outcome as DisputeOutcome | null,
+        amount: d.amount,
+        recoveredAmount: d.recoveredAmount,
+        currency: d.currency,
+        fullPartnerCancellation: d.fullPartnerCancellation,
+      })),
       rateBp: attributed.rateBp!,
       confirmedProducts: opts.confirmedProducts ?? null,
     });
@@ -256,11 +271,20 @@ export async function syncPartnerCommission(tx: Tx, actor: PostingActor, orderId
         if (fresh(d)) lastFactOn = maxIsoDate(lastFactOn, d);
       }
       for (const d of disputes) if (d.decidedOn && d.outcome && fresh(d.decidedOn)) lastFactOn = maxIsoDate(lastFactOn, d.decidedOn);
-      // Рішення про атрибуцію: ухвалене цим викликом (автоматика змінила атрибуцію) або рішення власника.
-      const decisionIsNew = attr !== (existingAttr ?? null) || attributed.source === "owner";
+      // Рішення про атрибуцію: ухвалене цим викликом (автоматика змінила атрибуцію) або рішення власника в день рішення
+      // (його застосовує синхронізація тієї ж транзакції; пізніше — не «подія», інакше пізній факт, старіший за рішення,
+      // датувався б рішенням).
+      const decisionIsNew = attr !== (existingAttr ?? null) || (attributed.source === "owner" && attributed.decidedAt !== null && businessDate(attributed.decidedAt) === today);
       if (attributed.decidedAt && decisionIsNew) {
         const decided = businessDate(attributed.decidedAt);
         if (fresh(decided)) lastFactOn = maxIsoDate(lastFactOn, decided);
+      }
+      if (lastFactOn === null && finance.recognizedOn) {
+        // S5, R5-18: жодного факту, новішого за останню подію, — різницю дав факт, прочитаний із запізненням. Дата —
+        // найпізніший відомий факт (≥ справжньої дати факту, ≤ останньої події), не «сьогодні».
+        const fb = lateFactDate({ recognizedOn: finance.recognizedOn, recognizedAt, sales, disputes, confirmed: comp.known && comp.from === "confirmed" });
+        lastFactOn = fb.date;
+        lateFact = fb.late;
       }
     }
   }
@@ -320,7 +344,12 @@ export async function syncPartnerCommission(tx: Tx, actor: PostingActor, orderId
         .onConflictDoNothing({ target: partnerCommissionEvents.idempotencyKey })
         .returning();
       events = rows.length;
-      const toPost = rows.map((r) => entryOfEvent({ ...r, active: true }, r.kind === "accrual" && !finance.newlyRecognized));
+      const toPost = rows.map((r) =>
+        entryOfEvent(
+          { ...r, active: true },
+          (r.kind === "accrual" && !finance.newlyRecognized) || (lateFact && r.kind !== "accrual" && r.partnerId === attributed?.partnerId && r.recognizedOn === finance.recognizedOn),
+        ),
+      );
       if (toPost.length > 0) entries = (await postEntries(tx, actor, toPost, { now })).inserted;
     }
   }
@@ -353,6 +382,40 @@ export async function syncPartnerCommission(tx: Tx, actor: PostingActor, orderId
     component,
     review,
   };
+}
+
+/**
+ * Дата коригування, коли жоден факт не новіший за останню подію (S5, R5-18): найпізніший відомий факт замовлення.
+ * Продаж до визнання (і підтверджені власником суми) належить даті визнання — пізнє завершення (R3, `late`); продаж після
+ * визнання — max(дата Києва, дата визнання) (R2); спір із рішенням — max(дата рішення, дата визнання), без дати рішення —
+ * дата, коли зміну спору побачили (statusChangedAt / firstSeenAt); виграні / відкриті спори базу не змінюють. Рівні дати: R2 переважає R3 (не «пізнє завершення»).
+ */
+export function lateFactDate(input: {
+  recognizedOn: string;
+  recognizedAt: Date;
+  sales: ReadonlyArray<{ happenedAt: Date }>;
+  disputes: ReadonlyArray<{ outcome: string | null; decidedOn: string | null; statusChangedAt: Date | null; firstSeenAt: Date }>;
+  confirmed: boolean;
+}): { date: string; late: boolean } {
+  let date: string | null = null;
+  let late = false;
+  const consider = (d: string, isLate: boolean) => {
+    const v = d > input.recognizedOn ? d : input.recognizedOn;
+    if (date === null || v > date) {
+      date = v;
+      late = isLate;
+    } else if (v === date && !isLate) late = false;
+  };
+  for (const s of input.sales) {
+    if (s.happenedAt.getTime() <= input.recognizedAt.getTime()) consider(input.recognizedOn, true);
+    else consider(businessDate(s.happenedAt), false);
+  }
+  for (const d of input.disputes) {
+    if (!isLossOutcome(d.outcome as DisputeOutcome | null)) continue;
+    consider(d.decidedOn ?? businessDate(d.statusChangedAt ?? d.firstSeenAt), false);
+  }
+  if (input.confirmed) consider(input.recognizedOn, true);
+  return date === null ? { date: input.recognizedOn, late: true } : { date, late };
 }
 
 function componentOf(input: {

@@ -8,7 +8,15 @@
  *   повторне анулювання версії, яку власник бачив і яку вже анульовано (новішої немає), — «без змін».
  * - Причина обов'язкова, якщо на дату є рядок автоматичного джерела (НБУ у робочому режимі, демо — у демо) або це
  *   виправлення (уже були ручні версії на цю дату); також — для анулювання.
- * - Дата в закритому місяці — відмова (finance.error.monthClosed, під спільним блокуванням місяця).
+ * - Дата в закритому місяці (S5, R1-00; §3.4, відхилення кроку S5): курс можна лише ДОДАТИ на дату, де курсу немає
+ *   зовсім — ні ручного чи автоматичного на дату, ні запасного (pickRate → «немає курсу»), з обов'язковою причиною й
+ *   історією змін. Такий курс потрібен записам ВІДКРИТИХ місяців, чия дата курсу лежить у закритому місяці (виручка й
+ *   комісії — за датою оплати, R1/D-25; пізні записи й сторно — за справжньою датою), інакше наступний місяць не закрити
+ *   без повторного відкриття попереднього. Він не змінює жодного вже чинного курсу (див. closedMonthGap), знімки
+ *   закритого місяця незмінні (звіти закритого місяця читаються лише зі знімків). Замінити чи анулювати наявний курс
+ *   закритого місяця — відмова (finance.error.monthClosed / financeFx.error.closedMonthRateExists); обміни валюти
+ *   закритого місяця не перераховуються (обмін потребує точного курсу, тож на дату без курсу обміну бути не може —
+ *   перевірено ще раз). Перевірка — під спільним блокуванням місяця (FIPE) і блокуванням валюти lockClosedMonthRates.
  * - Кожна зміна → finance_change_log (fx_rate) з кількістю зачеплених записів і Δ прибутку у валюті звітності (у тій
  *   самій транзакції), audit_log — лише id і кількості. Δ і кількість ураховують і перерахунок курсової різниці обмінів
  *   цієї дати (repriceConversions: сторно попередніх і нові записи), який виконується ДО підрахунку.
@@ -27,14 +35,16 @@ import { writeAudit } from "~/modules/audit/audit.server";
 import { completeFxPendingLayers } from "~/modules/costing/fx-pending.server";
 import { requireFinance } from "~/modules/finance/core/access.server";
 import { writeFinanceChange } from "~/modules/finance/core/change-log.server";
-import { assertMonthOpen } from "~/modules/finance/core/closed-month.server";
+import { assertMonthOpen, isMonthClosed, monthOf } from "~/modules/finance/core/closed-month.server";
+import { lockFinancePeriodShared } from "~/modules/finance/core/locks.server";
+import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
 import { loadFinanceSettings } from "~/modules/finance/core/settings.server";
 import { maskFreeTextNote } from "~/modules/privacy/notes";
 import type { ServiceContext } from "~/server/types";
 import { conversionsNeedingRate, repriceConversions } from "./conversions-internal.server";
 import { loadRateRows, rateChangeImpact, type RateImpact } from "./impact.server";
 import { pickRate } from "./rate-for.server";
-import { lockRateDates } from "./rate-lock.server";
+import { lockClosedMonthRates, lockRateDates } from "./rate-lock.server";
 import { parseRateCurrency, parseRateInput } from "./rate-input";
 import { automaticRateSources } from "./sql";
 
@@ -144,6 +154,29 @@ async function afterChange(
   return { impact, repriced: reprice.repriced };
 }
 
+/**
+ * Дата курсу в закритому місяці: курс можна лише додати на дату без жодного курсу (ні на дату, ні запасного). Тоді він
+ * не змінює жодного чинного курсу: для дати d' ∈ (d, d + fallbackDays] попередній курс, якщо був, датований (d, d'] —
+ * ближчий за d, тож лишається; рядків у [d' − fallbackDays, d) немає (бо їх немає в [d − fallbackDays, d]). Курс лише
+ * заповнює прогалини (дати, де курсу не було).
+ */
+async function closedMonthGap(
+  tx: Tx,
+  ctx: Ctx,
+  input: { currency: string; date: string; month: string; before: Awaited<ReturnType<typeof loadRateRows>>; fallbackDays: number; reason: string | null },
+): Promise<void> {
+  const eff = pickRate(input.before, input.currency, input.date, ctx.mode, input.fallbackDays);
+  if (eff.ok) {
+    throw new DomainError("financeFx.error.closedMonthRateExists", 409, { month: input.month, currency: input.currency, date: input.date, rateDate: eff.rateDate });
+  }
+  if (!input.reason) throw new DomainError("financeFx.error.reasonRequired", 400);
+  // Обмін потребує точного курсу обох валют (exactRate), тож на дату без курсу чинного обміну цієї валюти бути не може;
+  // якщо він усе ж є — перерахунок провів би записи закритого місяця: відмова.
+  if ((await conversionsNeedingRate(tx, { currency: input.currency, date: input.date, mode: ctx.mode })) > 0) {
+    throw new DomainError("finance.error.monthClosed", 409, { month: input.month });
+  }
+}
+
 /** Зберігає ручний курс (нова версія). */
 export async function saveManualRate(ctx: Ctx, input: SaveManualRateInput): Promise<SaveManualRateResult> {
   requireFinance(ctx, "manage");
@@ -155,9 +188,16 @@ export async function saveManualRate(ctx: Ctx, input: SaveManualRateInput): Prom
   const reason = maskFreeTextNote(input.reason, MANUAL_RATE_REASON_MAX);
   const settings = await loadFinanceSettings(ctx.db);
   const fb = settings.fx.fallbackDays;
+  const month = monthOf(date);
+  // Закрити можна лише повністю минулий місяць: дата поточного чи майбутнього місяця не буває в закритому.
+  const pastMonth = month < monthOf(today);
   return ctx.db.transaction(async (tx) => {
     await lockRateDates(tx, [currency], date);
-    await assertMonthOpen(tx, date);
+    if (pastMonth) await lockClosedMonthRates(tx, currency);
+    await lockFinancePeriodShared(tx, DEFAULT_STORE_ID, month);
+    const closed = await isMonthClosed(tx, date);
+    // Закритий «майбутній» місяць (годинник інших процесів) — без блокування валюти: як раніше, відмова.
+    if (closed && !pastMonth) throw new DomainError("finance.error.monthClosed", 409, { month });
     const existing = await manualRows(tx, currency, date);
     const current = existing.find((r) => r.isCurrent) ?? null;
     const base = { currency, effectiveDate: date, reportingCurrency: settings.reportingCurrency, completedLayers: 0, repricedConversions: 0 };
@@ -168,11 +208,13 @@ export async function saveManualRate(ctx: Ctx, input: SaveManualRateInput): Prom
     if (input.expectedVersion !== undefined && input.expectedVersion !== null && input.expectedVersion !== (current?.version ?? 0)) {
       throw new ConflictError();
     }
+    const before = await loadRateRows(tx, [currency], addDays(date, -fb), addDays(date, fb));
+    // Закритий місяць: лише нова дата без жодного курсу (поточний ручний курс дати теж «курс» — не замінюється).
+    if (closed) await closedMonthGap(tx, ctx, { currency, date, month, before, fallbackDays: fb, reason });
     const maxVersion = existing.reduce((m, r) => Math.max(m, r.version), 0);
     if (!reason && (maxVersion > 0 || (await hasAutomaticRow(tx, currency, date, ctx)))) {
       throw new DomainError("financeFx.error.reasonRequired", 400);
     }
-    const before = await loadRateRows(tx, [currency], addDays(date, -fb), addDays(date, fb));
     if (current) {
       const [off] = await tx
         .update(fxRates)
@@ -220,7 +262,13 @@ export async function saveManualRate(ctx: Ctx, input: SaveManualRateInput): Prom
       reason,
     });
     const { completed } = await completeFxPendingLayers(tx, ctx.actor, { currency });
-    await writeAudit(tx, ctx.actor, "finance.fx_rate_saved", { type: "fx_rate", id: row!.id }, { version, affectedEntries: impact.affectedEntries, completed });
+    await writeAudit(
+      tx,
+      ctx.actor,
+      "finance.fx_rate_saved",
+      { type: "fx_rate", id: row!.id },
+      { version, affectedEntries: impact.affectedEntries, completed, ...(closed ? { closedMonth: true } : {}) },
+    );
     return {
       duplicate: false,
       id: row!.id,

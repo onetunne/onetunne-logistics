@@ -3,6 +3,10 @@
  * ресурсний маршрут …/finance/export перевіряє те саме ще до виклику). Набір FINANCE_EXPORT_DATASETS → CSV (одна
  * таблиця; buildCsv) або XLSX (аркуш на таблицю + «Пояснення»; write-excel-file без формул). Ліміт — FINANCE_EXPORT_MAX_ROWS
  * рядків на таблицю (обрізано → truncated, заголовок X-Export-Truncated: 1, сторінка попереджає; у поясненнях — рядок).
+ * XLSX (S5 R6-22) — не більше FINANCE_EXPORT_XLSX_MAX_ROWS рядків на книгу (набір читається з цим лімітом; більше →
+ * DomainError `financeReports.export.error.xlsxTooLarge`, файл не будується — порада взяти CSV або коротший період).
+ * Експорти в процесі виконуються ПО ОДНОМУ (черга withExportSlot): пікова пам'ять не складається з кількох паралельних
+ * завантажень, тож сервер із `--max-old-space-size=192` не падає від двох одночасних експортів.
  * Кожен експорт → audit_log `finance.exported {dataset, format, rows, truncated, fromDay, toDay}` — без сум і персональних
  * даних (дати — числами РРРРММДД: журнал маскує рядки цифр як телефони).
  */
@@ -19,7 +23,9 @@ import type { ServiceContext } from "~/server/types";
 import {
   DATASET_FORMATS,
   FINANCE_CSV_CONTENT_TYPE,
+  exportRowLimit,
   FINANCE_EXPORT_MAX_ROWS,
+  FINANCE_EXPORT_XLSX_MAX_ROWS,
   financeExportFileName,
   XLSX_CONTENT_TYPE,
   type FinanceExportFormat,
@@ -85,10 +91,23 @@ export function explanationLines(
   return lines;
 }
 
+let exportQueue: Promise<unknown> = Promise.resolve();
+
+/** Черга експортів процесу: наступний починається після завершення (успіху чи помилки) попереднього. */
+export function withExportSlot<T>(fn: () => Promise<T>): Promise<T> {
+  const run = exportQueue.then(fn, fn);
+  exportQueue = run.catch(() => undefined);
+  return run;
+}
+
 /** Файл набору (CSV / XLSX) з журналом експорту. */
 export async function exportFinanceDataset(ctx: ServiceContext, params: FinanceExportParams, opts: { locale: Locale }): Promise<FinanceExportFile> {
   requireFinance(ctx, "view");
   if (!DATASET_FORMATS[params.dataset]?.includes(params.format)) throw new DomainError("financeReports.export.error.format", 400);
+  return withExportSlot(() => buildExportFile(ctx, params, opts));
+}
+
+async function buildExportFile(ctx: ServiceContext, params: FinanceExportParams, opts: { locale: Locale }): Promise<FinanceExportFile> {
   const { value: settings } = await getFinanceSettings(ctx);
   const display = [...new Set([settings.reportingCurrency, ...settings.displayCurrencies])];
   const currency = params.currency && display.includes(params.currency) ? params.currency : settings.reportingCurrency;
@@ -98,9 +117,14 @@ export async function exportFinanceDataset(ctx: ServiceContext, params: FinanceE
     granularity: params.granularity,
     compare: params.compare,
     locale: opts.locale,
+    maxRows: exportRowLimit(params.format),
   });
   const rows = result.tables.reduce((a, t) => a + t.rows.length, 0);
   const truncated = result.tables.some((t) => t.truncated);
+  // XLSX понад ліміт книги не будується (R6-22: OOM процесу) — чесна відмова з порадою, а не обрізаний файл.
+  if (params.format === "xlsx" && (rows > FINANCE_EXPORT_XLSX_MAX_ROWS || truncated)) {
+    throw new DomainError("financeReports.export.error.xlsxTooLarge", 400, { max: FINANCE_EXPORT_XLSX_MAX_ROWS, csvMax: FINANCE_EXPORT_MAX_ROWS });
+  }
   let body: string | Uint8Array;
   if (params.format === "csv") {
     const [table] = result.tables;

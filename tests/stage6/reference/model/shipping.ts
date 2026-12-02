@@ -145,6 +145,11 @@ export interface StatWaybill {
 }
 
 const COST_TYPES: ReadonlySet<ChargeType> = new Set(["delivery", "additional_service", "insurance", "other", "credit"]);
+/**
+ * Накладна фактична лише з ≥ 1 ДОДАТНИМ нарахуванням цих типів (огляд S5, R4-17): накладна лише з кредитами — не
+ * від'ємна «вартість відправлення», а окремий лічильник `creditOnly`.
+ */
+const CHARGE_COST_TYPES: ReadonlySet<ChargeType> = new Set(["delivery", "additional_service", "insurance", "other"]);
 
 export interface ShippingStats {
   waybills: number;
@@ -154,7 +159,12 @@ export interface ShippingStats {
   returns: string;
   storage: string;
   customsDuty: string;
-  byCountry: Record<string, { waybills: number; withActual: number; averageCost: string | null; perKg: string | null; averageForecast: string | null }>;
+  creditOnly: { waybills: number; amount: string };
+  /**
+   * `difference` — середнє (факт − прогноз) лише за накладними з І прогнозом, І фактом (`comparable`), як «прогноз vs
+   * факт» (огляд S5, R4-10); `averageForecast` — за всіма накладними з прогнозом.
+   */
+  byCountry: Record<string, { waybills: number; withActual: number; averageCost: string | null; perKg: string | null; averageForecast: string | null; comparable: number; difference: string | null }>;
   forecastVsActual: {
     count: number;
     forecast: string;
@@ -182,7 +192,9 @@ export function shippingStats(waybills: readonly StatWaybill[], o: { from: strin
   let returns = 0n;
   let storage = 0n;
   let duty = 0n;
-  const countries = new Map<string, { n: number; a: number; cost: Cents; grams: number; costKg: Cents; fc: Cents; fcn: number }>();
+  let creditOnlyN = 0;
+  let creditOnlySum = 0n;
+  const countries = new Map<string, { n: number; a: number; cost: Cents; grams: number; costKg: Cents; fc: Cents; fcn: number; cmp: number; cmpDelta: Cents }>();
   let fcSum = 0n;
   let acSum = 0n;
   let fvCount = 0;
@@ -190,10 +202,11 @@ export function shippingStats(waybills: readonly StatWaybill[], o: { from: strin
   let absPct: Rational = R_ZERO;
   const byBasis = new Map<ForecastBasis, { count: number; delta: Cents }>();
   for (const w of list) {
-    const c = countries.get(w.country) ?? { n: 0, a: 0, cost: 0n, grams: 0, costKg: 0n, fc: 0n, fcn: 0 };
+    const c = countries.get(w.country) ?? { n: 0, a: 0, cost: 0n, grams: 0, costKg: 0n, fc: 0n, fcn: 0, cmp: 0, cmpDelta: 0n };
     c.n += 1;
     let cost = 0n;
     let hasCost = false;
+    let anyCostLine = false;
     let ok = true;
     for (const l of w.lines) {
       const val = cv(l);
@@ -203,7 +216,8 @@ export function shippingStats(waybills: readonly StatWaybill[], o: { from: strin
       }
       if (COST_TYPES.has(l.chargeType)) {
         cost += val;
-        hasCost = true;
+        anyCostLine = true;
+        if (CHARGE_COST_TYPES.has(l.chargeType) && val > 0n) hasCost = true;
       } else if (l.chargeType === "return_delivery" || l.chargeType === "redirect") returns += val;
       else if (l.chargeType === "storage") storage += val;
       else if (l.chargeType === "customs_duty") duty += val;
@@ -212,6 +226,10 @@ export function shippingStats(waybills: readonly StatWaybill[], o: { from: strin
     if (fc !== null) {
       c.fc += fc;
       c.fcn += 1;
+    }
+    if (anyCostLine && !hasCost && ok) {
+      creditOnlyN += 1;
+      creditOnlySum += cost;
     }
     if (hasCost && ok) {
       withActual += 1;
@@ -227,6 +245,8 @@ export function shippingStats(waybills: readonly StatWaybill[], o: { from: strin
         fcSum += fc;
         acSum += cost;
         const d = cost - fc;
+        c.cmp += 1;
+        c.cmpDelta += d;
         if (fc > 0n) absPct = rAdd(absPct, rational(abs(d), fc));
         if (amountVsForecast(cost, fc, v)) over += 1;
         const b = byBasis.get(w.forecast.basis) ?? { count: 0, delta: 0n };
@@ -245,6 +265,8 @@ export function shippingStats(waybills: readonly StatWaybill[], o: { from: strin
       averageCost: c.a > 0 ? str(divRound(c.cost, BigInt(c.a))) : null,
       perKg: c.grams > 0 ? str(divRound(c.costKg * 1000n, BigInt(c.grams))) : null,
       averageForecast: c.fcn > 0 ? str(divRound(c.fc, BigInt(c.fcn))) : null,
+      comparable: c.cmp,
+      difference: c.cmp > 0 ? str(divRound(c.cmpDelta, BigInt(c.cmp))) : null,
     };
   }
   return {
@@ -255,6 +277,7 @@ export function shippingStats(waybills: readonly StatWaybill[], o: { from: strin
     returns: str(returns),
     storage: str(storage),
     customsDuty: str(duty),
+    creditOnly: { waybills: creditOnlyN, amount: str(creditOnlySum) },
     byCountry,
     forecastVsActual: {
       count: fvCount,

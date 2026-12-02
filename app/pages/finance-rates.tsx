@@ -7,7 +7,9 @@
  * курсу», правило вибору rateFor) · «Курс вручну» («1 EUR = … грн», причина, версії, кількість зачеплених записів і Δ,
  * анулювання) · «Версії ручних курсів» · «Обмін валюти» (форма й перелік, курсова різниця) · «Курси НБУ» (вимикач і
  * стан, «Оновити зараз», «Завантажити історичні курси» — неактивні без вимикача; у демо НБУ немає) · «Курси для тарифів
- * Checkout (не фінансові)» лише для читання · посилання на джерело. Порожня база — «Немає даних» / порожні стани; суми й
+ * Checkout (не фінансові)» лише для читання · посилання на джерело. S5 (R1-00): «Курси, потрібні записам відкритих
+ * місяців» (дати курсу без курсу, зокрема в закритих місяцях) і пояснення у «Курс вручну», коли дата — у закритому місяці
+ * (курс можна лише додати на дату без курсу; анулювання там немає). Порожня база — «Немає даних» / порожні стани; суми й
  * курси — десяткові рядки (app/lib/format.ts, formatRate), відсутнє — «—», ніколи не 0.
  */
 import type { ReactNode } from "react";
@@ -18,7 +20,7 @@ import { useHref } from "~/components/shell";
 import { FX_CONVERSION_COUNTERPARTIES, FX_RATE_UNITS, QUICK_CURRENCIES } from "~/domain/finance";
 import { useLocale, useT, type TFunction } from "~/i18n";
 import type { Locale } from "~/i18n/types";
-import { formatDateTime, formatIsoDate, formatMoney } from "~/lib/format";
+import { formatDateTime, formatIsoDate, formatMoney, formatMonthYear } from "~/lib/format";
 import { isSupportedCurrency } from "~/lib/decimal";
 import { addDays, businessDate, daysBetween, parseIsoDate } from "~/lib/periods";
 import { requireFinanceOr403 } from "~/modules/finance/core/access.server";
@@ -30,7 +32,17 @@ import { formatRate } from "~/modules/fx/display";
 import { saveManualRate, voidManualRate } from "~/modules/fx/manual-rates.server";
 import { requestNbuBackfill, requestNbuFetch, setNbuEnabled } from "~/modules/fx/nbu-fetch.server";
 import { NBU_BACKFILL_EARLIEST, NBU_BACKFILL_MAX_YEARS } from "~/modules/fx/nbu-parse";
-import { getCheckoutRatesView, getNbuState, listManualRateVersions, listRateCurrencies, listRateMatrix, RATE_MATRIX_MAX_DAYS, type RateCell } from "~/modules/fx/queries.server";
+import {
+  getCheckoutRatesView,
+  getNbuState,
+  getRateDateMonth,
+  listManualRateVersions,
+  listRateCurrencies,
+  listRateMatrix,
+  listRatesNeededByOpenMonths,
+  RATE_MATRIX_MAX_DAYS,
+  type RateCell,
+} from "~/modules/fx/queries.server";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
 import {
@@ -79,7 +91,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const rateCurrencyOptions = [...new Set([...QUICK_CURRENCIES, ...display, ...known])].filter((c) => c !== "UAH" && isSupportedCurrency(c));
   const editCurrency = codeOf(sp.get("rateCurrencyOther")) ?? codeOf(sp.get("rateCurrency")) ?? rateCurrencyOptions[0] ?? "EUR";
   const editDate = parseIsoDate(sp.get("rateDate")) ?? today;
-  const [matrix, editMatrix, versions, nbu, conversions, conflicts, checkout] = await Promise.all([
+  const [matrix, editMatrix, versions, nbu, conversions, conflicts, checkout, editMonth, needed] = await Promise.all([
     listRateMatrix(ctx, { from, to, currencies }),
     editCurrency !== "UAH" ? listRateMatrix(ctx, { from: editDate, to: editDate, currencies: [editCurrency] }) : null,
     listManualRateVersions(ctx, { limit: 50 }),
@@ -87,6 +99,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
     listFxConversions(ctx, { limit: 50 }),
     listDiscrepancies(ctx, { type: "fx_rate_conflict", status: "open", limit: 50 }),
     getCheckoutRatesView(ctx),
+    getRateDateMonth(ctx, editDate),
+    listRatesNeededByOpenMonths(ctx),
   ]);
   return {
     demo: ctx.mode === "demo",
@@ -97,7 +111,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
     rateCurrencyOptions,
     conversionCurrencies: [...new Set(["UAH", ...rateCurrencyOptions])],
     matrix,
-    edit: { currency: editCurrency, date: editDate, cell: editMatrix?.rows[0]?.cells[editCurrency] ?? null },
+    edit: { currency: editCurrency, date: editDate, cell: editMatrix?.rows[0]?.cells[editCurrency] ?? null, month: editMonth },
+    needed,
     versions,
     nbu,
     conversions,
@@ -115,7 +130,10 @@ function localizedError(e: unknown, locale: Locale): ActionResult {
   if (r.error === "error.notFound") return { ok: false, error: "financeFx.error.notFound" };
   if (!r.params) return r;
   const params: Record<string, string | number> = { ...r.params };
-  if (typeof params.date === "string" && parseIsoDate(params.date)) params.date = formatIsoDate(params.date, locale);
+  for (const k of ["date", "rateDate"]) {
+    const v = params[k];
+    if (typeof v === "string" && parseIsoDate(v)) params[k] = formatIsoDate(v, locale);
+  }
   // Місяць (finance.error.monthClosed) форматує централізовано localizeParams (ActionBanner).
   return { ...r, params };
 }
@@ -268,6 +286,7 @@ export default function FinanceRatesPage() {
         ) : null}
         <ActionBanner data={actionData} />
         <ConflictsCard data={data} t={t} locale={locale} />
+        <NeededRatesCard data={data} t={t} locale={locale} />
         <RatesTableCard data={data} t={t} locale={locale} />
         <ManualRateCard data={data} t={t} locale={locale} />
         <VersionsCard data={data} t={t} locale={locale} />
@@ -473,7 +492,7 @@ function RatesTableCard({ data, t, locale }: SectionProps) {
 function ManualRateCard({ data, t, locale }: SectionProps) {
   const navigation = useNavigation();
   const busy = navigation.state === "submitting" && navigation.formData?.get("intent") === "saveRate";
-  const { currency, date, cell } = data.edit;
+  const { currency, date, cell, month } = data.edit;
   const manual = cell?.manual ?? null;
   const eff = cell?.effective ?? null;
   const defaultUnits = String(manual?.units ?? cell?.automatic?.units ?? 1);
@@ -542,6 +561,11 @@ function ManualRateCard({ data, t, locale }: SectionProps) {
             },
           ]}
         />
+        {month.closed ? (
+          <Banner tone={eff ? "warning" : "info"} title={t("financeFx.closed.title", { month: formatMonthYear(month.month, locale) })}>
+            <p>{t(eff ? "financeFx.closed.locked" : "financeFx.closed.add")}</p>
+          </Banner>
+        ) : null}
         <Form method="post" preventScrollReset>
           <input type="hidden" name="intent" value="saveRate" />
           <input type="hidden" name="currency" value={currency} />
@@ -559,7 +583,14 @@ function ManualRateCard({ data, t, locale }: SectionProps) {
               />
               <Select label={t("financeFx.manual.units")} name="units" defaultValue={defaultUnits} options={UNIT_OPTIONS} helpText={t("financeFx.manual.unitsHelp")} />
             </Grid>
-            <TextField label={t("financeFx.manual.reason")} name="reason" maxLength={300} multiline={2} helpText={t("financeFx.manual.reasonHelp")} />
+            <TextField
+              label={t("financeFx.manual.reason")}
+              name="reason"
+              maxLength={300}
+              multiline={2}
+              required={month.closed}
+              helpText={t(month.closed ? "financeFx.closed.reasonHelp" : "financeFx.manual.reasonHelp")}
+            />
             <div>
               <Button type="submit" variant="primary" disabled={busy}>
                 {t("financeFx.manual.save")}
@@ -567,7 +598,7 @@ function ManualRateCard({ data, t, locale }: SectionProps) {
             </div>
           </FormLayout>
         </Form>
-        {manual ? (
+        {manual && !month.closed ? (
           <Form method="post" preventScrollReset>
             <input type="hidden" name="intent" value="voidRate" />
             <input type="hidden" name="currency" value={currency} />
@@ -589,6 +620,52 @@ function ManualRateCard({ data, t, locale }: SectionProps) {
               </div>
             </FormLayout>
           </Form>
+        ) : null}
+      </Stack>
+    </Card>
+  );
+}
+
+/** Дати курсу, яких бракує записам відкритих місяців (R1-00): дата може лежати в закритому місяці. */
+function NeededRatesCard({ data, t, locale }: SectionProps) {
+  const { rows, total } = data.needed;
+  if (rows.length === 0) return null;
+  return (
+    <Card title={t("financeFx.needed.title")} description={t("financeFx.needed.description")} padded={false}>
+      <Stack gap={0}>
+        <DataTable
+          caption={t("financeFx.needed.title")}
+          rows={rows}
+          rowKey={(r) => `${r.currency}|${r.date}`}
+          columns={[
+            {
+              key: "date",
+              header: t("financeFx.needed.date"),
+              primary: true,
+              render: (r) => (
+                <Stack gap={1}>
+                  <span>{formatIsoDate(r.date, locale)}</span>
+                  {r.monthClosed ? (
+                    <span>
+                      <Badge size="sm" tone="outline">
+                        {t("financeFx.needed.closedMonth")}
+                      </Badge>
+                    </span>
+                  ) : null}
+                </Stack>
+              ),
+            },
+            { key: "currency", header: t("financeFx.needed.currency"), render: (r) => r.currency },
+            { key: "entries", header: t("financeFx.needed.entries"), align: "end", render: (r) => String(r.entries) },
+            { key: "action", header: "", render: (r) => <ManualLink currency={r.currency} date={r.date} t={t} /> },
+          ]}
+        />
+        {total > rows.length ? (
+          <Inset>
+            <Text variant="body-sm" tone="subdued">
+              {t("financeFx.needed.more", { shown: rows.length, total })}
+            </Text>
+          </Inset>
         ) : null}
       </Stack>
     </Card>

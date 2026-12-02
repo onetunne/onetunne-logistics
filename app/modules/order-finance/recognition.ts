@@ -17,6 +17,7 @@
 import { SHIPPED_STATUSES, type OrderStatus } from "~/domain/order-status";
 import type { FxRateDatePolicy, OrderFinanceState, RecognitionBasis } from "~/domain/finance";
 import { businessDate } from "~/lib/periods";
+import { transactionCounts } from "./counted-transactions";
 
 export interface RecognitionEvidence {
   /** min(shipments.handed_over_at) відправлень замовлення. */
@@ -85,13 +86,14 @@ export interface PaymentTransactionLike {
 }
 
 /**
- * Дата оплати (D-25): Київ-дата першої SUCCESS-транзакції SALE / CAPTURE (не тестової, з `processedAt`); без
- * транзакцій — дата `placed_at`.
+ * Дата оплати (D-25): Київ-дата першої SUCCESS-транзакції SALE / CAPTURE, що рахується (counted-transactions.ts: не
+ * тестова, або тестова при `includeTest` — тестове замовлення з includeTestOrders), з `processedAt`; без транзакцій —
+ * дата `placed_at`.
  */
-export function paymentDateOf(transactions: readonly PaymentTransactionLike[], placedAt: Date): string {
+export function paymentDateOf(transactions: readonly PaymentTransactionLike[], placedAt: Date, includeTest = false): string {
   let first: Date | null = null;
   for (const t of transactions) {
-    if (t.status !== "SUCCESS" || t.test || (t.kind !== "SALE" && t.kind !== "CAPTURE") || !t.processedAt) continue;
+    if (!transactionCounts(t, includeTest) || (t.kind !== "SALE" && t.kind !== "CAPTURE") || !t.processedAt) continue;
     if (!first || t.processedAt < first) first = t.processedAt;
   }
   return businessDate(first ?? placedAt);

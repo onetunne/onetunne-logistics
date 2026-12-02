@@ -111,7 +111,8 @@ describe("G15 — shipping statistics per waybill through real flows", () => {
       storage: m.storage,
       customsDuty: m.customsDuty,
     });
-    for (const c of s.byCountry) expect({ waybills: c.waybills, withActual: c.withActual, averageCost: c.averageCost, perKg: c.perKg, averageForecast: c.averageForecast }).toEqual(m.byCountry[c.country]);
+    for (const c of s.byCountry) expect({ waybills: c.waybills, withActual: c.withActual, averageCost: c.averageCost, perKg: c.perKg, averageForecast: c.averageForecast, comparable: c.comparable, difference: c.difference }).toEqual(m.byCountry[c.country]);
+    expect(s.creditOnly).toEqual(m.creditOnly);
     const { largest: _l, ...fva } = s.forecastVsActual;
     expect(fva).toEqual(m.forecastVsActual);
     // «Без накладної: 0»; сума незіставлених рядків періоду — видно (тут 0,00).
@@ -171,11 +172,13 @@ describe("I5 (shipping statistics): the pure function equals the reference model
         variance: { percent: 15, minMinor: 5000n },
       });
       const { largest: _x, ...fva } = a.forecastVsActual;
-      expect({ ...fva, totals: [a.waybills, a.withActual, a.averageCost, a.totalCost, a.returns, a.storage, a.customsDuty, a.unconverted] }, `run ${run}`).toEqual({
+      expect({ ...fva, totals: [a.waybills, a.withActual, a.averageCost, a.totalCost, a.returns, a.storage, a.customsDuty, a.unconverted], creditOnly: a.creditOnly }, `run ${run}`).toEqual({
         ...m.forecastVsActual,
         totals: [m.waybills, m.withActual, m.averageCost, m.totalCost, m.returns, m.storage, m.customsDuty, m.unconverted],
+        creditOnly: m.creditOnly,
       });
-      for (const c of a.byCountry) expect({ waybills: c.waybills, withActual: c.withActual, averageCost: c.averageCost, perKg: c.perKg, averageForecast: c.averageForecast }, `run ${run} ${c.country}`).toEqual(m.byCountry[c.country]);
+      for (const c of a.byCountry)
+        expect({ waybills: c.waybills, withActual: c.withActual, averageCost: c.averageCost, perKg: c.perKg, averageForecast: c.averageForecast, comparable: c.comparable, difference: c.difference }, `run ${run} ${c.country}`).toEqual(m.byCountry[c.country]);
     }
   });
 });

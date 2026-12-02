@@ -295,13 +295,15 @@ function Header({ card, t, locale }: { card: OrderFinanceCardData; t: TFunction;
 function PaidLine({ card, t, locale }: { card: OrderFinanceCardData; t: TFunction; locale: Locale }) {
   const p = card.paid;
   if (!p) return null;
+  // «—» замість «0,00»: платежі є, але всі тестові й не рахуються (F4, огляд S5 R2-01).
+  const money = (v: string | null) => (v === null ? DASH : formatMoney(v, p.currency, locale));
   return (
     <Stack gap={1}>
       <Text weight="semibold">
-        {t("financeOrders.card.paid")}: {formatMoney(p.received, p.currency, locale)}
+        {t("financeOrders.card.paid")}: {money(p.received)}
       </Text>
-      <Sub>{t("financeOrders.card.paidDetail", { refunded: formatMoney(p.refunded, p.currency, locale), net: formatMoney(p.net, p.currency, locale) })}</Sub>
-      {p.presentment ? (
+      <Sub>{t("financeOrders.card.paidDetail", { refunded: money(p.refunded), net: money(p.net) })}</Sub>
+      {p.presentment && p.received !== null ? (
         <Sub>
           {t("financeOrders.card.presentment", {
             presentment: formatMoney(p.presentment.received, p.presentment.currency, locale),
@@ -310,6 +312,7 @@ function PaidLine({ card, t, locale }: { card: OrderFinanceCardData; t: TFunctio
           })}
         </Sub>
       ) : null}
+      {p.excludedTest ? <Sub>{t(p.excludedTest === "order" ? "financeOrders.card.paidTestExcludedOrder" : "financeOrders.card.paidTestExcludedTransaction")}</Sub> : null}
       {p.reconciliationMismatch ? <Sub>{t("financeOrders.card.paidMismatch")}</Sub> : !p.complete ? <Sub>{t("financeOrders.card.paidIncomplete")}</Sub> : null}
     </Stack>
   );

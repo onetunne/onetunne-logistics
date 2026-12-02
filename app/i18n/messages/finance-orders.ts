@@ -57,6 +57,9 @@ const messages: MessageModule = {
     "financeOrders.card.paidDetail": "Повернено {refunded} · нетто {net}",
     "financeOrders.card.presentment": "Покупець платив {presentment} (у валюті магазину {shop}, співвідношення {ratio})",
     "financeOrders.card.paidIncomplete": "Платежі з Shopify прочитано не повністю.",
+    "financeOrders.card.paidTestExcludedOrder":
+      "Тестові платежі не враховано: це тестове замовлення, а «Враховувати тестові замовлення» в налаштуваннях фінансів вимкнено.",
+    "financeOrders.card.paidTestExcludedTransaction": "Тестові платежі у звичайному замовленні не враховуються.",
     "financeOrders.card.paidMismatch": "Сума платежів не збігається з даними Shopify (звірка RC2) — комісії «частково», доки ви не розв'яжете розбіжність.",
     "financeOrders.card.action.enterCost": "Ввести собівартість",
     "financeOrders.card.action.importInvoice": "Імпортувати рахунок",
@@ -318,6 +321,8 @@ const messages: MessageModule = {
     "financeOrders.card.paidDetail": "Refunded {refunded} · net {net}",
     "financeOrders.card.presentment": "The customer paid {presentment} (in the shop currency {shop}, ratio {ratio})",
     "financeOrders.card.paidIncomplete": "Shopify payments were not read completely.",
+    "financeOrders.card.paidTestExcludedOrder": "Test payments are not counted: this is a test order and «Include test orders» is off in the finance settings.",
+    "financeOrders.card.paidTestExcludedTransaction": "Test payments in a regular order are not counted.",
     "financeOrders.card.paidMismatch": "The payments total does not match Shopify (check RC2) — fees stay “partial” until you resolve the discrepancy.",
     "financeOrders.card.action.enterCost": "Enter the cost",
     "financeOrders.card.action.importInvoice": "Import the invoice",

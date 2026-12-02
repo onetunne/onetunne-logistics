@@ -191,8 +191,18 @@ export async function saveManualCost(ctx: ServiceContext, input: SaveManualCostI
   return ctx.db.transaction((tx) => saveManualCostTx(tx, ctx, input));
 }
 
-/** Те саме в транзакції викликача (підтвердження підказок Shopify); requireFinance("manage") — і тут. */
-export async function saveManualCostTx(tx: Tx, ctx: Pick<ServiceContext, "actor" | "now">, input: SaveManualCostInput): Promise<SaveManualCostResult> {
+/**
+ * Те саме в транзакції викликача (підтвердження підказок Shopify); requireFinance("manage") — і тут.
+ * `collect` (огляд S5, R8-28; §17.8): наслідки оцінки (записи, замовлення для syncOrderFinance) додаються в масив
+ * викликача замість власного flushValuationResults — викликач, що зберігає кілька рядків в одній транзакції, проводить їх
+ * ОДНИМ flush (FINO об'єднання — до першої синхронізації; жодного нового FINO після синхронізації іншого замовлення).
+ */
+export async function saveManualCostTx(
+  tx: Tx,
+  ctx: Pick<ServiceContext, "actor" | "now">,
+  input: SaveManualCostInput,
+  opts: { collect?: ValueItemResult[] } = {},
+): Promise<SaveManualCostResult> {
   requireFinance(ctx, "manage");
   const today = businessDate(ctx.now());
   const { effectiveFrom, unitCost } = validate(input, today);
@@ -318,7 +328,8 @@ export async function saveManualCostTx(tx: Tx, ctx: Pick<ServiceContext, "actor"
         }
       }
     }
-    await flushValuationResults(tx, results);
+    if (opts.collect) opts.collect.push(...results);
+    else await flushValuationResults(tx, results);
     await writeAudit(tx, ctx.actor, "finance.manual_cost_saved", { type: "stock_item_cost", id: op }, {
       items: items.length,
       source,

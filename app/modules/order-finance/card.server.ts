@@ -54,6 +54,7 @@ import type { ServiceContext } from "~/server/types";
 import { cardAmount, cardProfit, cardRows, type CardAmount, type CardProfit, type CardRows } from "./card";
 import { isForecastCounted } from "./components";
 import { parseOrderOverrides } from "./overrides";
+import { testTransactionsCounted, transactionCounts, transactionExcludedAsTest } from "./counted-transactions";
 import { paymentDateOf, revenueFxDateOf } from "./recognition";
 
 type Ctx = Pick<ServiceContext, "db" | "actor" | "mode" | "now">;
@@ -114,11 +115,21 @@ export interface OrderFinanceCardData {
   estimate: CardAmount | null;
   paid: {
     currency: string;
-    received: string;
-    refunded: string;
-    net: string;
+    /**
+     * Σ SUCCESS SALE/CAPTURE, що рахуються (counted-transactions.ts). null — «—»: SUCCESS-платежі / повернення є, але
+     * жоден не рахується, бо всі тестові (F4: не відомий нуль, огляд S5 R2-01).
+     */
+    received: string | null;
+    refunded: string | null;
+    net: string | null;
     /** Транзакції прочитано повністю (інакше «неповно»). */
     complete: boolean;
+    /**
+     * Є SUCCESS-платежі / повернення, не враховані лише тому, що вони тестові: `order` — тестове замовлення, а
+     * «Враховувати тестові замовлення» вимкнено; `transaction` — тестова транзакція у звичайному замовленні (не рахується
+     * ніколи); null — таких немає.
+     */
+    excludedTest: "order" | "transaction" | null;
     /** Відкрита розбіжність звірки RC2 (Σ платежів ≠ netPaymentSet, §16.5): «Оплачено покупцем» не підтверджено. */
     reconciliationMismatch: boolean;
     presentment: { currency: string; received: string; impliedRatio: string | null } | null;
@@ -201,7 +212,10 @@ export async function loadOrderFinanceCard(ctx: Ctx, orderId: string, opts: { cu
   const reversedIds = new Set(all.filter((e) => e.reversesEntryId).map((e) => e.reversesEntryId!));
   const active = all.filter((e) => !e.reversesEntryId && !reversedIds.has(e.id)).map((e) => ({ ...e, currency: e.currency.trim() }));
   const txs = await ctx.db.select().from(orderTransactions).where(eq(orderTransactions.orderId, orderId));
-  const paymentDate = paymentDateOf(txs.map((t) => ({ kind: t.kind, status: t.status, test: t.test, processedAt: t.processedAt })), order.placedAt);
+  // Одне правило «транзакція рахується» з sync.server.ts (огляд S5 R2-01): тестові — лише в тестовому замовленні з
+  // includeTestOrders.
+  const includeTest = testTransactionsCounted(order.shopifyTest, settings.includeTestOrders);
+  const paymentDate = paymentDateOf(txs.map((t) => ({ kind: t.kind, status: t.status, test: t.test, processedAt: t.processedAt })), order.placedAt, includeTest);
   const revenueFx = revenueFxDateOf(settings.fx.rateDatePolicy, paymentDate, fin?.recognizedOn ?? null);
   const today = businessDate(ctx.now());
   const forecastFx = (component: string) => (component === "fees" || component === "revenue" ? (fin?.recognizedOn ? revenueFx : today) : (fin?.recognizedOn ?? today));
@@ -245,13 +259,17 @@ export async function loadOrderFinanceCard(ctx: Ctx, orderId: string, opts: { cu
     const own = counted.filter((f) => f.component === c);
     return [{ component: c, state: v.state, reason: v.reason, basis: v.basis, hasForecast: v.hasForecast, required: v.required, forecast: own.length ? { ...cardAmount(own, currency, rateOf), basis: own[0]!.basis } : null }];
   });
-  // «Оплачено покупцем» (§2.4): SUCCESS SALE/CAPTURE − SUCCESS REFUND, не тестові; у валюті магазину й покупця.
+  // «Оплачено покупцем» (§2.4): SUCCESS SALE/CAPTURE − SUCCESS REFUND, що рахуються (не тестові; тестові — у тестовому
+  // замовленні з includeTestOrders, R2-01); у валюті магазину й покупця. Усі платежі тестові й не рахуються — «—», не 0,00.
   const [facts] = await ctx.db.select().from(orderShopifyFinance).where(eq(orderShopifyFinance.orderId, orderId));
   const reconciliation = facts ? await loadReconciliationState(ctx.db, orderId) : null;
   const rc2Mismatch = Boolean(reconciliation?.checks?.RC2?.status === "mismatch" && reconciliation.discrepancies.some((d) => d.check === "RC2" && d.status === "open"));
   const shopCurrency = facts?.shopCurrency?.trim() ?? order.currency.trim();
   let paid: OrderFinanceCardData["paid"] = null;
-  const ok = txs.filter((t) => t.status === "SUCCESS" && !t.test && t.currency.trim() === shopCurrency && isSupportedCurrency(shopCurrency));
+  const ok = txs.filter((t) => transactionCounts(t, includeTest) && t.currency.trim() === shopCurrency && isSupportedCurrency(shopCurrency));
+  const isMoneyKind = (t: { kind: string }) => t.kind === "SALE" || t.kind === "CAPTURE" || t.kind === "REFUND";
+  const excludedAsTest = txs.some((t) => isMoneyKind(t) && transactionExcludedAsTest(t, includeTest));
+  const countedMoney = txs.some((t) => isMoneyKind(t) && transactionCounts(t, includeTest));
   if (txs.length > 0 && isSupportedCurrency(shopCurrency)) {
     const sum = (kinds: readonly string[]) => ok.filter((t) => kinds.includes(t.kind)).reduce((a, t) => a + toMinorForCurrency(t.amount, shopCurrency), 0n);
     const received = sum(["SALE", "CAPTURE"]);
@@ -263,14 +281,16 @@ export async function loadOrderFinanceCard(ctx: Ctx, orderId: string, opts: { cu
       presentment = { currency: pCur, received: minorToString(pReceived), impliedRatio: received > 0n ? impliedRatio(minorToString(pReceived), minorToString(received)) : null };
     }
     const snapshotStatus = (facts?.snapshot as { status?: { transactions?: string } } | undefined)?.status?.transactions;
+    const unknown = excludedAsTest && !countedMoney;
     paid = {
       currency: shopCurrency,
-      received: minorToString(received),
-      refunded: minorToString(refunded),
-      net: minorToString(received - refunded),
+      received: unknown ? null : minorToString(received),
+      refunded: unknown ? null : minorToString(refunded),
+      net: unknown ? null : minorToString(received - refunded),
       complete: (!facts || snapshotStatus === "complete") && !rc2Mismatch,
       reconciliationMismatch: rc2Mismatch,
-      presentment,
+      excludedTest: excludedAsTest ? (order.shopifyTest ? "order" : "transaction") : null,
+      presentment: unknown ? null : presentment,
     };
   }
   const discrepancies = await ctx.db

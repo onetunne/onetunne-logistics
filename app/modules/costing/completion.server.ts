@@ -393,8 +393,12 @@ export async function applyCompletionPlan(
       }
     }
   }
+  // 3. Шари браку виходів defect_mark (огляд S5, R3-04): завершені одиниці, що ще лежать у браку, отримують вартість
+  // у шарі браку (ремонт поверне її в пул з inventory_gain), замість лишатися «без вартості».
+  const createdLayers = valueDefectLayers(layers, bySale, q, touched);
+  for (const l of createdLayers) byId.set(l.id, l);
   await insertCompletions(tx, completions);
-  await persistLayers(tx, warehouseId, item.id, [...byId.values()], [], [...touched], now);
+  await persistLayers(tx, warehouseId, item.id, [...byId.values()], createdLayers.map((l) => l.id), [...touched], now);
   await saveCostState(tx, warehouseId, item.id, state);
   // C0 (завершення кількості не змінює).
   const [balance] = await tx
@@ -406,6 +410,69 @@ export async function applyCompletionPlan(
     throw new Error(`C0 violated by completion for stock item ${item.id}`);
   }
   return result;
+}
+
+/**
+ * Завершення вартості виходу defect_mark (огляд S5, R3-04). Одиниці без вартості, які defect_mark забрав у брак, лежать
+ * у шарі браку з value_open = null. Коли вартість цих одиниць визначено (ручна собівартість «до вже проданих», курс,
+ * собівартість партії), збиток проводиться за виходом (sale_completion, inventory_loss), а k = min(завершено, ще в
+ * браку) одиниць шару стають відомими: переходять у шар браку з вартістю того самого руху (qty_in += k) або, якщо його
+ * немає, шар без вартості отримує вартість (усі його одиниці) / новий шар з тим самим created_seq (частина). Так ремонт
+ * поверне вартість у пул з inventory_gain (§6.3). Одиниці, уже відремонтовані до завершення, отримують вартість у свій
+ * шар return_without_cost (splitSaleCompletion) і сюди не входять. Обмеження (документовано): одиниці не розрізняються —
+ * завершені одиниці спершу оцінюють ті, що ще в браку (списані раніше FIFO лишаються збитком).
+ * Чиста функція над шарами позиції: змінює їх на місці, позначає змінені в `touched`, повертає нові шари.
+ */
+export function valueDefectLayers(
+  layers: CostLayer[],
+  bySale: ReadonlyMap<string, ReadonlyArray<{ sale: Pick<ValuationRow, "details">; qty: number; value: bigint }>>,
+  q: bigint,
+  touched: Set<string>,
+  newId: () => string = randomUUID,
+): CostLayer[] {
+  const created: CostLayer[] = [];
+  for (const [saleId, parts] of bySale) {
+    if (parts.length === 0 || detailString(parts[0]!.sale, "movementType") !== "defect_mark") continue;
+    const qty = parts.reduce((s, p) => s + p.qty, 0);
+    const value = parts.reduce((s, p) => s + p.value, 0n);
+    const open = layers.filter((l) => l.kind === "defect" && l.originValuationId === saleId && !l.closed && l.qtyOpen > 0);
+    const unvalued = open.find((l) => l.valueOpen === null);
+    if (!unvalued || qty <= 0) continue;
+    const k = Math.min(qty, unvalued.qtyOpen);
+    const vk = k === qty ? value : cumulativeShares(value, [k], qty, q)[0]!;
+    const valued = open.find((l) => l.valueOpen !== null);
+    touched.add(unvalued.id);
+    if (!valued && k === unvalued.qtyOpen) {
+      unvalued.valueOpen = vk;
+      continue;
+    }
+    unvalued.qtyOpen -= k;
+    if (unvalued.qtyOpen === 0) unvalued.closed = true;
+    if (valued) {
+      valued.qtyIn += k;
+      valued.qtyOpen += k;
+      valued.valueOpen = valued.valueOpen! + vk;
+      touched.add(valued.id);
+      continue;
+    }
+    const layer: CostLayer = {
+      id: newId(),
+      kind: "defect",
+      reason: "defect_mark",
+      qtyIn: k,
+      qtyOpen: k,
+      valueOpen: vk,
+      pendingUnitCost: null,
+      pendingCurrency: null,
+      sourceValuationId: null,
+      originValuationId: saleId,
+      createdSeq: unvalued.createdSeq,
+      closed: false,
+    };
+    layers.push(layer);
+    created.push(layer);
+  }
+  return created;
 }
 
 // ---------------------------------------------------------------------------

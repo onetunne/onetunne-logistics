@@ -71,12 +71,24 @@ export default function FinanceDashboardPage() {
     const l = bucketLabels(p.key, data.period.granularity, t, locale, p.from);
     return { key: p.key, label: l.label, axisLabel: l.axisLabel, actual: p.actual, forecast: p.forecast, ...(data.compareRange ? { compare: p.compare } : {}) };
   });
+  // Рядок факту: «0,00» — лише відомий нуль. Факту немає, а є лише ≈ прогноз (доставка без рахунку перевізника тощо) або
+  // «Немає даних» — «—» з поясненням «немає факту (N …)» і значком, НІКОЛИ не 0,00 / 0,0 % (§2.3, блок 9 власника; R9-37).
   const breakdownRows = data.breakdown.flatMap((b) => {
     const label = t(`financeDashboard.breakdown.${b.key}`);
     const rows: Array<{ key: string; label: string; value: string | null; state?: "actual" | "forecast" | "missing" }> = [];
     const isZero = b.actual === "0.00";
-    if (!isZero || b.missingOrders > 0 || b.forecast !== null) rows.push({ key: b.key, label, value: isZero && b.missingOrders > 0 ? null : b.actual, ...(b.missingOrders > 0 ? { state: "missing" as const } : {}) });
-    if (b.forecast !== null) rows.push({ key: `${b.key}-forecast`, label: t("financeDashboard.breakdown.forecastRow", { label }), value: b.forecast, state: "forecast" });
+    const noFact = isZero && (b.missingOrders > 0 || b.forecast !== null);
+    const noFactLabel = noFact
+      ? t(b.key === "shipping" ? "financeDashboard.breakdown.noFactShipping" : "financeDashboard.breakdown.noFact", { label, n: b.forecastOrders + b.missingOrders })
+      : label;
+    if (!isZero || noFact) rows.push({ key: b.key, label: noFactLabel, value: noFact ? null : b.actual, ...(noFact || b.missingOrders > 0 ? { state: "missing" as const } : {}) });
+    if (b.forecast !== null)
+      rows.push({
+        key: `${b.key}-forecast`,
+        label: b.forecastOrders > 0 ? t("financeDashboard.breakdown.forecastRowCount", { label, n: b.forecastOrders }) : t("financeDashboard.breakdown.forecastRow", { label }),
+        value: b.forecast,
+        state: "forecast",
+      });
     return rows;
   });
   const missingRows = data.breakdown.filter((b) => b.missingOrders > 0);
@@ -86,7 +98,9 @@ export default function FinanceDashboardPage() {
     { key: "E", value: f.chargebacks },
     { key: "NR", value: f.netRevenue },
     { key: "F", value: f.cogs },
-    { key: "GP", value: f.grossProfit.value },
+    // Рядок звіту P&L GP = NR + F (§2.2) — та сама база, що й рядки над ним; показник плитки «за N з M» (§2.3) — лише на
+    // плитці «Валовий прибуток» (R9-34: інакше валовий прибуток більший за чисту виручку й ≠ повному звіту P&L).
+    { key: "GP", value: f.grossProfitLine.value },
   ];
   return (
     <Page
@@ -269,7 +283,7 @@ export default function FinanceDashboardPage() {
             <Disclosure summary={t("financeDashboard.pnlShort.title")} collapsedOnMobile>
               <ul className="ot-fa-pnl-list" data-testid="dashboard-pnl">
                 {pnlRows.map((r) => (
-                  <li key={r.key} className={r.key === "NR" || r.key === "GP" || r.key === "T" ? "is-total" : ""}>
+                  <li key={r.key} className={r.key === "NR" || r.key === "GP" || r.key === "T" ? "is-total" : ""} data-line={r.key}>
                     <span>{t(financeLabelKeys.pnl(r.key as "T"))}</span>
                     <span className="ot-fa-pnl-list__value">{moneyText(r.value, cur, locale)}</span>
                   </li>

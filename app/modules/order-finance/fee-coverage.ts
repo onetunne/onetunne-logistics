@@ -4,9 +4,10 @@
  * шлюзу (expenses/allocation.server.ts). Так кожна пара (замовлення, шлюз, місяць) рахується РІВНО ОДИН раз: або рядки
  * комісій Shopify цієї оплати, або частка суми періоду, що її покриває, або прогноз правила шлюзу (лише доки не покрито).
  *
- * Оплата — SUCCESS, не тестова SALE / CAPTURE з ненульовою сумою (валюта, що не проводиться, — ненульова). Вона
- * «покрита» (комісія відома), коли має хоч один рядок комісії Shopify (не спір / chargeback, у валюті, що проводиться, на
- * SUCCESS не тестовій транзакції) — або її батьківська AUTHORIZATION (order_transactions.parent_transaction_id = gid
+ * Оплата — SUCCESS SALE / CAPTURE з ненульовою сумою (валюта, що не проводиться, — ненульова), що рахується
+ * (counted-transactions.ts `transactionCounts`: не тестова, або тестова в тестовому замовленні з includeTestOrders —
+ * огляд S5 R2-01). Вона «покрита» (комісія відома), коли має хоч один рядок комісії Shopify (не спір / chargeback, у
+ * валюті, що проводиться, на транзакції, що рахується) — або її батьківська AUTHORIZATION (order_transactions.parent_transaction_id = gid
  * батьківської, WP3 з `parentTransaction.id`) має такі рядки: на якому виді транзакції Shopify записує комісію —
  * НЕДОКУМЕНТОВАНО (§8.1). Оплати без жодного оплаченого руху (лише авторизація, імпорт без транзакцій) — запасний
  * шлях: комісія відома, якщо є хоч один рядок комісії; інакше невідома для кожного шлюзу з paymentGatewayNames.
@@ -21,6 +22,7 @@
 import { FEE_RULE_KINDS } from "~/domain/finance";
 import { fromMinor, isSupportedCurrency, toMinorForCurrency } from "~/lib/decimal";
 import { applicableRule, feeForecast, type FeeRuleKind, type FeeRuleLike } from "~/modules/expenses/fee-rules";
+import { transactionCounts } from "./counted-transactions";
 
 /** Тип рядка комісії спору / chargeback (не комісія оплати; категорія chargeback_fees). */
 export const DISPUTE_FEE_TYPE_RE = /dispute|chargeback/i;
@@ -46,7 +48,7 @@ export interface CoverageFee {
 }
 
 export interface PaymentFeeCoverage<T extends CoverageTransaction> {
-  /** Оплати (SUCCESS, не тестові SALE / CAPTURE, сума ≠ 0). */
+  /** Оплати (SUCCESS SALE / CAPTURE, що рахуються, сума ≠ 0). */
   paid: T[];
   /** Оплати без відомої комісії (ні власних рядків, ні рядків батьківської авторизації). */
   uncovered: T[];
@@ -68,11 +70,13 @@ export function nonZeroAmount(amount: string, currency: string): boolean {
   }
 }
 
-const isPayment = (t: CoverageTransaction) => t.status === "SUCCESS" && !t.test && (t.kind === "SALE" || t.kind === "CAPTURE") && nonZeroAmount(t.amount, t.currency);
-
-/** Покриття комісій по оплатах (§8.1 «Порожній fees = немає даних» — ПО ТРАНЗАКЦІЇ). */
-export function paymentFeeCoverage<T extends CoverageTransaction>(transactions: readonly T[], fees: readonly CoverageFee[]): PaymentFeeCoverage<T> {
-  const success = new Set(transactions.filter((t) => t.status === "SUCCESS" && !t.test).map((t) => t.id));
+/**
+ * Покриття комісій по оплатах (§8.1 «Порожній fees = немає даних» — ПО ТРАНЗАКЦІЇ). `includeTest` — тестові транзакції
+ * цього замовлення рахуються (counted-transactions.ts `testTransactionsCounted`; типово ні).
+ */
+export function paymentFeeCoverage<T extends CoverageTransaction>(transactions: readonly T[], fees: readonly CoverageFee[], includeTest = false): PaymentFeeCoverage<T> {
+  const isPayment = (t: CoverageTransaction) => transactionCounts(t, includeTest) && (t.kind === "SALE" || t.kind === "CAPTURE") && nonZeroAmount(t.amount, t.currency);
+  const success = new Set(transactions.filter((t) => transactionCounts(t, includeTest)).map((t) => t.id));
   const feeTransactionIds = new Set(fees.filter((f) => !isDisputeFeeType(f.type) && isSupportedCurrency(f.currency) && success.has(f.transactionId)).map((f) => f.transactionId));
   const byShopifyId = new Map(transactions.filter((t) => t.shopifyId).map((t) => [t.shopifyId!, t.id]));
   const covered = (t: T) => feeTransactionIds.has(t.id) || Boolean(t.parentShopifyId && feeTransactionIds.has(byShopifyId.get(t.parentShopifyId) ?? ""));
@@ -84,8 +88,8 @@ export function paymentFeeCoverage<T extends CoverageTransaction>(transactions: 
  * Шлюзи, комісія яких у замовленні НЕ відома з рядків Shopify (кандидати суми періоду цього шлюзу, §10.3): шлюзи
  * непокритих оплат; без жодної оплати — усі шлюзи paymentGatewayNames, якщо рядків комісії немає зовсім.
  */
-export function uncoveredFeeGateways(transactions: readonly CoverageTransaction[], fees: readonly CoverageFee[], paymentGatewayNames: readonly string[]): Set<string> {
-  return new Set(uncoveredFeeGroups(transactions, fees, { paymentGatewayNames, orderTotal: null }).groups.map((g) => g.gateway).filter((g): g is string => g !== null));
+export function uncoveredFeeGateways(transactions: readonly CoverageTransaction[], fees: readonly CoverageFee[], paymentGatewayNames: readonly string[], includeTest = false): Set<string> {
+  return new Set(uncoveredFeeGroups(transactions, fees, { paymentGatewayNames, orderTotal: null, includeTest }).groups.map((g) => g.gateway).filter((g): g is string => g !== null));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -118,9 +122,9 @@ export interface UncoveredFeeGroups {
 export function uncoveredFeeGroups(
   transactions: readonly CoverageTransaction[],
   fees: readonly CoverageFee[],
-  fallback: { paymentGatewayNames: readonly string[]; orderTotal: FeeMoney | null },
+  fallback: { paymentGatewayNames: readonly string[]; orderTotal: FeeMoney | null; /** Тестові транзакції замовлення рахуються (R2-01). */ includeTest?: boolean },
 ): UncoveredFeeGroups {
-  const c = paymentFeeCoverage(transactions, fees);
+  const c = paymentFeeCoverage(transactions, fees, fallback.includeTest ?? false);
   if (c.paid.length === 0) {
     if (c.anyFee) return { shopifyKnown: true, groups: [] };
     const names = [...new Set(fallback.paymentGatewayNames.filter((g) => g.length > 0))].sort();

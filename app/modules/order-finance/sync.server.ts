@@ -90,6 +90,7 @@ import {
   type StandardCogsLine,
 } from "./plan";
 import { paymentDateOf, recognizeOrder, revenueFxDateOf } from "./recognition";
+import { testTransactionsCounted, transactionCounts } from "./counted-transactions";
 import { invoicedWaybillKeys, isRecipientPayer, needsShipping, orderDestinationCountry } from "./waybill-coverage";
 
 /** Момент синхронізації (дата проведення пізніх записів, сьогоднішня дата прогнозів) — тип контракту ядра. */
@@ -212,7 +213,10 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
     placedAt: facts.order.placedAt,
   });
   const newlyCounted = rec.state === "recognized" && facts.existing?.state !== "recognized";
-  const paymentDate = paymentDateOf(facts.transactions, facts.order.placedAt);
+  // Тестові транзакції рахуються лише в тестовому замовленні з includeTestOrders (огляд S5 R2-01; одне правило —
+  // counted-transactions.ts): дата оплати, комісії, коригування курсу, покриття комісій.
+  const includeTestTransactions = testTransactionsCounted(facts.order.shopifyTest, settings.includeTestOrders);
+  const paymentDate = paymentDateOf(facts.transactions, facts.order.placedAt, includeTestTransactions);
   const revenueFxOn = revenueFxDateOf(settings.fx.rateDatePolicy, paymentDate, rec.recognizedOn);
   const countryCode = destinationOf(facts);
   await tx
@@ -245,6 +249,7 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
     countryCode,
     lineVariants: new Map(facts.lines.map((l) => [l.id, l.variantId])),
     revenueLate: !newlyCounted && !managed.some((a) => a.idempotencyKey.startsWith("sale:") || a.idempotencyKey.startsWith("confirm:")),
+    includeTestTransactions,
   };
   const review = new Set<ReviewReason>();
   const desired: EntryInput[] = [];
@@ -581,12 +586,13 @@ export async function syncOrderFinanceAt(tx: Tx, actor: PostingActor, orderId: s
       : facts.fees
           .filter((x) => {
             const t = facts.transactions.find((tt) => tt.id === x.transactionId);
-            return t && t.status === "SUCCESS" && !t.test && isSupportedCurrency(x.currency) && !isDisputeFee(x);
+            return t && transactionCounts(t, includeTestTransactions) && isSupportedCurrency(x.currency) && !isDisputeFee(x);
           })
           .map((x) => ({ amount: x.amount, currency: x.currency }));
   const feeGroups = uncoveredFeeGroups(facts.transactions, facts.fees, {
     paymentGatewayNames: facts.shopify?.paymentGatewayNames ?? [],
     orderTotal: { amount: facts.order.total, currency: facts.order.currency },
+    includeTest: includeTestTransactions,
   });
   const ownerZero = Boolean(overrides.fees_zero_confirmed);
   const feeRules = await loadFeeRules(tx, { gateways: feeGroups.groups.map((g) => g.gateway).filter((g): g is string => g !== null) });

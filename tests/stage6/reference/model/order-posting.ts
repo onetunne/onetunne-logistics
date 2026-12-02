@@ -185,6 +185,18 @@ export interface RefOrderFacts {
   reconciliationMismatch?: boolean;
 }
 
+/**
+ * Транзакція рахується (незалежна реалізація моделі, огляд S5 R2-01): SUCCESS і не тестова — або тестова, коли тестові
+ * транзакції цього замовлення рахуються (замовлення тестове І includeTestOrders, §2.5 «як звичайні»). Тестова
+ * транзакція у звичайному замовленні не рахується ніколи.
+ */
+export function refTransactionCounts(t: Pick<RefTransactionFact, "status" | "test">, includeTest: boolean): boolean {
+  return t.status === "SUCCESS" && (!t.test || includeTest);
+}
+
+/** Тестові транзакції замовлення рахуються: замовлення тестове й налаштування includeTestOrders увімкнено. */
+export const refIncludesTestTransactions = (o: Pick<RefOrderFacts, "test">, s: Pick<RefPostingSettings, "includeTestOrders">): boolean => Boolean(o.test && s.includeTestOrders);
+
 export interface RefPostingSettings {
   rateDatePolicy?: "payment_date" | "recognition_date";
   includeTestOrders?: boolean;
@@ -277,8 +289,10 @@ export function postOrder(o: RefOrderFacts, asOf: string, s: RefPostingSettings 
   const invLines = o.invoiceLines.filter((x) => known(x.importedAt, x.importedAt, asOf));
   const disputes = (o.disputes ?? []).filter((x) => known(x.enteredAt, x.enteredAt, asOf));
   const placedOn = kyivDate(o.placedAt);
+  const includeTest = refIncludesTestTransactions(o, s);
+  const counts = (t: RefTransactionFact) => refTransactionCounts(t, includeTest);
   const firstPayment = txs
-    .filter((t) => t.status === "SUCCESS" && !t.test && (t.kind === "SALE" || t.kind === "CAPTURE"))
+    .filter((t) => counts(t) && (t.kind === "SALE" || t.kind === "CAPTURE"))
     .map((t) => t.processedAt)
     .sort((a, b) => instantMs(a) - instantMs(b))[0];
   const paymentDate = firstPayment ? kyivDate(firstPayment) : placedOn;
@@ -339,7 +353,7 @@ export function postOrder(o: RefOrderFacts, asOf: string, s: RefPostingSettings 
     if (o.cancelledBeforeHandover) {
       // R5: понесені витрати скасованого до відвантаження — витрати періоду з order_id, датою події.
       result.state = "closed_unrecognized";
-      for (const t of txs.filter((x) => x.status === "SUCCESS" && !x.test)) {
+      for (const t of txs.filter(counts)) {
         for (const f of t.fees ?? []) {
           const d = kyivDate(t.processedAt);
           entries.push(entry({ key: `fee:${f.id}`, orderId: o.id, category: "payment_fees", amount: str(-cents(f.amount)), currency: f.currency, recognizedOn: d, fxOn: d }, t.knownAt ?? t.processedAt, closures));
@@ -399,7 +413,7 @@ export function postOrder(o: RefOrderFacts, asOf: string, s: RefPostingSettings 
   // --- Комісії транзакцій (§8.1): SALE/CAPTURE — R1 (пізніше визнання — R3), інші види — R2 ---
   let shopifyFeeFacts = 0;
   let allocFacts = 0;
-  for (const t of txs.filter((x) => x.status === "SUCCESS" && !x.test)) {
+  for (const t of txs.filter(counts)) {
     for (const f of t.fees ?? []) {
       shopifyFeeFacts += 1;
       const own = kyivDate(t.processedAt);
@@ -593,11 +607,14 @@ export function postOrder(o: RefOrderFacts, asOf: string, s: RefPostingSettings 
     comps.shipping_cost = cv("missing", { reason: "no_waybill", hasForecast: has, basis: has ? f!.basis : null });
     if (has) forecasts.push({ orderId: o.id, component: "shipping_cost", amount: str(-cents(f!.amount!)), currency: f!.currency, fxOn: recognizedOn, recognizedOn, basis: f!.basis, waybillId: null });
   } else {
-    const pending = activeWaybills.filter((w) => !actualWaybills.has(w.id));
+    // Правило 10 (§7.1, огляд S5 R4-13): накладна отримувача (Recipient) — не витрата магазину: її прогноз не рахується,
+    // і вона не робить складник «частково»; стан — лише за накладними, за які платить магазин.
+    const shopPaid = activeWaybills.filter((w) => !w.payerRecipient);
+    const pending = shopPaid.filter((w) => !actualWaybills.has(w.id));
     const has = pending.every((w) => w.frozenForecast.amount !== null && w.frozenForecast.basis !== "none");
     if (pending.length === 0) comps.shipping_cost = cv("actual", { basis: "invoice" });
     else {
-      const st: ComponentState = pending.length < activeWaybills.length ? "partial" : has ? "forecast" : "missing";
+      const st: ComponentState = pending.length < shopPaid.length ? "partial" : has ? "forecast" : "missing";
       comps.shipping_cost = cv(st, { reason: has && st === "forecast" ? null : "no_invoice", hasForecast: has, basis: has ? pending[0]!.frozenForecast.basis : null });
       if (has) {
         for (const w of pending) forecasts.push({ orderId: o.id, component: "shipping_cost", amount: str(-cents(w.frozenForecast.amount!)), currency: w.frozenForecast.currency, fxOn: recognizedOn, recognizedOn, basis: w.frozenForecast.basis, waybillId: w.id });
@@ -608,7 +625,7 @@ export function postOrder(o: RefOrderFacts, asOf: string, s: RefPostingSettings 
   // §8.1 «Порожній fees = немає даних» — по оплаті; непокриті оплати — частини (шлюз, вид), у кожної одне джерело
   // (огляд CI2): частка суми (категорія, шлюз) → ручна витрата категорії → «Шлюз без комісії» → сума ще не перерахована
   // (I16) → правило виду → немає. Відома частина + прогноз решти → partial з прогнозом; частина без джерела — неповно.
-  const fees = feeParts(o, txs, shopifyFeeFacts, (a) => known(a.knownAt, a.knownAt, asOf));
+  const fees = feeParts(o, txs, shopifyFeeFacts, (a) => known(a.knownAt, a.knownAt, asOf), includeTest);
   comps.fees = fees.value;
   for (const f of fees.forecastCents) forecasts.push({ orderId: o.id, component: "fees", amount: str(-f), currency: o.currency, fxOn: revenueFx, recognizedOn, basis: "fee_rule" });
 
@@ -637,8 +654,9 @@ export function feeParts(
   txs: readonly RefTransactionFact[],
   shopifyFeeFacts: number,
   allocationKnown: (a: NonNullable<RefOrderFacts["feeAllocations"]>[number]) => boolean,
+  includeTest = false,
 ): { value: RefComponentValue; forecastCents: Cents[]; sources: Array<{ gateway: string | null; kind: RefFeeKind; source: RefFeeSource }> } {
-  const { paidTx, uncoveredTx } = paymentCoverage(txs);
+  const { paidTx, uncoveredTx } = paymentCoverage(txs, includeTest);
   const shopifyKnown = paidTx.length > 0 ? uncoveredTx.length < paidTx.length : shopifyFeeFacts > 0;
   const groups = new Map<string | null, Cents>();
   if (paidTx.length > 0) for (const t of uncoveredTx) groups.set(t.gateway || null, (groups.get(t.gateway || null) ?? 0n) + cents(t.amount));
@@ -685,13 +703,14 @@ export function feeParts(
 }
 
 /**
- * §8.1 по оплаті (незалежна реалізація моделі): оплата — SUCCESS, не тестова SALE / CAPTURE з ненульовою сумою; її
- * комісія відома, якщо оплата має рядки комісій або їх має її батьківська SUCCESS-авторизація (parentId).
+ * §8.1 по оплаті (незалежна реалізація моделі): оплата — SALE / CAPTURE з ненульовою сумою, що рахується
+ * (`refTransactionCounts`; `includeTest` — тестове замовлення з includeTestOrders, R2-01); її комісія відома, якщо
+ * оплата має рядки комісій або їх має її батьківська авторизація, що рахується (parentId).
  */
-export function paymentCoverage(txs: readonly RefTransactionFact[]): { paidTx: RefTransactionFact[]; uncoveredTx: RefTransactionFact[] } {
-  const paidTx = txs.filter((t) => t.status === "SUCCESS" && !t.test && (t.kind === "SALE" || t.kind === "CAPTURE") && cents(t.amount) !== 0n);
+export function paymentCoverage(txs: readonly RefTransactionFact[], includeTest = false): { paidTx: RefTransactionFact[]; uncoveredTx: RefTransactionFact[] } {
+  const paidTx = txs.filter((t) => refTransactionCounts(t, includeTest) && (t.kind === "SALE" || t.kind === "CAPTURE") && cents(t.amount) !== 0n);
   const hasFees = (t: RefTransactionFact | undefined) => (t?.fees ?? []).length > 0;
-  const uncoveredTx = paidTx.filter((t) => !hasFees(t) && !(t.parentId && hasFees(txs.find((p) => p.id === t.parentId && p.status === "SUCCESS" && !p.test))));
+  const uncoveredTx = paidTx.filter((t) => !hasFees(t) && !(t.parentId && hasFees(txs.find((p) => p.id === t.parentId && refTransactionCounts(p, includeTest)))));
   return { paidTx, uncoveredTx };
 }
 
@@ -700,10 +719,10 @@ export function paymentCoverage(txs: readonly RefTransactionFact[]): { paidTx: R
  * непокрита оплата шлюзу `g`; без жодної оплати — `g` серед paymentGatewayNames і жодного рядка комісії (SUCCESS).
  * Так кожна пара (замовлення, шлюз, місяць) рахується один раз: рядки комісій, частка суми або прогноз.
  */
-export function periodSumGateways(txs: readonly RefTransactionFact[], paymentGatewayNames: readonly string[]): string[] {
-  const { paidTx, uncoveredTx } = paymentCoverage(txs);
+export function periodSumGateways(txs: readonly RefTransactionFact[], paymentGatewayNames: readonly string[], includeTest = false): string[] {
+  const { paidTx, uncoveredTx } = paymentCoverage(txs, includeTest);
   if (paidTx.length > 0) return [...new Set(uncoveredTx.map((t) => t.gateway).filter(Boolean))].sort();
-  const anyFee = txs.some((t) => t.status === "SUCCESS" && !t.test && (t.fees ?? []).length > 0);
+  const anyFee = txs.some((t) => refTransactionCounts(t, includeTest) && (t.fees ?? []).length > 0);
   return anyFee ? [] : [...new Set(paymentGatewayNames)].sort();
 }
 
@@ -743,9 +762,15 @@ export function reconcile(i: ReconcileInput): string[] {
   return bad;
 }
 
-/** «Оплачено покупцем» (§2.4): Σ SUCCESS SALE/CAPTURE − Σ SUCCESS REFUND (не тестові). */
-export function paidByCustomer(transactions: readonly RefTransactionFact[]): { received: string; refunded: string; net: string } {
-  const ok = (t: RefTransactionFact) => t.status === "SUCCESS" && !t.test;
+/**
+ * «Оплачено покупцем» (§2.4): Σ SUCCESS SALE/CAPTURE − Σ SUCCESS REFUND, що рахуються (`refTransactionCounts`;
+ * `includeTest` — тестове замовлення з includeTestOrders, R2-01). Платежі / повернення є, але жоден не рахується (усі
+ * тестові) — null («—», F4: не відомий нуль).
+ */
+export function paidByCustomer(transactions: readonly RefTransactionFact[], includeTest = false): { received: string | null; refunded: string | null; net: string | null } {
+  const ok = (t: RefTransactionFact) => refTransactionCounts(t, includeTest);
+  const money = (t: RefTransactionFact) => t.kind === "SALE" || t.kind === "CAPTURE" || t.kind === "REFUND";
+  if (transactions.some((t) => money(t) && t.status === "SUCCESS") && !transactions.some((t) => money(t) && ok(t))) return { received: null, refunded: null, net: null };
   const received = transactions.filter((t) => ok(t) && (t.kind === "SALE" || t.kind === "CAPTURE")).reduce((a, t) => a + cents(t.amount), 0n);
   const refunded = transactions.filter((t) => ok(t) && t.kind === "REFUND").reduce((a, t) => a + cents(t.amount), 0n);
   return { received: str(received), refunded: str(refunded), net: str(received - refunded) };

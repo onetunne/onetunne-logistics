@@ -12,7 +12,9 @@
  *    збереженого документа → `possible_double_billing` (не пропускається автоматично).
  *  - Для одного номера рахунку проводить рівно ОДИН документ (§7.3): рядки специфікації > рядки рахунку > підсумок
  *    рахунку; документ вищого пріоритету в тій самій операції сторнує записи нижчого. Кредит-нота проводить свої рядки
- *    (від'ємні → `credit`, R2 у замовленні) незалежно від пріоритету.
+ *    (від'ємні → `credit`, R2 у замовленні) незалежно від пріоритету. Знак рядків кредит-ноти (огляд S5, R4-09): усі
+ *    суми у файлі додатні → кожен рядок — кредит (сума зі знаком «−», типово `credit`); і додатні, і від'ємні →
+ *    відмова `credit_note_mixed_sign` (знак неоднозначний).
  *  - Рядки: «Разом» / «Всього» (`lineKind = total`) — лише звірка; сума 0 — пропуск (CHECK amount <> 0); порожній номер
  *    із сумою ≠ 0 (зберігання, сервісні збори) і незіставлені → `shipping_unallocated` (`customs_duty` → `duties_paid`
  *    без замовлення, §7.2) датою `charge_date ?? invoice_date` (R4; місяць, закритий на момент імпорту, → пізній
@@ -23,7 +25,8 @@
  *    Тлумачення моделі: `shipment_cancelled` лишається нерозподіленим до дії «Прийняти як витрату замовлення»
  *    (`matchImportLine`, сторно нерозподіленого + рядок замовлення з `match_version + 1`).
  *  - `control_total` = підсумок активного рахунку цього номера; `invoice_total_mismatch` = control_total − Σ рядків
- *    документа, що проводить (валюта рядків = валюта підсумку — припущення моделі).
+ *    документа, що проводить, У ВАЛЮТІ ПІДСУМКУ; рядки інших валют, які підсумок не покриває (`foreign`), — теж
+ *    розбіжність (огляд S5, R4-11).
  *  - Порівняння сум (amount_vs_forecast, shipping_loss) — у UAH (пороги задано в UAH), кожна сума за курсом своєї дати.
  */
 import { cents, str, type Cents } from "./money";
@@ -185,7 +188,7 @@ export interface ImportOptions {
   confirmSeparate?: { reason: string } | null;
 }
 
-export type ImportRefusal = "invoice_number_required" | "same_file" | "same_number_kind" | "reason_required" | "similar_document";
+export type ImportRefusal = "invoice_number_required" | "same_file" | "same_number_kind" | "reason_required" | "similar_document" | "credit_note_mixed_sign";
 
 /** Крок 3 «Перевірка» (§7.3): лічильники, підсумки, рядки без номера, заміна проведеного документа. */
 export interface ImportSummary {
@@ -203,7 +206,8 @@ export interface ImportSummary {
   totalsByCurrency: Record<string, string>;
   posting: boolean;
   /** Підсумок рахунку проти Σ рядків документа, що проводить. */
-  controlTotal: { amount: string; lines: string; mismatch: string | null } | null;
+  /** `foreign` — Σ рядків інших валют (є лише тоді, коли такі рядки є). */
+  controlTotal: { amount: string; lines: string; mismatch: string | null; foreign?: Record<string, string> } | null;
   /** «Специфікація замінить проведений підсумок рахунку № 1234: −2 000,00 грн, +1 990,00 грн за 152 рядками». */
   replaces: { documentId: string; reversedCost: string; newCost: string; lines: number } | null;
 }
@@ -230,16 +234,21 @@ const tupleKey = (l: RefImportLine) => {
   return `${t.number}\u0000${t.service.toLowerCase()}\u0000${t.amount}\u0000${t.currency}`;
 };
 
-function classifyRows(doc: RefCarrierDocument, ctx: ImportContext): { lines: RefImportLine[]; totalRows: number; testNumbers: Set<string> } {
+function classifyRows(doc: RefCarrierDocument, ctx: ImportContext): { lines: RefImportLine[]; totalRows: number; testNumbers: Set<string>; mixedSign: boolean } {
   const lines: RefImportLine[] = [];
   const testNumbers = new Set<string>();
   let totalRows = 0;
+  // Кредит-нота: знак рядків (R4-09).
+  const signed = doc.rows.filter((r) => r.lineKind !== "total" && cents(r.amount) !== 0n);
+  const positives = signed.filter((r) => cents(r.amount) > 0n).length;
+  const mixedSign = doc.kind === "credit_note" && positives > 0 && positives < signed.length;
+  const flip = doc.kind === "credit_note" && positives > 0 && positives === signed.length;
   for (const row of doc.rows) {
     if (row.lineKind === "total") {
       totalRows += 1;
       continue;
     }
-    const amount = cents(row.amount);
+    const amount = flip ? -cents(row.amount) : cents(row.amount);
     if (amount === 0n) continue;
     const sheet = row.sheet ?? "1";
     const id = `${doc.id}:${sheet}:${row.rowNumber}`;
@@ -278,7 +287,7 @@ function classifyRows(doc: RefCarrierDocument, ctx: ImportContext): { lines: Ref
       matchVersion: 1,
     });
   }
-  return { lines, totalRows, testNumbers };
+  return { lines, totalRows, testNumbers, mixedSign };
 }
 
 function cloneLedger(l: RefImportLedger): RefImportLedger {
@@ -402,10 +411,11 @@ function summaryOf(lines: readonly RefImportLine[], totalRows: number, duplicate
 export function saveImport(ledger: RefImportLedger, doc: RefCarrierDocument, ctx: ImportContext, opts: ImportOptions = {}): ImportResult {
   const closures = ctx.closures ?? [];
   const numberNorm = normalizeInvoiceNumber(doc.invoiceNumber);
-  const { lines, totalRows, testNumbers } = classifyRows(doc, ctx);
+  const { lines, totalRows, testNumbers, mixedSign } = classifyRows(doc, ctx);
   const dups = duplicatesInFile(lines.map(toImportLine));
   const refuse = (error: ImportRefusal, existingDocumentId: string | null): ImportResult => ({ ok: false, error, existingDocumentId, summary: summaryOf(lines, totalRows, dups.length, 0) });
   if (numberNorm === "") return refuse("invoice_number_required", null);
+  if (mixedSign) return refuse("credit_note_mixed_sign", null);
   const active = ledger.documents.filter((d) => d.status === "active" && d.carrier === doc.carrier);
   const sameFile = active.find((d) => d.sha256 === doc.sha256);
   if (sameFile) return refuse("same_file", sameFile.id);
@@ -512,9 +522,15 @@ export function saveImport(ledger: RefImportLedger, doc: RefCarrierDocument, ctx
     const poster = groupDocs.find((d) => d.posting);
     const posterLines = poster ? linesOf(next, poster.id) : [];
     if (invoice?.total && poster && posterLines.length > 0) {
-      const mismatch = invoiceTotalMismatch(posterLines.map((l) => l.amount), invoice.total.amount);
-      controlTotal = { amount: str(cents(invoice.total.amount)), lines: str(posterLines.reduce((a, l) => a + cents(l.amount), 0n)), mismatch };
-      if (mismatch !== null) disc.push({ type: "invoice_total_mismatch", documentId: poster.id, lineId: null, orderId: null, waybillId: null, amount: mismatch });
+      const cur = invoice.total.currency;
+      const same = posterLines.filter((l) => l.currency === cur);
+      const foreignMap = new Map<string, Cents>();
+      for (const l of posterLines) if (l.currency !== cur) foreignMap.set(l.currency, (foreignMap.get(l.currency) ?? 0n) + cents(l.amount));
+      const foreignList = [...foreignMap.entries()].filter(([, v]) => v !== 0n).sort(([a], [b]) => (a < b ? -1 : 1));
+      const mismatch = invoiceTotalMismatch(same.map((l) => l.amount), invoice.total.amount);
+      const foreign = foreignList.length > 0 ? Object.fromEntries(foreignList.map(([c, v]) => [c, str(v)])) : null;
+      controlTotal = { amount: str(cents(invoice.total.amount)), lines: str(same.reduce((a, l) => a + cents(l.amount), 0n)), mismatch, ...(foreign ? { foreign } : {}) };
+      if (mismatch !== null || foreign !== null) disc.push({ type: "invoice_total_mismatch", documentId: poster.id, lineId: null, orderId: null, waybillId: null, amount: mismatch });
     }
   }
   next.discrepancies.push(...disc);

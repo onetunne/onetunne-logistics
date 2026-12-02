@@ -47,6 +47,8 @@ export interface BreakdownItem {
   pctOfNetRevenue: string | null;
   /** Замовлення, де цей складник «Немає даних» (без прогнозу). */
   missingOrders: number;
+  /** Замовлення, де цей складник лише ≈ прогноз (без факту; доставка — «без рахунку»), — для «немає факту (N …)», R9-37. */
+  forecastOrders: number;
 }
 
 export const BREAKDOWN: ReadonlyArray<{ key: BreakdownItem["key"]; lines: FactRow[]; component?: string }> = [
@@ -79,6 +81,7 @@ function breakdownOf(p: PnlPart): BreakdownItem[] {
       forecast: fc !== 0n ? fromMinor(-fc) : null,
       pctOfNetRevenue: tenths === null ? null : `${actual < 0n ? "-" : ""}${tenths / 10n}.${tenths % 10n}`,
       missingOrders: b.component ? ((p.missingByComponent as Record<string, number | undefined>)[b.component] ?? 0) : 0,
+      forecastOrders: b.component ? ((p.forecastByComponent as Record<string, number | undefined>)[b.component] ?? 0) : 0,
     };
   });
 }

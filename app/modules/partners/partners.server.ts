@@ -308,7 +308,9 @@ export async function updatePartner(ctx: Ctx, input: UpdatePartnerInput): Promis
   const reason = reasonOf(input.reason, false);
   return ctx.db.transaction(async (tx) => {
     if (status !== "archived") await lockPartnerName(tx, displayName);
-    const [row] = await tx.select().from(partners).where(eq(partners.id, input.id)).for("update");
+    // FOR NO KEY UPDATE (S5, R8-30): ключ не змінюється; правки серіалізує CAS за version. Не конфліктує з FOR KEY SHARE
+    // перевірки FK (синхронізації замовлень під FINO вставляють атрибуції / події партнера) — без циклу блокувань.
+    const [row] = await tx.select().from(partners).where(eq(partners.id, input.id)).for("no key update");
     if (!row) throw new NotFoundError("partner");
     if (row.version !== input.expectedVersion) throw new ConflictError();
     if (status !== "archived" && (displayName.toLowerCase() !== row.displayName.toLowerCase() || row.status === "archived")) {
@@ -344,7 +346,9 @@ export async function addPartnerCode(ctx: Ctx, input: CodeInput & { partnerId: s
   const c = parseCodeInput(input);
   const today = businessDate(ctx.now());
   return ctx.db.transaction(async (tx) => {
-    const [p] = await tx.select({ id: partners.id }).from(partners).where(eq(partners.id, input.partnerId)).for("update");
+    // FOR NO KEY UPDATE (S5, R8-30): серіалізує дії власника над партнером, але не FK-перевірки (FOR KEY SHARE) синхронізацій
+    // замовлень, що тримають FINO, — інакше цикл «рядок партнера → FINO» проти «FINO → KEY SHARE» (40P01) у addPartnerCode.
+    const [p] = await tx.select({ id: partners.id }).from(partners).where(eq(partners.id, input.partnerId)).for("no key update");
     if (!p) throw new NotFoundError("partner");
     await assertCodeFree(tx, c.source, c.norm, c.code);
     const start = await reusedCodeStart(tx, c, today);
@@ -418,7 +422,9 @@ export async function addPartnerRate(
   if (codeId) assertUuid(codeId, "codeNotOfPartner");
   const reason = reasonOf(input.reason, false);
   return ctx.db.transaction(async (tx) => {
-    const [p] = await tx.select({ id: partners.id }).from(partners).where(eq(partners.id, input.partnerId)).for("update");
+    // FOR NO KEY UPDATE (S5, R8-30): серіалізує дії власника над партнером, але не FK-перевірки (FOR KEY SHARE) синхронізацій
+    // замовлень, що тримають FINO, — інакше цикл «рядок партнера → FINO» проти «FINO → KEY SHARE» (40P01) у addPartnerCode.
+    const [p] = await tx.select({ id: partners.id }).from(partners).where(eq(partners.id, input.partnerId)).for("no key update");
     if (!p) throw new NotFoundError("partner");
     if (codeId) {
       const [c] = await tx.select({ id: partnerCodes.id }).from(partnerCodes).where(and(eq(partnerCodes.id, codeId), eq(partnerCodes.partnerId, p.id)));

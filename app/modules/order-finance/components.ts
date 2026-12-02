@@ -392,7 +392,10 @@ function shippingComponentRaw(i: ShippingInput): ComponentResult {
   if (pending.length === 0) return { value: draft("actual", { basis: shared.length > 0 ? "allocated" : "invoice" }), forecasts: waybillForecastRows(shared) };
   // Непокриті накладні — їхній прогноз (лише вони: прогноз накладної з часткою не додається — I16).
   const has = pending.every((w) => hasAmount(w.forecast));
-  const st: ComponentState = pending.length < active.length ? "partial" : has ? "forecast" : "missing";
+  // «Частково» — лише коли частина накладних, за які платить МАГАЗИН, уже має факт / частку; накладна отримувача
+  // (Recipient, правило 10) не робить складник частковим (огляд S5 R4-13).
+  const shopPaid = active.filter((w) => !w.payerRecipient);
+  const st: ComponentState = pending.length < shopPaid.length ? "partial" : has ? "forecast" : "missing";
   const basis = has ? (pending[0]!.forecast!.basis as FinanceBasis) : null;
   const forecasts = has ? rowsOf("shipping_cost", weightsOf(pending), basis!, -1) : [];
   if (i.state === "open" && has) return { value: draft("forecast", { basis, hasForecast: true }), forecasts };

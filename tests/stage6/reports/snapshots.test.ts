@@ -127,6 +127,8 @@ describe("«Змінено після формування» — recomputation a
     const saved = await saveManualSnapshot(env.ctx(OWNER), { kind: "month", period: m1(), currency: "UAH" });
     const first = await compareSnapshotWithLive(env.ctx(OWNER), saved.id);
     expect(first).toMatchObject({ status: "unchanged", liveSha256: saved.dataSha256 });
+    // Минулий місяць — детермінований: порівнюється все, без позначки «станом на сьогодні» (R6-23).
+    expect(first && "asOfToday" in first).toBe(false);
     await createExpense(env.ctx(OWNER), { operationId: randomUUID(), category: "advertising", amount: "1234.56", currency: "UAH", dateMode: "single", expenseDate: addDays(cal.m1, 9), channel: "meta" });
     const after = await compareSnapshotWithLive(env.ctx(OWNER), saved.id);
     expect(after?.status).toBe("changed");
@@ -137,6 +139,30 @@ describe("«Змінено після формування» — recomputation a
     // Збережені дані знімка не змінилися (знімок незмінний).
     const snap = await getReportSnapshot(env.ctx(OWNER), saved.id);
     expect(reportDataSha256(snap!.data)).toBe(saved.dataSha256);
+  });
+
+  it("R6-23: a running period (this month) saved today, nothing posted → tomorrow still «unchanged» (forecast and stock value are as of the viewing day, not compared)", async () => {
+    // Сьогодні 12:00 за Києвом і завтра 12:00 — той самий місяць або вже наступний: обидва випадки — «триває під час формування».
+    const noon = (d: string) => new Date(`${d}T09:00:00Z`);
+    const today = { ...env.ctx(OWNER), now: () => noon(cal.today) };
+    const tomorrow = { ...env.ctx(OWNER), now: () => noon(addDays(cal.today, 1)) };
+    const period = { from: cal.m0, to: monthEnd(cal.m0) };
+    const saved = await saveManualSnapshot(today, { kind: "month", period, currency: "UAH" });
+    const snap = await getReportSnapshot(today, saved.id);
+    const liveTomorrow = await buildLiveReport(tomorrow, { kind: "month", period, currency: "UAH" });
+    // Передумова сценарію рецензента: «станом на сьогодні» справді інше (інакше тест нічого не перевіряв би).
+    expect(reportDataSha256(liveTomorrow.data)).not.toBe(saved.dataSha256);
+    expect(liveTomorrow.data.forecast?.asOf).not.toBe(snap!.data!.forecast?.asOf);
+    const c = await compareSnapshotWithLive(tomorrow, saved.id);
+    expect(c).toMatchObject({ status: "unchanged", asOfToday: true });
+    // Справжня зміна в періоді, що триває, — і далі «змінено»; прогнозу в розділах немає, Δ прибутку = −сума.
+    await createExpense(tomorrow, { operationId: randomUUID(), category: "advertising", amount: "77.70", currency: "UAH", dateMode: "single", expenseDate: cal.m0, channel: "meta" });
+    const after = await compareSnapshotWithLive(tomorrow, saved.id);
+    expect(after).toMatchObject({ status: "changed", asOfToday: true });
+    if (after?.status !== "changed") return;
+    expect(after.sections).not.toContain("forecast");
+    expect(after.sections).toEqual(expect.arrayContaining(["pnl", "metrics"]));
+    expect(after.profitFact.delta).toBe("-77.70");
   });
 
   it("a manual rate on a date the snapshot used → the rate change is shown with versions (demo v1 → manual v1)", async () => {

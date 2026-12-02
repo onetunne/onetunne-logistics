@@ -174,6 +174,24 @@ const messages: MessageModule = {
     "financeFx.error.counterpartyInvalid": "Оберіть, де обміняли валюту.",
     "financeFx.error.operationInvalid": "Форма застаріла — оновіть сторінку.",
     "financeFx.error.notFound": "Запис не знайдено — можливо, його вже змінили. Оновіть сторінку.",
+    "financeFx.error.closedMonthRateExists":
+      "Місяць {month} закрито, а на {date} уже діє курс {currency} (за {rateDate}). У закритому місяці можна лише додати курс на дату, де курсу немає зовсім. Щоб змінити наявний курс, відкрийте місяць повторно (з причиною).",
+
+    "financeFx.closed.title": "Місяць {month} закрито",
+    "financeFx.closed.add":
+      "На цю дату курсу немає. Його можна додати (причина обов'язкова): такий курс потрібен записам відкритих місяців, датованим курсом цього дня, — наприклад, виручці замовлення, оплаченого до кінця місяця й відвантаженого пізніше, або пізнім записам. Знімки закритого місяця не зміняться, а інші курси — теж: новий курс лише заповнює дати без курсу.",
+    "financeFx.closed.locked":
+      "На цю дату вже діє курс. У закритому місяці наявні курси не змінюються й не анулюються — для цього відкрийте місяць повторно (з причиною) на сторінці «Місяці».",
+    "financeFx.closed.reasonHelp": "Обов'язкова: місяць закрито.",
+
+    "financeFx.needed.title": "Курси, потрібні записам відкритих місяців",
+    "financeFx.needed.description":
+      "Дати курсу, на які бракує курсу валюти запису або валюти показу (з урахуванням запасного курсу). Без них місяць не закрити (пункт «Є курси для всіх валют показу»). Дата може належати вже закритому місяцю — тоді курс можна лише додати.",
+    "financeFx.needed.date": "Дата курсу",
+    "financeFx.needed.currency": "Валюта",
+    "financeFx.needed.entries": "Записів",
+    "financeFx.needed.closedMonth": "закритий місяць",
+    "financeFx.needed.more": "Показано {shown} з {total}. Спершу введіть курси новіших дат — перелік оновиться.",
   },
   en: {
     "financeFx.subtitle": "Exchange rates for finance: NBU rates, manual rates with versions, currency exchange.",
@@ -339,6 +357,24 @@ const messages: MessageModule = {
     "financeFx.error.counterpartyInvalid": "Choose where the currency was exchanged.",
     "financeFx.error.operationInvalid": "The form is out of date — refresh the page.",
     "financeFx.error.notFound": "The record was not found — it may have been changed. Refresh the page.",
+    "financeFx.error.closedMonthRateExists":
+      "Month {month} is closed, and a {currency} rate already applies on {date} (the rate for {rateDate}). In a closed month you can only add a rate for a date that has no rate at all. To change the existing rate, reopen the month (with a reason).",
+
+    "financeFx.closed.title": "Month {month} is closed",
+    "financeFx.closed.add":
+      "There is no rate for this date. You can add one (a reason is required): entries of open months that use this day's rate need it — for example, the revenue of an order paid before the month end and shipped later, or late entries. The closed month's snapshots will not change, and neither will any other rate: the new rate only fills dates that had no rate.",
+    "financeFx.closed.locked":
+      "A rate already applies on this date. In a closed month, existing rates are not changed or voided — to do that, reopen the month (with a reason) on the «Months» page.",
+    "financeFx.closed.reasonHelp": "Required: the month is closed.",
+
+    "financeFx.needed.title": "Rates needed by entries of open months",
+    "financeFx.needed.description":
+      "Rate dates that lack a rate for the entry currency or a display currency (the fallback rate counts). Without them the month cannot be closed (the «Rates exist for all display currencies» item). The date may belong to an already closed month — then a rate can only be added.",
+    "financeFx.needed.date": "Rate date",
+    "financeFx.needed.currency": "Currency",
+    "financeFx.needed.entries": "Entries",
+    "financeFx.needed.closedMonth": "closed month",
+    "financeFx.needed.more": "Showing {shown} of {total}. Enter the rates for the newer dates first — the list will update.",
   },
 };
 

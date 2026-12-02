@@ -368,6 +368,11 @@ export async function matchInvoiceLine(ctx: Ctx, input: MatchLineInput): Promise
     if (line.lineKind === "total") throw new DomainError("financeShipping.error.lineNotMatchable", 400);
     const order = await findOrder(tx, input.order);
     if (!order) throw new DomainError("financeShipping.error.orderNotFound", 404);
+    // Порядок блокувань §17.8 / F10 (огляд S5, R4-14): FINO замовлень — ДО будь-якого запису (зокрема зовнішнього номера
+    // нижче). Інакше вставка (замовлення, номер) до FINO взаємоблокується з фінансовою синхронізацією Shopify, що бере
+    // FINO і вставляє той самий номер (40P01).
+    const orderIds = [...new Set([order.id, ...(line.orderId ? [line.orderId] : [])])].sort();
+    await lockFinanceOrders(tx, orderIds);
     let shipmentId: string | null = null;
     let externalWaybillId: string | null = null;
     const ref = (input.waybill ?? "").trim();
@@ -393,8 +398,6 @@ export async function matchInvoiceLine(ctx: Ctx, input: MatchLineInput): Promise
         }
       }
     }
-    const orderIds = [...new Set([order.id, ...(line.orderId ? [line.orderId] : [])])].sort();
-    await lockFinanceOrders(tx, orderIds);
     // Сторно нерозподіленого запису рядка (якщо документ проводить і рядок був нерозподілений).
     await unpostDocumentPeriodEntries(tx, ctx.actor, doc.id, { now, reasonCode: "invoice_line_matched", lineIds: [line.id] });
     const nextVersion = line.matchVersion + 1;

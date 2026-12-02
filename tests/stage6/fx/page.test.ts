@@ -4,6 +4,8 @@
  * без кирилиці в англійській версії; дії власника: ручний курс (історія, Δ), обмін (G4), вимикач НБУ й кнопки
  * (неактивні/відмова без вимикача), помилки з датами у форматі мови; подвійне надсилання форм ручного курсу — «без змін»;
  * у картках без відступів (таблиці) форма й порожні стани мають власні відступи (не вкладений `ot-card__body`).
+ * S5 (R1-00): дата закритого місяця — пояснення в «Курс вручну» (додати можна лише на дату без курсу; анулювання немає),
+ * відмова з назвою місяця й датою чинного курсу; перелік «Курси, потрібні записам відкритих місяців».
  */
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -190,16 +192,60 @@ describe("with NBU rates (production context)", () => {
     const html = text(await renderPage(route() as never, "/demo/finance/rates?rateCurrency=EUR&rateDate=2026-11-20", OWNER));
     expect(html).toContain("Поточний ручний курс: 49,6, версія 1.");
     expect(html).toContain("Анулювати ручний курс");
+    // S5 (R1-00): у закритому місяці курс можна лише додати на дату без жодного курсу; дата із запасним курсом — відмова.
+    expect(await act({ intent: "saveRate", currency: "EUR", effectiveDate: "2026-10-13", rate: "47,9", units: "1", expectedVersion: "0" })).toMatchObject({ ok: true });
     await closeMonth(env.handle.db, "2026-10-01");
     // Місяць — сирий календарний місяць; назву місяця мовою інтерфейсу дає централізовано localizeParams (ActionBanner).
     const closed = (await act({ intent: "saveRate", currency: "EUR", effectiveDate: "2026-10-15", rate: "48", units: "1", reason: "x" })) as { params?: Record<string, string | number> };
-    expect(closed).toMatchObject({ ok: false, error: "finance.error.monthClosed", params: { month: "2026-10-01" } });
+    expect(closed).toMatchObject({ ok: false, error: "financeFx.error.closedMonthRateExists", params: { month: "2026-10-01", date: "15.10.2026", rateDate: "13.10.2026" } });
     const { localizeParams } = await import("~/i18n/localize");
     const { makeT } = await import("~/i18n");
-    expect(makeT("uk")("finance.error.monthClosed", localizeParams(closed.params, makeT("uk"), "uk"))).toContain("Місяць жовтень 2026 закрито");
+    expect(makeT("uk")("financeFx.error.closedMonthRateExists", localizeParams(closed.params, makeT("uk"), "uk"))).toContain(
+      "Місяць жовтень 2026 закрито, а на 15.10.2026 уже діє курс EUR (за 13.10.2026)",
+    );
+    // Анулювання в закритому місяці — та сама відмова з назвою місяця (finance.error.monthClosed).
+    const voided = (await act({ intent: "voidRate", currency: "EUR", effectiveDate: "2026-10-13", reason: "x", expectedVersion: "1" })) as { params?: Record<string, string | number> };
+    expect(voided).toMatchObject({ ok: false, error: "finance.error.monthClosed", params: { month: "2026-10-01" } });
+    expect(makeT("uk")("finance.error.monthClosed", localizeParams(voided.params, makeT("uk"), "uk"))).toContain("Місяць жовтень 2026 закрито");
     setContext(OWNER, { mode: "production", locale: "en" });
     const closedEn = (await act({ intent: "saveRate", currency: "EUR", effectiveDate: "2026-10-15", rate: "48", units: "1", reason: "x" })) as { params?: Record<string, string | number> };
-    expect(makeT("en")("finance.error.monthClosed", localizeParams(closedEn.params, makeT("en"), "en"))).toContain("Month October 2026 is closed");
+    expect(makeT("en")("financeFx.error.closedMonthRateExists", localizeParams(closedEn.params, makeT("en"), "en"))).toContain("Month October 2026 is closed");
+  });
+
+  it("closed month on the manual-rate card: why adding is allowed (date without a rate) or not (a rate applies; no void button); the list of rates needed by open months", async () => {
+    setContext(OWNER, { mode: "production" });
+    const locked = text(await renderPage(route() as never, "/demo/finance/rates?rateCurrency=EUR&rateDate=2026-10-13", OWNER));
+    expect(locked).toContain("Місяць жовтень 2026 закрито");
+    expect(locked).toContain("На цю дату вже діє курс. У закритому місяці наявні курси не змінюються й не анулюються");
+    expect(locked).not.toContain("Анулювати ручний курс");
+    expect(locked).toContain("Обов'язкова: місяць закрито.");
+    const add = text(await renderPage(route() as never, "/demo/finance/rates?rateCurrency=EUR&rateDate=2026-10-03", OWNER));
+    expect(add).toContain("На цю дату курсу немає. Його можна додати (причина обов'язкова)");
+    expect(add).toContain("Знімки закритого місяця не зміняться");
+    const open = text(await renderPage(route() as never, "/demo/finance/rates?rateCurrency=EUR&rateDate=2026-11-20", OWNER));
+    expect(open).not.toContain("закрито");
+    // Запис відкритого листопада з датою курсу 05.10 (оплата в закритому жовтні) — перелік показує дату й «закритий місяць».
+    const { postEntries } = await import("~/modules/finance/core/entries.server");
+    const { makeEntryInput } = await import("~/modules/finance/core/fakes");
+    const { SYSTEM_ACTOR } = await import("~/domain/permissions");
+    await env.handle.db.transaction((tx) =>
+      postEntries(tx, SYSTEM_ACTOR, [
+        makeEntryInput({ idempotencyKey: "page:needed", category: "sales_product", amount: "100.00", currency: "UAH", recognizedOn: "2026-11-27", fxOn: "2026-10-05" }),
+      ]),
+    );
+    const data = await load("http://localhost/app/finance/rates");
+    expect(data.needed.rows.filter((r) => r.date === "2026-10-05")).toEqual(
+      ["EUR", "GBP", "PLN", "USD"].map((currency) => ({ currency, date: "2026-10-05", entries: 1, monthClosed: true })),
+    );
+    const html = text(await renderPage(route() as never, "/demo/finance/rates", OWNER));
+    expect(html).toContain("Курси, потрібні записам відкритих місяців");
+    expect(html).toContain("05.10.2026");
+    expect(html).toContain("закритий місяць");
+    setContext(OWNER, { mode: "production", locale: "en" });
+    const en = text(await renderPage(route() as never, "/demo/finance/rates?rateCurrency=EUR&rateDate=2026-10-03", OWNER, "en"));
+    expect(en).toContain("Rates needed by entries of open months");
+    expect(en).toContain("Month October 2026 is closed");
+    expect(en).toContain("There is no rate for this date. You can add one");
   });
 
   it("owner records a currency exchange (G4 numbers) and sees it in the list; no rate → readable date", async () => {

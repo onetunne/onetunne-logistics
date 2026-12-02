@@ -14,7 +14,8 @@
  *   у пул; вхід без вартості закриває дефіцит лише кількістю (ті продажі лишаються без вартості);
  * - fx_pending і return_without_cost — невідомі шари, що дефіцитів НЕ закривають (їхня вартість ще надійде);
  * - брак (defective) і in_production вартості не мають; шари `defect` — поза on_hand (вартість, визнана збитком, що може
- *   повернутися ремонтом);
+ *   повернутися ремонтом); одиниці без вартості — окремий шар `defect` з value_open = null (огляд S5, R3-04): ремонт
+ *   повертає їх невідомими (шар return_without_cost з source = оцінка defect_mark), ніколи відомим нулем;
  * - НІКОЛИ не кидає виняток через відсутні дані: невідома вартість — це стан (null), а не нуль.
  * Округлення — половина від нуля, BigInt (app/lib/decimal.ts); гроші — мінорні одиниці (соті частки).
  */
@@ -911,7 +912,13 @@ function valueMovement(w: Work): ValuationDraft | null {
         });
       }
       const { d, knownValue } = outflowDraft(w, q, "loss", { lossKind: "defect" });
-      w.newLayer("defect", "defect_mark", q, { valueOpen: knownValue ?? 0n });
+      // Шари браку (огляд S5, R3-04): одиниці БЕЗ вартості (невідомі шари без ручної собівартості, дефіцит) — окремий
+      // шар з value_open = null (невідомо, НЕ 0); одиниці з відомою вартістю — шар з цією вартістю. Невідома вартість
+      // ніколи не стає відомим нулем: ремонт поверне такі одиниці невідомим шаром, а завершення вартості виходу
+      // (ручна собівартість / курс / партія) оцінить шар браку (completion.server.ts).
+      const unvalued = d.unknownQty + d.deficitQty;
+      if (unvalued > 0) w.newLayer("defect", "defect_mark", unvalued, { valueOpen: null });
+      if (d.knownQty > 0) w.newLayer("defect", "defect_mark", d.knownQty, { valueOpen: knownValue ?? 0n });
       if (knownValue !== null && knownValue > 0n) w.effects.push({ type: "inventory_loss", minor: knownValue, lossKind: "defect" });
       return d;
     }
@@ -931,9 +938,36 @@ function valueMovement(w: Work): ValuationDraft | null {
       const q = Math.max(0, dOn);
       if (q === 0) return null;
       const taken = closeDefectLayers(w, q);
-      const d = inflowValuedDraft(w, q, taken.value, taken.value > 0n ? "pool_average" : "zero", taken.value > 0n ? "gain" : "none", {}, {
-        defectLayerQty: taken.qty,
-      });
+      // Одиниці з шарів браку без вартості повертаються НЕВІДОМИМИ (шар return_without_cost, пов'язаний з оцінкою
+      // defect_mark: пізніше завершення вартості того виходу піде в цей шар, у пул, а не в збиток — як повернення
+      // покупця, §6.2). Відомі — за вартістю шарів; одиниці без шару (брак виробництва, пошкоджені повернення) — за нулем.
+      const unvaluedQty = taken.unvalued.reduce((s, u) => s + u.qty, 0);
+      const valuedQty = q - unvaluedQty;
+      let d: ValuationDraft;
+      if (valuedQty > 0) {
+        d = inflowValuedDraft(w, valuedQty, taken.value, taken.value > 0n ? "pool_average" : "zero", taken.value > 0n ? "gain" : "none", {}, {
+          defectLayerQty: taken.qty,
+        });
+        d.qty = q;
+        d.unknownQty = unvaluedQty;
+      } else {
+        d = draft(w, {
+          kind: "inflow",
+          qty: q,
+          unknownQty: unvaluedQty,
+          value: null,
+          valueSource: "none",
+          details: { ...baseDetails(m, "none"), poolQty: 0, poolValue: "0.00", defectLayerQty: taken.qty },
+        });
+      }
+      for (const u of taken.unvalued) {
+        w.newLayer(UNKNOWN_KIND, "return_without_cost", u.qty, { sourceValuationId: u.markValuationId });
+        w.state.unknownQty += u.qty;
+      }
+      if (unvaluedQty > 0) {
+        d.details.unvaluedRepairQty = unvaluedQty;
+        d.details.layerReason = "return_without_cost";
+      }
       if (taken.value > 0n) w.effects.push({ type: "inventory_gain", minor: taken.value, gainKind: "repair" });
       return d;
     }
@@ -942,23 +976,39 @@ function valueMovement(w: Work): ValuationDraft | null {
   }
 }
 
-/** Бере шари defect FIFO (ремонт / списання браку): повертає кількість одиниць із шарів і їхню вартість. */
-function closeDefectLayers(w: Work, q: number): { qty: number; value: bigint } {
+/**
+ * Порядок шарів браку: FIFO за created_seq; у межах одного руху спершу шар без вартості (value_open = null) — так само,
+ * як вихід бере спершу невідомі шари, потім відомий пул (детерміновано, незалежно від id).
+ */
+export function defectLayerOrder(a: CostLayer, b: CostLayer): number {
+  return a.createdSeq - b.createdSeq || Number(a.valueOpen !== null) - Number(b.valueOpen !== null) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+/**
+ * Бере шари defect FIFO (ремонт / списання браку): кількість одиниць із шарів, вартість одиниць із шарів з відомою
+ * вартістю і — окремо — одиниці шарів без вартості (value_open = null) за оцінкою defect_mark, що їх створила.
+ */
+function closeDefectLayers(w: Work, q: number): { qty: number; value: bigint; unvalued: Array<{ markValuationId: string | null; qty: number }> } {
   let remaining = q;
   let qty = 0;
   let value = 0n;
-  for (const l of w.open("defect")) {
+  const unvalued: Array<{ markValuationId: string | null; qty: number }> = [];
+  for (const l of w.open("defect").sort(defectLayerOrder)) {
     if (remaining === 0) break;
     const t = Math.min(l.qtyOpen, remaining);
-    const v = valueOfUnits(l.valueOpen ?? 0n, t, l.qtyOpen, w.q);
+    if (l.valueOpen === null) {
+      unvalued.push({ markValuationId: l.originValuationId, qty: t });
+    } else {
+      const v = valueOfUnits(l.valueOpen, t, l.qtyOpen, w.q);
+      l.valueOpen -= v;
+      value += v;
+    }
     l.qtyOpen -= t;
-    l.valueOpen = (l.valueOpen ?? 0n) - v;
     w.touch(l);
     qty += t;
-    value += v;
     remaining -= t;
   }
-  return { qty, value };
+  return { qty, value, unvalued };
 }
 
 /** Початковий стан пулу. */

@@ -29,7 +29,17 @@ import { requireFinanceOr403 } from "~/modules/finance/core/access.server";
 import { listFinanceChanges } from "~/modules/finance/core/change-log.server";
 import { financeLabelKeys } from "~/modules/finance/core/labels";
 import { getFinanceSettings, isValuationCurrencyLocked, saveFinanceSettings } from "~/modules/finance/core/settings.server";
-import { BY_COUNTRY_EXTRA_ROWS, changedSettingKeys, isFinanceSettingsField, parseFinanceSettingsForm, settingsChangeLines, settingsFieldErrors, type SettingsChangeValue } from "~/modules/finance-reports/settings-form";
+import { isIsoCountryCode } from "~/modules/finance-reports/countries.server";
+import {
+  BY_COUNTRY_EXTRA_ROWS,
+  changedSettingKeys,
+  isFinanceSettingsField,
+  parseFinanceSettingsForm,
+  settingsChangeLines,
+  settingsFieldErrors,
+  settingsFormErrors,
+  type SettingsChangeValue,
+} from "~/modules/finance-reports/settings-form";
 import { getFinanceSyncStatus, requestFinanceBackfill } from "~/modules/finance-sync/facts-view.server";
 import { listRateCurrencies } from "~/modules/fx/queries.server";
 import { setNbuEnabled } from "~/modules/fx/nbu-fetch.server";
@@ -99,6 +109,9 @@ export async function action({ request }: ActionFunctionArgs): Promise<SettingsA
     let expectedVersion = /^\d{1,9}$/.test(rawVersion) ? Number(rawVersion) : undefined;
     const { value: current } = await getFinanceSettings(ctx);
     const parsed = parseFinanceSettingsForm(form, current);
+    // R9-40: країна не з ISO 3166-1 і від'ємні суми — точне повідомлення до будь-якої зміни (і НБУ теж).
+    const formErrors = settingsFormErrors(parsed, isIsoCountryCode);
+    if (Object.keys(formErrors).length > 0) return { ok: false, error: "financeReports.settings.error.fields", fieldErrors: formErrors };
     const reason = maskFreeTextNote(parsed.reason, 300);
     const extra: string[] = [];
     if (parsed.nbuEnabled !== current.fx.nbuEnabled) {
@@ -115,7 +128,7 @@ export async function action({ request }: ActionFunctionArgs): Promise<SettingsA
       return extra.length ? { ok: true, message: "financeReports.settings.saved", params: { n: 1 }, extra } : { ok: true, tone: "info", message: "financeReports.settings.unchanged" };
     }
     const result = await saveFinanceSettings(ctx, candidate, { reason, ...(expectedVersion !== undefined ? { expectedVersion } : {}) });
-    if (!result.ok) return { ok: false, error: "financeReports.settings.error.fields", fieldErrors: settingsFieldErrors(result.fieldErrors) };
+    if (!result.ok) return { ok: false, error: "financeReports.settings.error.fields", fieldErrors: settingsFieldErrors(result.fieldErrors, parsed.byCountryFormIndex) };
     if (changed.includes("reportingCurrency")) extra.push("financeReports.settings.reportingChanged");
     const params: Record<string, string | number> = { n: changed.length };
     if (changed.includes("includeTestOrders")) {

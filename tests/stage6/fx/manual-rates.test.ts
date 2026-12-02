@@ -1,11 +1,12 @@
 /**
  * Етап 6, WP1: ручні курси з версіями (§5.3, §3.4, F6, F8). Власник (finance.manage + owner); працівник і підроблений
  * актор → 403 без запису. Причина обов'язкова, якщо на дату є автоматичний курс або це виправлення. Нова версія робить
- * попередню не поточною; той самий курс — повтор без версії; CAS; закритий місяць — відмова. Кожна зміна — історія змін
+ * попередню не поточною; той самий курс — повтор без версії; CAS; закритий місяць — лише додати курс на дату без курсу. Кожна зміна — історія змін
  * з кількістю зачеплених записів (дата й дати, де курс був запасним) і Δ прибутку у валюті звітності (без memo), зокрема
  * коли змінено курс самої валюти звітності. Після збереження — completeFxPendingLayers (WP2) у тій самій транзакції.
  * Подвійне надсилання форм (та сама очікувана версія) — «без змін», не хибний конфлікт; анулювання в закритому місяці —
- * відмова.
+ * відмова; заміна наявного (чи запасного) курсу закритого місяця — відмова (додавання на дату без курсу, S5 R1-00, —
+ * closed-month-rates.test.ts).
  */
 import { and, count, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -225,14 +226,22 @@ describe("refusals", () => {
     expect(await rateFor(env.handle.db, "EUR", "2026-09-15", P)).toMatchObject({ source: "manual", ratePerUnit: "48.1" });
   });
 
-  it("closed month, base currency, unsupported currency, far future date, invalid rate", async () => {
+  it("closed month (an existing or fallback rate is never replaced), base currency, unsupported currency, far future date, invalid rate", async () => {
     const ctx = prodCtx(env);
+    // S5 (R1-00): у закритому місяці курс можна лише ДОДАТИ на дату без жодного курсу (tests/stage6/fx/closed-month-rates.test.ts).
+    // Дата з курсом — ручним на дату або запасним — відмова, як і раніше.
+    expect(await saveManualRate(ctx, { currency: "EUR", effectiveDate: "2026-10-13", rate: "47.9" })).toMatchObject({ duplicate: false, version: 1 });
     await closeMonth(env.handle.db, "2026-10-01");
     await expect(saveManualRate(ctx, { currency: "EUR", effectiveDate: "2026-10-15", rate: "48", reason: "x" })).rejects.toMatchObject({
-      code: "finance.error.monthClosed",
-      params: { month: "2026-10-01" },
+      code: "financeFx.error.closedMonthRateExists",
+      params: { month: "2026-10-01", rateDate: "2026-10-13" },
+    });
+    await expect(saveManualRate(ctx, { currency: "EUR", effectiveDate: "2026-10-13", rate: "48", reason: "x", expectedVersion: 1 })).rejects.toMatchObject({
+      code: "financeFx.error.closedMonthRateExists",
+      params: { month: "2026-10-01", rateDate: "2026-10-13" },
     });
     expect(await manualRows("EUR", "2026-10-15")).toHaveLength(0);
+    expect((await manualRows("EUR", "2026-10-13")).map((r) => [r.version, r.isCurrent])).toEqual([[1, true]]);
     await expect(saveManualRate(ctx, { currency: "UAH", effectiveDate: "2026-11-20", rate: "1" })).rejects.toMatchObject({ code: "financeFx.error.currencyBase" });
     await expect(saveManualRate(ctx, { currency: "KWD", effectiveDate: "2026-11-20", rate: "150" })).rejects.toMatchObject({ code: "finance.error.unsupportedCurrency" });
     await expect(saveManualRate(ctx, { currency: "EUR", effectiveDate: "2026-12-06", rate: "50", reason: "x" })).rejects.toMatchObject({ code: "financeFx.error.dateTooFar" });

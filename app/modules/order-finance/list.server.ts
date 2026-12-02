@@ -21,6 +21,7 @@ import { parseOrderComponents } from "~/modules/finance/core/states";
 import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
 import { sqlConvertAmount } from "~/modules/fx/sql";
 import type { ServiceContext } from "~/server/types";
+import { sqlCountedTransaction } from "./counted-transactions";
 
 type Ctx = Pick<ServiceContext, "db" | "actor" | "mode" | "now">;
 
@@ -73,7 +74,7 @@ export async function listOrderFinance(ctx: Ctx, filter: OrderFinanceListFilter 
   const conv = sqlConvertAmount(sql`fe.amount`, sql`fe.currency`, sql`fe.fx_on`, currency, rateOpts);
   // Дата курсу прогнозу: виручка й комісії — дата курсу виручки (D-25), інше — дата визнання; невизнані — сьогодні.
   const paymentDateSql = sql`coalesce((select (min(t.processed_at) at time zone 'Europe/Kyiv')::date from order_transactions t
-      where t.order_id = f2.order_id and t.status = 'SUCCESS' and not t.test and t.kind in ('SALE', 'CAPTURE')),
+      where t.order_id = f2.order_id and ${sqlCountedTransaction("t", sql`o2.shopify_test`, settings.includeTestOrders)} and t.kind in ('SALE', 'CAPTURE')),
     (o2.placed_at at time zone 'Europe/Kyiv')::date)`;
   const revenueFxSql = settings.fx.rateDatePolicy === "recognition_date" ? sql`f2.recognized_on` : paymentDateSql;
   const fcDate = sql`(case when f2.recognized_on is null then ${today}::date when fc.component in ('fees', 'revenue') then ${revenueFxSql} else f2.recognized_on end)`;

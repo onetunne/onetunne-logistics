@@ -5,9 +5,13 @@
  *
  * - «Середня вартість відправлення» = Σ фактичних витрат накладних із ≥ 1 рядком типів delivery /
  *   additional_service / insurance / other / credit ÷ їхня кількість; повернення й переадресація, зберігання, мито —
- *   окремими рядками; прогноз НІКОЛИ не підмішується («на основі N з M накладних»).
+ *   окремими рядками; прогноз НІКОЛИ не підмішується («на основі N з M накладних»). Накладна лише з кредитами (без
+ *   додатного нарахування delivery / additional_service / insurance / other — напр. нарахування в іншому документі)
+ *   фактичною НЕ вважається (огляд S5, R4-17): її кредит — окремим лічильником `creditOnly`, не від'ємною вартістю.
  * - За країнами: те саме + «за кг» (Σ / Σ платної ваги — лише накладні застосунку з вагою) + середній заморожений
- *   прогноз + різниця.
+ *   прогноз (накладні з прогнозом; платник Recipient / позначка «Платить отримувач» — без прогнозу, `forecast = null`
+ *   від сервісу) + «різниця» = середнє (факт − прогноз) ЛИШЕ за накладними, що мають І прогноз, І факт (`comparable`),
+ *   як «Прогноз vs факт» (огляд S5, R4-10; раніше — середні різних наборів накладних).
  * - «Прогноз vs факт»: лише накладні із замороженим прогнозом І фактом; середнє |Δ %|, частка понад поріг,
  *   розбивка за основою прогнозу, найбільші відхилення.
  * Кожна сума — за курсом своєї дати (fx_on); немає курсу — накладна не входить у суми (лічильник `unconverted`).
@@ -53,7 +57,9 @@ export interface CountryStats {
   averageCost: string | null;
   perKg: string | null;
   averageForecast: string | null;
-  /** Середня фактична − середній прогноз (обидва відомі). */
+  /** Накладні з І замороженим прогнозом, І фактом (основа «різниці»). */
+  comparable: number;
+  /** Середнє (факт − прогноз) за `comparable` накладними; null — таких немає. */
   difference: string | null;
   averagePaid: string | null;
   averageDeliveryDays: string | null;
@@ -77,6 +83,8 @@ export interface ShippingStatistics {
   returns: string;
   storage: string;
   customsDuty: string;
+  /** Накладні лише з кредитами (без нарахування) — не в середній вартості (R4-17). */
+  creditOnly: { waybills: number; amount: string };
   byCountry: CountryStats[];
   forecastVsActual: {
     count: number;
@@ -92,6 +100,8 @@ export interface ShippingStatistics {
 }
 
 const COST_TYPES: ReadonlySet<ChargeType> = new Set(["delivery", "additional_service", "insurance", "other", "credit"]);
+/** Нарахування, що робить накладну фактичною (додатна сума одного з цих типів). */
+const CHARGE_TYPES_OF_COST: ReadonlySet<ChargeType> = new Set(["delivery", "additional_service", "insurance", "other"]);
 
 const abs = (v: bigint) => (v < 0n ? -v : v);
 
@@ -150,7 +160,9 @@ export function computeShippingStatistics(
   let returns = 0n;
   let storage = 0n;
   let duty = 0n;
-  const countries = new Map<string, { n: number; a: number; cost: bigint; grams: number; costKg: bigint; fc: bigint; fcn: number; days: number; dayN: number }>();
+  let creditOnlyN = 0;
+  let creditOnlySum = 0n;
+  const countries = new Map<string, { n: number; a: number; cost: bigint; grams: number; costKg: bigint; fc: bigint; fcn: number; cmp: number; cmpDelta: bigint; days: number; dayN: number }>();
   let fcSum = 0n;
   let acSum = 0n;
   let fvCount = 0;
@@ -160,7 +172,7 @@ export function computeShippingStatistics(
   const deviations: Array<Deviation & { abs: bigint }> = [];
   for (const w of waybills) {
     const country = w.country ?? "—";
-    const c = countries.get(country) ?? { n: 0, a: 0, cost: 0n, grams: 0, costKg: 0n, fc: 0n, fcn: 0, days: 0, dayN: 0 };
+    const c = countries.get(country) ?? { n: 0, a: 0, cost: 0n, grams: 0, costKg: 0n, fc: 0n, fcn: 0, cmp: 0, cmpDelta: 0n, days: 0, dayN: 0 };
     c.n += 1;
     if (w.deliveryDays !== null && w.source === "app") {
       c.days += w.deliveryDays;
@@ -168,6 +180,7 @@ export function computeShippingStatistics(
     }
     let cost = 0n;
     let hasCost = false;
+    let hasCostLine = false;
     let ok = true;
     for (const l of w.lines) {
       const val = cv(l.amount, l.currency, l.fxOn);
@@ -177,7 +190,8 @@ export function computeShippingStatistics(
       }
       if (COST_TYPES.has(l.chargeType)) {
         cost += val;
-        hasCost = true;
+        hasCostLine = true;
+        if (CHARGE_TYPES_OF_COST.has(l.chargeType) && val > 0n) hasCost = true;
       } else if (l.chargeType === "return_delivery" || l.chargeType === "redirect") returns += val;
       else if (l.chargeType === "storage") storage += val;
       else if (l.chargeType === "customs_duty") duty += val;
@@ -186,6 +200,10 @@ export function computeShippingStatistics(
     if (fc !== null) {
       c.fc += fc;
       c.fcn += 1;
+    }
+    if (hasCostLine && !hasCost && ok) {
+      creditOnlyN += 1;
+      creditOnlySum += cost;
     }
     if (hasCost && ok) {
       withActual += 1;
@@ -201,6 +219,8 @@ export function computeShippingStatistics(
         fcSum += fc;
         acSum += cost;
         const d = cost - fc;
+        c.cmp += 1;
+        c.cmpDelta += d;
         if (fc > 0n) absPct = rAdd(absPct, { num: abs(d), den: fc });
         const pct = divRound(abs(fc) * BigInt(opts.variance.percent), 100n);
         if (abs(d) > (pct > opts.variance.minMinor ? pct : opts.variance.minMinor)) over += 1;
@@ -236,7 +256,8 @@ export function computeShippingStatistics(
         averageCost: averageCost === null ? null : fromMinor(averageCost),
         perKg: c.grams > 0 ? fromMinor(divRound(c.costKg * 1000n, BigInt(c.grams))) : null,
         averageForecast: averageForecast === null ? null : fromMinor(averageForecast),
-        difference: averageCost !== null && averageForecast !== null ? fromMinor(averageCost - averageForecast) : null,
+        comparable: c.cmp,
+        difference: c.cmp > 0 ? fromMinor(divRound(c.cmpDelta, BigInt(c.cmp))) : null,
         averagePaid: paid && paid.n > 0 ? fromMinor(divRound(paid.sum, BigInt(paid.n))) : null,
         averageDeliveryDays: c.dayN > 0 ? tenths(divRound(BigInt(c.days) * 10n, BigInt(c.dayN))) : null,
       };
@@ -250,6 +271,7 @@ export function computeShippingStatistics(
     returns: fromMinor(returns),
     storage: fromMinor(storage),
     customsDuty: fromMinor(duty),
+    creditOnly: { waybills: creditOnlyN, amount: fromMinor(creditOnlySum) },
     byCountry,
     forecastVsActual: {
       count: fvCount,

@@ -37,6 +37,7 @@ import {
   DATASET_FORMATS,
   DATASET_GROUPS,
   FINANCE_EXPORT_MAX_ROWS,
+  FINANCE_EXPORT_XLSX_MAX_ROWS,
   financeExportOutcome,
   financeExportSearch,
   type FinanceExportDataset,
@@ -407,6 +408,14 @@ function ReportBody({ data, t, locale, ratesUsed, testId }: { data: ViewData; t:
     <div className="ot-fr-report" data-testid={testId}>
       <Stack gap={4}>
         <CompletenessBanner completeness={data.completeness} marker={marker} profitLabel={data.profitLabel} includesTestOrders={data.includesTestOrders} demo={false} />
+        {data.completeness.openDiscrepancies > 0 ? (
+          // R9-41: у звіті — лише розбіжності періоду; панель «Фінанси» рахує всі відкриті (інша область, не помилка).
+          <div data-testid="report-discrepancy-scope">
+            <Text variant="body-sm" tone="subdued">
+              {t("financeReports.report.discrepancyScope", { n: data.completeness.openDiscrepancies })}
+            </Text>
+          </div>
+        ) : null}
         <div className="ot-fa-kpis" data-testid="report-kpis">
           <KpiTile id="report-turnover" title={t(financeLabelKeys.term("turnover"))} value={money(mt.turnover)} marker={marker} />
           <KpiTile id="report-net-revenue" title={t(financeLabelKeys.term("netRevenue"))} value={money(mt.netRevenue)} marker={marker} />
@@ -556,6 +565,7 @@ function ComparisonBanner({ c, currency, t, locale }: { c: SnapshotComparison | 
       <div {...testProps}>
         <Banner tone="success" title={t("financeReports.compare.unchanged")}>
           {rateLines.length ? <p>{rateLines.join("; ")}</p> : null}
+          {c.asOfToday ? <p data-testid="snapshot-compare-as-of-today">{t("financeReports.compare.asOfToday")}</p> : null}
         </Banner>
       </div>
     );
@@ -571,6 +581,7 @@ function ComparisonBanner({ c, currency, t, locale }: { c: SnapshotComparison | 
           {c.orders.before !== c.orders.after ? <li>{t("financeReports.compare.orders", { before: c.orders.before ?? "—", after: c.orders.after ?? "—" })}</li> : null}
           <li>{t("financeReports.compare.sections", { sections: c.sections.map((s) => t(`financeReports.section.${s}`)).join(", ") })}</li>
           {rateLines.length ? <li>{t("financeReports.compare.rates", { items: rateLines.join("; ") })}</li> : null}
+          {c.asOfToday ? <li data-testid="snapshot-compare-as-of-today">{t("financeReports.compare.asOfToday")}</li> : null}
         </ul>
       </Banner>
     </div>
@@ -791,7 +802,7 @@ function ExportSection({ d, t }: SectionProps) {
         </div>
         {error ? (
           <Banner tone="critical" title={t("financeReports.export.error.title")}>
-            {t(error)}
+            {t(error, { max: FINANCE_EXPORT_XLSX_MAX_ROWS, csvMax: FINANCE_EXPORT_MAX_ROWS })}
           </Banner>
         ) : null}
         {truncated ? (
@@ -827,7 +838,7 @@ function ExportSection({ d, t }: SectionProps) {
           </section>
         ))}
         <Text variant="body-sm" tone="subdued">
-          {t("financeReports.export.help", { max: FINANCE_EXPORT_MAX_ROWS })}
+          {t("financeReports.export.help", { max: FINANCE_EXPORT_MAX_ROWS, xlsxMax: FINANCE_EXPORT_XLSX_MAX_ROWS })}
         </Text>
       </Stack>
     </Card>

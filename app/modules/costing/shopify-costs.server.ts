@@ -17,10 +17,13 @@ import { isSupportedCurrency, parseDecimalStrict, toMinorForCurrency } from "~/l
 import { businessDate, parseIsoDate } from "~/lib/periods";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { requireFinance } from "~/modules/finance/core/access.server";
-import { ensureStockItemsForVariants } from "~/modules/inventory/ledger.server";
+import { lockFinanceOperation } from "~/modules/finance/core/locks.server";
+import { ensureStockItemsForVariants, lockBalances } from "~/modules/inventory/ledger.server";
+import { getDefaultWarehouse } from "~/modules/inventory/warehouse.server";
 import type { ServiceContext } from "~/server/types";
 import { minorToDecimal } from "./engine";
 import { saveManualCostTx, validateEffectiveFrom, type SaveManualCostResult } from "./manual-costs.server";
+import { flushValuationResults, type ValueItemResult } from "./valuation.server";
 
 export interface ShopifyCostImportResult {
   /** Варіантів прочитано з Shopify. */
@@ -208,22 +211,39 @@ export async function confirmCostSuggestions(
     let duplicates = 0;
     let completedStockUnits = 0;
     let completedSoldUnits = 0;
+    // Порядок блокувань §17.8 / F10 (огляд S5, R8-28): операції (FIOP) усіх підказок → баланси УСІХ позицій одним
+    // упорядкованим викликом → (стан собівартості кожної позиції) → FINO усіх замовлень наслідків ОДНИМ flush у кінці.
+    // Раніше кожна підказка робила власний flush: FINO замовлень підказки 2 бралося після синхронізації замовлень
+    // підказки 1 (40P01 з упорядкованою транзакцією, напр. перерахунком розподілу витрат).
+    const opIds = suggestions.map((s) => suggestionOperationId(input.operationId, s.id).toLowerCase());
+    for (const op of [...new Set(opIds)].sort()) await lockFinanceOperation(tx, op);
+    if (suggestions.length > 0 && (input.applyToStock || input.applyToSold)) {
+      const warehouse = await getDefaultWarehouse(tx);
+      await lockBalances(tx, suggestions.map((s) => ({ warehouseId: warehouse.id, stockItemId: s.stockItemId })));
+    }
+    const collected: ValueItemResult[] = [];
     for (const s of suggestions) {
-      const r: SaveManualCostResult = await saveManualCostTx(tx, ctx, {
-        operationId: suggestionOperationId(input.operationId, s.id),
-        target: { kind: "stockItems", stockItemIds: [s.stockItemId] },
-        unitCost: s.unitCost,
-        currency: s.currency,
-        effectiveFrom,
-        applyToStock: input.applyToStock,
-        applyToSold: input.applyToSold,
-        source: "shopify_unit_cost",
-      });
+      const r: SaveManualCostResult = await saveManualCostTx(
+        tx,
+        ctx,
+        {
+          operationId: suggestionOperationId(input.operationId, s.id),
+          target: { kind: "stockItems", stockItemIds: [s.stockItemId] },
+          unitCost: s.unitCost,
+          currency: s.currency,
+          effectiveFrom,
+          applyToStock: input.applyToStock,
+          applyToSold: input.applyToSold,
+          source: "shopify_unit_cost",
+        },
+        { collect: collected },
+      );
       if (r.duplicate) duplicates += 1;
       else confirmed += 1;
       completedStockUnits += r.completedStockUnits;
       completedSoldUnits += r.completedSoldUnits;
     }
+    await flushValuationResults(tx, collected);
     return { confirmed, duplicates, completedStockUnits, completedSoldUnits };
   });
 }

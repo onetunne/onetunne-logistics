@@ -199,7 +199,10 @@ describe("file sums equal the P&L / analytics services for the same period (inde
   it("products, countries, sales dynamics: = loadProductRanking / loadPeriodOrders / loadSalesDynamics", async () => {
     const products = await csvOf("products", open());
     const ranking = await loadProductRanking(env.ctx(OWNER), { ...open(), currency: "UAH", top: 50_000, showIncomplete: true, withAllocation: true });
-    const all = [...ranking.rows, ...ranking.hidden, ...(ranking.others ? [ranking.others] : [])];
+    // showIncomplete: true — неповні товари вже в rows; `hidden` лише перелічує їх (S5 R6-21: раніше тест додавав hidden
+    // ще раз і так перевіряв подвійний облік сам із собою). Кожен товар — рівно раз.
+    const all = [...ranking.rows, ...(ranking.others ? [ranking.others] : [])];
+    expect(new Set(products.rows.map((r) => r.variant_key)).size).toBe(products.rows.length);
     expect(sum(products.rows, "gross_profit")).toBe(all.reduce((a, r) => a + r.gross, 0n));
     expect(sum(products.rows, "net_revenue")).toBe(all.reduce((a, r) => a + r.netRevenue, 0n));
     const countries = await csvOf("countries", open());

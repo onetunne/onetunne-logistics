@@ -81,6 +81,7 @@ import {
   type CoveringCategory,
 } from "./rules";
 import { resolveRateMode } from "~/modules/finance/core/rate-mode.server";
+import { testTransactionsCounted } from "~/modules/order-finance/counted-transactions";
 import { feeAllocationWeightLines, feeKindOfCategory, uncoveredFeeGroups, type FeeMoney, type UncoveredFeeGroups } from "~/modules/order-finance/fee-coverage";
 import { shippingForecastChain, type ShippingForecast } from "~/modules/order-finance/forecast.server";
 import { parseOrderOverrides, type OrderOverrides } from "~/modules/order-finance/overrides";
@@ -119,6 +120,8 @@ interface Candidate {
   placedAt: Date;
   currency: string;
   total: string;
+  /** orders.shopify_test: тестові транзакції замовлення рахуються лише з includeTestOrders (R2-01, counted-transactions.ts). */
+  test: boolean;
   /**
    * Сума комісій (категорія, шлюз): вага — прогноз правила ЦЬОГО виду комісії на непокриті оплати шлюзу (додатні рядки;
    * [] — прогнозу немає: «Шлюз без комісії» власника, правила цього виду немає, «без комісії»). Не рядки
@@ -261,6 +264,7 @@ export async function allocationCandidates(
       placedAt: orders.placedAt,
       currency: orders.currency,
       total: orders.total,
+      test: orders.shopifyTest,
       shipCountryCode: orders.shipCountryCode,
       financeState: sql<string>`coalesce(${orderFinance.state}, 'open')`,
       overrides: orderFinance.overrides,
@@ -269,7 +273,7 @@ export async function allocationCandidates(
     .leftJoin(orderFinance, eq(orderFinance.orderId, orders.id))
     .where(and(...conds))
     .orderBy(asc(orders.placedAt), asc(orders.id));
-  const out: Candidate[] = rows.map((r) => ({ id: r.id, placedAt: r.placedAt, currency: r.currency.trim(), total: r.total }));
+  const out: Candidate[] = rows.map((r) => ({ id: r.id, placedAt: r.placedAt, currency: r.currency.trim(), total: r.total, test: r.test }));
   if (shippingByWaybill && row.carrierCode) {
     // Правила 3 і 10 (§10.3): кандидат — лише з неоплаченою накладною перевізника суми, за яку платить магазин, і зі
     // складником доставки, що обліковується (позначки власника, позиції без доставки — не кандидати й за виручкою).
@@ -284,7 +288,7 @@ export async function allocationCandidates(
   }
   if (!feesByPayment || !row.gateway) return out;
   const kind = feeKindOfCategory(category)!;
-  const facts = await feeFactsOf(db, out);
+  const facts = await feeFactsOf(db, out, opts.includeTestOrders);
   const rules = await loadFeeRules(db, { gateways: [row.gateway] });
   const result: Candidate[] = [];
   for (const c of out) {
@@ -299,7 +303,7 @@ export async function allocationCandidates(
  * Факти комісій кандидатів (fee-coverage.ts — те саме правило, що складник «Комісії» WP4): непокриті оплати за шлюзом
  * (кандидат суми шлюзу G — лише з непокритою оплатою G), дата оплати (дата правила) і позначка «Шлюз без комісії».
  */
-async function feeFactsOf(db: DbOrTx, candidates: readonly Candidate[]): Promise<Map<string, { groups: UncoveredFeeGroups; paymentDate: string; ownerZero: boolean }>> {
+async function feeFactsOf(db: DbOrTx, candidates: readonly Candidate[], includeTestOrders: boolean): Promise<Map<string, { groups: UncoveredFeeGroups; paymentDate: string; ownerZero: boolean }>> {
   const out = new Map<string, { groups: UncoveredFeeGroups; paymentDate: string; ownerZero: boolean }>();
   for (let i = 0; i < candidates.length; i += 500) {
     const chunk = candidates.slice(i, i + 500);
@@ -333,9 +337,11 @@ async function feeFactsOf(db: DbOrTx, candidates: readonly Candidate[]): Promise
     for (const c of chunk) {
       const t = txs.filter((x) => x.orderId === c.id).map((x) => ({ ...x, currency: x.currency.trim() }));
       const f = fees.filter((x) => x.orderId === c.id).map((x) => ({ ...x, currency: x.currency.trim() }));
-      const groups = uncoveredFeeGroups(t, f, { paymentGatewayNames: names.find((x) => x.orderId === c.id)?.names ?? [], orderTotal: { amount: c.total, currency: c.currency } });
+      // Те саме правило «транзакція рахується», що складник «Комісії» WP4 (counted-transactions.ts, огляд S5 R2-01).
+      const includeTest = testTransactionsCounted(c.test, includeTestOrders);
+      const groups = uncoveredFeeGroups(t, f, { paymentGatewayNames: names.find((x) => x.orderId === c.id)?.names ?? [], orderTotal: { amount: c.total, currency: c.currency }, includeTest });
       const ownerZero = Boolean(parseOrderOverrides(marks.find((x) => x.orderId === c.id)?.overrides).fees_zero_confirmed);
-      out.set(c.id, { groups, paymentDate: paymentDateOf(t, c.placedAt), ownerZero });
+      out.set(c.id, { groups, paymentDate: paymentDateOf(t, c.placedAt, includeTest), ownerZero });
     }
   }
   return out;

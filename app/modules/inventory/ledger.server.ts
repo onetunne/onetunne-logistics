@@ -928,14 +928,14 @@ export interface MovementView {
   actorId: string;
   actorName: string;
   shopifySyncState: ShopifySyncState;
-  /** Лише з includeCosts (finance.view); інакше null. */
+  /** Лише з includeCosts (canFinance(actor, "view")); інакше null. */
   unitCost: string | null;
   costCurrency: string | null;
 }
 
 /**
  * Історія руху (новіші спершу). Собівартість повертається ЛИШЕ з includeCosts: true — викликач передає
- * can(actor, "finance.view").
+ * canFinance(actor, "view") (finance.view І роль власника, етап 6 §24.4; не can(actor, "finance.view")).
  */
 export async function movementHistory(
   db: DbOrTx,

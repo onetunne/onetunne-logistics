@@ -152,7 +152,7 @@ export async function insertValuation(tx: Tx, v: ValuationInsert): Promise<void>
   });
 }
 
-/** Нові шари й зміни наявних (кількість, вартість браку, закриття). */
+/** Нові шари й зміни наявних (кількість, вартість браку, закриття; qty_in — шар браку, оцінений завершенням). */
 export async function persistLayers(
   tx: Tx,
   warehouseId: string,
@@ -190,6 +190,8 @@ export async function persistLayers(
     await tx
       .update(inventoryCostLayers)
       .set({
+        // qty_in змінюється лише в шарі браку, що отримав вартість завершенням (completion.server.ts, R3-04).
+        qtyIn: l.qtyIn,
         qtyOpen: l.qtyOpen,
         valueOpen: l.valueOpen === null ? null : minorToDecimal(l.valueOpen),
         closedAt: l.closed ? now : null,

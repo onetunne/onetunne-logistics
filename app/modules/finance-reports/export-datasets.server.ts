@@ -66,6 +66,11 @@ export interface DatasetRequest {
   granularity: Granularity;
   compare: CompareBase;
   locale: Locale;
+  /**
+   * Найбільше рядків на таблицю для цього формату (S5 R6-22): CSV — FINANCE_EXPORT_MAX_ROWS, XLSX —
+   * FINANCE_EXPORT_XLSX_MAX_ROWS (книга будується в пам'яті). Не задано — FINANCE_EXPORT_MAX_ROWS.
+   */
+  maxRows?: number;
 }
 
 type Ctx = ServiceContext;
@@ -75,7 +80,8 @@ const NBU_REFERENCE_URL = "https://bank.gov.ua/ua/markets/exchangerates";
 const col = <T>(key: string, kind: ExportColumn<T>["kind"], value: ExportColumn<T>["value"]): ExportColumn<T> => ({ key, kind, value });
 const str = (v: bigint | null | undefined): string | null => (v === null || v === undefined ? null : fromMinor(v));
 const dateOf = (v: unknown): string | null => (v === null || v === undefined ? null : String(v).slice(0, 10));
-const truncate = <T>(rows: T[]): { rows: T[]; truncated: boolean } => ({ rows: rows.slice(0, MAX), truncated: rows.length > MAX });
+const lim = (req: Pick<DatasetRequest, "maxRows">): number => Math.min(req.maxRows ?? MAX, MAX);
+const truncate = <T>(rows: T[], max: number): { rows: T[]; truncated: boolean } => ({ rows: rows.slice(0, max), truncated: rows.length > max });
 const rowsOf = (result: unknown): Record<string, unknown>[] => {
   const r = result as { rows?: Record<string, unknown>[] } | Record<string, unknown>[];
   return Array.isArray(r) ? r : (r.rows ?? []);
@@ -144,6 +150,7 @@ function rateColumns<T>(pick: (row: T) => ConvertedAmount | null): ExportColumn<
 interface PnlExportRow {
   line: string;
   name: string;
+  state: PnlLineState;
   actual: string | null;
   forecast: string | null;
   final: string | null;
@@ -164,6 +171,28 @@ function lineValue(r: { line: string; actual: string | null; columns?: { total: 
   return r.line === "PR" ? r.actual : (r.columns?.total ?? r.actual);
 }
 
+export type PnlLineState = "actual" | "partial" | "forecast" | "missing";
+
+const nonZero = (v: string | null | undefined): boolean => v !== null && v !== undefined && /[1-9]/.test(v);
+
+/**
+ * Стан рядка P&L у файлі (S5 R9-38): ніколи «actual», якщо в рядку є прогноз або суми незавершених замовлень.
+ * PR — «Факт» прибутку: немає → forecast / missing; є попередні або неповні замовлення → partial. Інші рядки: значення
+ * немає → forecast / missing; є прогноз рядка (≠ 0) або в періоді є попередні / неповні замовлення й рядок містить суми
+ * замовлень (стовпці final / preliminary / incomplete) → partial; лише факти повних замовлень і витрати періоду → actual.
+ */
+export function pnlLineState(
+  r: { line: string; actual: string | null; forecast: string | null; columns?: { final: string | null; preliminary: string | null; incomplete: string | null; total: string | null } | undefined },
+  coverage: { preliminary: number; incomplete: number },
+): PnlLineState {
+  const nonFinal = coverage.preliminary + coverage.incomplete > 0;
+  if (r.line === "PR") return r.actual === null ? (r.forecast === null ? "missing" : "forecast") : nonFinal ? "partial" : "actual";
+  const value = lineValue(r);
+  if (value === null) return r.forecast === null ? "missing" : "forecast";
+  const ordersTouched = [r.columns?.final, r.columns?.preliminary, r.columns?.incomplete].some(nonZero);
+  return nonZero(r.forecast) || (nonFinal && ordersTouched) ? "partial" : "actual";
+}
+
 async function pnlTable(ctx: Ctx, req: DatasetRequest): Promise<{ table: ExportTable<PnlExportRow>; profitLabel: "net_profit" | "profit_after_recorded_costs"; months: string[] }> {
   const pnl = await loadPnlRange(ctx, { ...req.period, currency: req.currency, granularity: req.granularity });
   const rows = partToRows(pnl.total).filter((r) => !isMachineRow(r.line));
@@ -171,6 +200,7 @@ async function pnlTable(ctx: Ctx, req: DatasetRequest): Promise<{ table: ExportT
   const out: PnlExportRow[] = rows.map((r) => ({
     line: r.line,
     name: lineName(r.line, pnl.profitLabel, req.locale),
+    state: pnlLineState(r, pnl.total.coverage),
     actual: r.actual,
     forecast: r.forecast,
     final: r.columns?.final ?? null,
@@ -194,7 +224,7 @@ async function pnlTable(ctx: Ctx, req: DatasetRequest): Promise<{ table: ExportT
     col("incomplete_orders", "money", (r) => r.incomplete),
     col("period_costs", "money", (r) => r.period),
     col("total", "money", (r) => r.total),
-    col("state", "code", (r) => (r.line === "PR" ? (r.actual === null ? "missing" : "actual") : "actual")),
+    col("state", "code", (r) => r.state),
     ...bucketRows.map((b) => col<PnlExportRow>(`bucket_${b.key}`, "money", (r) => r.buckets[b.key] ?? null)),
   ];
   return {
@@ -296,8 +326,8 @@ async function entriesTable(ctx: Ctx, req: DatasetRequest, sheet = "entries"): P
     .leftJoin(orders, eq(orders.id, financeEntries.orderId))
     .where(and(eq(financeEntries.storeId, DEFAULT_STORE_ID), gte(financeEntries.recognizedOn, req.period.from), lte(financeEntries.recognizedOn, req.period.to)))
     .orderBy(asc(financeEntries.recognizedOn), asc(financeEntries.seq))
-    .limit(MAX + 1);
-  const { rows: page, truncated } = truncate(raw);
+    .limit(lim(req) + 1);
+  const { rows: page, truncated } = truncate(raw, lim(req));
   const book = await rateBookTs(
     ctx,
     req.currency,
@@ -475,8 +505,8 @@ async function ordersTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable<O
     left join rev on rev.order_id = f.order_id
     where ${whereSql}
     order by coalesce(f.recognized_on, (o.placed_at at time zone 'Europe/Kyiv')::date) asc, o.order_number asc
-    limit ${MAX + 1}`);
-  const { rows: page, truncated } = truncate(rowsOf(result));
+    limit ${lim(req) + 1}`);
+  const { rows: page, truncated } = truncate(rowsOf(result), lim(req));
   const book = await rateBookTs(
     ctx,
     currency,
@@ -751,7 +781,7 @@ async function shippingTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable
   const variance = settings.shippingVariance;
   const minVar = book.convert(variance.minAmount, variance.currency, req.period.to).converted;
   const all = [...waybills.values()].sort((a, b) => a.recognizedOn.localeCompare(b.recognizedOn) || a.key.localeCompare(b.key));
-  const { rows, truncated } = truncate(all);
+  const { rows, truncated } = truncate(all, lim(req));
   const actualOf = (r: WaybillExportRow) => (r.hasCost && r.unconverted === 0 ? fromMinor(r.cost) : null);
   const deltaOfRow = (r: WaybillExportRow) => {
     const a = actualOf(r);
@@ -858,8 +888,8 @@ async function invoiceLinesTable(ctx: Ctx, req: DatasetRequest): Promise<ExportT
     .leftJoin(orders, eq(orders.id, carrierInvoiceLines.orderId))
     .where(and(eq(carrierInvoices.storeId, DEFAULT_STORE_ID), sql`${dateExpr} >= ${req.period.from}::date`, sql`${dateExpr} <= ${req.period.to}::date`))
     .orderBy(asc(carrierInvoices.importedAt), asc(carrierInvoices.invoiceNumber), asc(carrierInvoiceLines.sheet), asc(carrierInvoiceLines.rowNumber))
-    .limit(MAX + 1);
-  const { rows: page, truncated } = truncate(raw);
+    .limit(lim(req) + 1);
+  const { rows: page, truncated } = truncate(raw, lim(req));
   const rows: InvoiceLineRow[] = page.map((r) => ({ ...r, currency: r.currency.trim(), orderNumber: r.orderNumber ?? null, flags: r.flags ?? [] }));
   return {
     sheet: "invoice_lines",
@@ -953,8 +983,8 @@ async function expensesTable(ctx: Ctx, req: DatasetRequest, sheet = "expenses"):
       ),
     )
     .orderBy(asc(sql`coalesce(${financeExpenses.expenseDate}, ${financeExpenses.periodFrom})`), asc(financeExpenses.createdAt))
-    .limit(MAX + 1);
-  const { rows: page, truncated } = truncate(raw);
+    .limit(lim(req) + 1);
+  const { rows: page, truncated } = truncate(raw, lim(req));
   const dateOfExpense = (r: (typeof page)[number]) => r.expenseDate ?? r.periodFrom ?? from;
   const book = await rateBookTs(
     ctx,
@@ -1058,7 +1088,7 @@ async function partnersTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable
       });
     }
   }
-  const t = truncate(rows);
+  const t = truncate(rows, lim(req));
   return {
     sheet: "partners",
     truncated: t.truncated,
@@ -1198,8 +1228,8 @@ async function fxRatesTable(ctx: Ctx, req: DatasetRequest, sheet = "fx_rates"): 
     .from(fxRates)
     .where(and(gte(fxRates.effectiveDate, req.period.from), lte(fxRates.effectiveDate, req.period.to)))
     .orderBy(asc(fxRates.currency), asc(fxRates.effectiveDate), asc(fxRates.source), asc(fxRates.version))
-    .limit(MAX + 1);
-  const { rows: page, truncated } = truncate(raw);
+    .limit(lim(req) + 1);
+  const { rows: page, truncated } = truncate(raw, lim(req));
   const trim = (v: string) => (v.includes(".") ? v.replace(/0+$/, "").replace(/\.$/, "") : v);
   const rows: FxRow[] = page.map((r) => ({
     id: r.id,
@@ -1249,7 +1279,7 @@ interface ReturnRow {
 }
 
 async function returnsTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable<ReturnRow>> {
-  const { rows: cases, truncated } = await returnExportRows(ctx, req.period, MAX);
+  const { rows: cases, truncated } = await returnExportRows(ctx, req.period, lim(req));
   const rows: ReturnRow[] = [];
   for (const [i, r] of cases.entries()) {
     if (i >= RETURNS_AMOUNT_CASES) {
@@ -1317,9 +1347,11 @@ interface ProductRow {
 }
 
 async function productsTable(ctx: Ctx, req: DatasetRequest): Promise<ExportTable<ProductRow>> {
-  const r = await loadProductRanking(ctx, { ...req.period, currency: req.currency, top: MAX, showIncomplete: true, withAllocation: true });
-  const all = [...r.rows, ...r.hidden, ...(r.others ? [r.others] : [])];
-  const t = truncate(all);
+  const r = await loadProductRanking(ctx, { ...req.period, currency: req.currency, top: lim(req), showIncomplete: true, withAllocation: true });
+  // showIncomplete: true — неповні товари вже в rows/others (кожен товар рівно раз); `hidden` — лише перелік неповних
+  // для сторінки (показати окремо, коли showIncomplete вимкнено), тож у файл НЕ додається (S5 R6-21: подвійний облік).
+  const all = [...r.rows, ...(r.others ? [r.others] : [])];
+  const t = truncate(all, lim(req));
   const rows: ProductRow[] = t.rows.map((p) => {
     const l = r.labels[p.key];
     return {
@@ -1568,7 +1600,7 @@ async function inventoryValuationTable(ctx: Ctx, req: DatasetRequest): Promise<E
       };
     })
     .sort((a, b) => a.kind.localeCompare(b.kind) || (a.sku ?? "").localeCompare(b.sku ?? "") || a.stockItemId.localeCompare(b.stockItemId));
-  const t = truncate(all);
+  const t = truncate(all, lim(req));
   return {
     sheet: "inventory_valuation",
     truncated: t.truncated,

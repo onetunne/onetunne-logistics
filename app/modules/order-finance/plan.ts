@@ -30,6 +30,7 @@ import { businessDate } from "~/lib/periods";
 import type { EntryInput } from "~/modules/finance/core/entries.server";
 import { financeKeys } from "~/modules/finance/core/keys";
 import { chargebackNetPart } from "~/modules/partners/commission";
+import { transactionCounts } from "./counted-transactions";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Факти (рядки БД у формі, незалежній від drizzle)
@@ -149,6 +150,11 @@ export interface PlanContext {
    * підтверджених сум немає): перші продажі до визнання — R3 «пізнє завершення» (дата визнання, `is_late_completion`).
    */
   revenueLate?: boolean;
+  /**
+   * Тестові транзакції замовлення рахуються (counted-transactions.ts `testTransactionsCounted`: тестове замовлення з
+   * includeTestOrders, огляд S5 R2-01); типово ні — тестова транзакція звичайного замовлення не рахується ніколи.
+   */
+  includeTestTransactions?: boolean;
 }
 
 const maxDate = (a: string, b: string) => (a >= b ? a : b);
@@ -259,7 +265,7 @@ export function feeEntries(fees: readonly FeeFact[], transactions: readonly Tran
   const txById = new Map(transactions.map((t) => [t.id, t]));
   for (const f of fees) {
     const t = txById.get(f.transactionId);
-    if (!t || t.status !== "SUCCESS" || t.test) continue;
+    if (!t || !transactionCounts(t, ctx.includeTestTransactions ?? false)) continue;
     if (!isSupportedCurrency(f.currency)) {
       review.add("unsupported_currency");
       continue;
@@ -299,7 +305,7 @@ export function fxAdjustmentEntries(transactions: readonly TransactionFact[], ct
   const out: EntryInput[] = [];
   if (ctx.state !== "recognized" && ctx.state !== "closed_unrecognized") return out;
   for (const t of transactions) {
-    if (t.status !== "SUCCESS" || t.test || !t.fxAdjustment || !t.fxAdjustmentCurrency) continue;
+    if (!transactionCounts(t, ctx.includeTestTransactions ?? false) || !t.fxAdjustment || !t.fxAdjustmentCurrency) continue;
     if (!isSupportedCurrency(t.fxAdjustmentCurrency) || isZero(t.fxAdjustment, t.fxAdjustmentCurrency)) continue;
     const own = businessDate(t.processedAt ?? ctx.recognizedAt ?? new Date(0));
     const recognizedOn = ctx.state === "recognized" && ctx.recognizedOn ? maxDate(own, ctx.recognizedOn) : own;

@@ -85,6 +85,30 @@ export function changedSections(before: ReportData, after: ReportData): ReportSe
   return REPORT_SECTIONS.filter((s) => canonicalJson({ v: a[s] ?? null }) !== canonicalJson({ v: b[s] ?? null }));
 }
 
+/**
+ * Частини даних «станом на сьогодні» (S5 R6-23): блок прогнозу §12.3 (asOf = сьогодні для періоду, що триває) і
+ * вартість запасів / одиниці без собівартості на складі (inventoryValueAt на сьогодні). Для періоду, що ще тривав, коли
+ * знімок формувався, вони змінюються щодня без жодного нового запису — тому в «Змінено після формування» не
+ * порівнюються (сторінка про це пише). Минулий період (у т. ч. закритий місяць) — детермінований, порівнюється все.
+ */
+export const AS_OF_TODAY_METRICS = ["inventoryValue", "inventoryValueMaterials", "inventoryValueCurrency", "inventoryUnitsWithoutCost"] as const;
+export const AS_OF_TODAY_COMPLETENESS = ["unknownCostUnitsOnHand"] as const;
+
+/** Чи тривав період, коли знімок формувався (кінець періоду ≥ день формування за Києвом). */
+export function periodRunningAt(periodTo: string, generatedAt: Date | string): boolean {
+  return periodTo >= businessDate(typeof generatedAt === "string" ? new Date(generatedAt) : generatedAt);
+}
+
+/** Дані без частин «станом на сьогодні» (прогноз — null; поля запасів прибрано) — для порівняння періоду, що триває. */
+export function withoutAsOfToday(data: ReportData): ReportData {
+  const v = storedForm(data) as Record<string, unknown>;
+  const metrics = { ...(v.metrics as Record<string, unknown>) };
+  for (const k of AS_OF_TODAY_METRICS) delete metrics[k];
+  const completeness = { ...(v.completeness as Record<string, unknown>) };
+  for (const k of AS_OF_TODAY_COMPLETENESS) delete completeness[k];
+  return { ...v, metrics, completeness, forecast: null } as unknown as ReportData;
+}
+
 export interface AmountDelta {
   before: string | null;
   after: string | null;
@@ -365,10 +389,12 @@ export type SnapshotComparison =
   | { status: "unreadable" }
   /** Валюти знімка вже немає серед валют показу — перерахунок у ній недоступний. */
   | { status: "currency_unavailable"; currency: string }
-  | { status: "unchanged"; liveSha256: string; rates: RateChange[] }
+  /** asOfToday — період тривав під час формування: прогноз і вартість запасів («станом на сьогодні») не порівнювалися. */
+  | { status: "unchanged"; liveSha256: string; rates: RateChange[]; asOfToday?: true }
   | {
       status: "changed";
       liveSha256: string;
+      asOfToday?: true;
       sections: ReportSection[];
       profitFact: AmountDelta;
       profitForecast: AmountDelta;
@@ -449,12 +475,18 @@ export async function compareSnapshotWithLive(ctx: ServiceContext, id: string): 
   if (live.data.reportingCurrency !== snap.reportingCurrency) return { status: "currency_unavailable", currency: snap.reportingCurrency };
   const liveSha256 = reportDataSha256(live.data);
   const rates = rateChanges(snap.ratesUsed, await currentRateRows(ctx.db, ctx.mode, snap.ratesUsed));
-  if (liveSha256 === snap.dataSha256) return { status: "unchanged", liveSha256, rates };
+  // R6-23: для періоду, що тривав під час формування, частини «станом на сьогодні» не є змінами після формування.
+  const running = periodRunningAt(snap.periodTo, snap.generatedAt);
+  const flag = running ? ({ asOfToday: true } as const) : {};
+  const before = running ? withoutAsOfToday(snap.data) : snap.data;
+  const after = running ? withoutAsOfToday(live.data) : live.data;
+  if (liveSha256 === snap.dataSha256 || (running && reportDataSha256(before) === reportDataSha256(after))) return { status: "unchanged", liveSha256, rates, ...flag };
   const num = (v: unknown) => (typeof v === "number" ? v : null);
   return {
     status: "changed",
     liveSha256,
-    sections: changedSections(snap.data, live.data),
+    ...flag,
+    sections: changedSections(before, after),
     profitFact: amountDelta(snap.data.metrics.profitFact, live.data.metrics.profitFact),
     profitForecast: amountDelta(snap.data.metrics.profitForecast, live.data.metrics.profitForecast),
     turnover: amountDelta(snap.data.metrics.turnover, live.data.metrics.turnover),

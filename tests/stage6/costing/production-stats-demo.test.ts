@@ -58,7 +58,7 @@ describe("demo: production statistics cost = «Собівартість → Па
     const uah = fromMinor(history.reduce((s, r) => s + toMinor(r.producedTotal!), 0n));
     expect(uah).toBe("20695.00");
 
-    const s = await loadProductionStats(env.handle.db, { today: businessDate(new Date()), period: "90", includeCosts: true });
+    const s = await loadProductionStats(env.handle.db, { today: businessDate(new Date()), period: "90", actor: OWNER });
     expect(s.costs).toEqual({
       totals: [
         { currency: "EUR", amount: eurRow.producedTotal, goodUnits: DEMO_EUR_BATCH.quantity, perGoodUnit: eurRow.costPerGoodUnit },

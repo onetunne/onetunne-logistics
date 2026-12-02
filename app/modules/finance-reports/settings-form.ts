@@ -43,6 +43,8 @@ function currencyOf(form: FormLike, name: string, fallback: string): string {
 export interface ParsedFinanceSettingsForm {
   /** Кандидат (fx.nbuEnabled — збережене значення). */
   value: FinanceSettings;
+  /** Індекс рядка форми (`byCountry.<i>`) для кожного рядка value.shippingForecast.byCountry (порожні рядки пропущено). */
+  byCountryFormIndex: number[];
   /** Бажаний стан вимикача НБУ (змінюється окремо). */
   nbuEnabled: boolean;
   reason: string;
@@ -60,6 +62,7 @@ export function parseFinanceSettingsForm(form: FormLike, current: FinanceSetting
   ];
   const displayCurrencies = [...new Set(display)];
   const byCountry: FinanceSettings["shippingForecast"]["byCountry"] = [];
+  const byCountryFormIndex: number[] = [];
   for (let i = 0; i < BY_COUNTRY_MAX_ROWS + BY_COUNTRY_EXTRA_ROWS; i++) {
     const p = `byCountry.${i}`;
     if (!form.has(`${p}.country`)) {
@@ -70,6 +73,7 @@ export function parseFinanceSettingsForm(form: FormLike, current: FinanceSetting
     const amount = s(form, `${p}.amount`).replace(/\s+/g, "").replace(",", ".");
     if (!country && !amount) continue;
     byCountry.push({ country, amount, currency: s(form, `${p}.currency`).toUpperCase() || current.reportingCurrency });
+    byCountryFormIndex.push(i);
   }
   const value: FinanceSettings = {
     ...current,
@@ -103,7 +107,28 @@ export function parseFinanceSettingsForm(form: FormLike, current: FinanceSetting
     },
     reports: { scheduledSnapshots: checked("reports.scheduledSnapshots") },
   };
-  return { value, nbuEnabled: checked("fx.nbuEnabled"), reason: s(form, "reason") };
+  return { value, byCountryFormIndex, nbuEnabled: checked("fx.nbuEnabled"), reason: s(form, "reason") };
+}
+
+const NEGATIVE_AMOUNT_RE = /^-\s*\d/;
+
+/**
+ * Перевірки форми до схеми (S5 R9-40), що дають точне повідомлення: код країни з двох літер, але не країна ISO 3166-1
+ * («XX») → countryUnknown (схема `finance` перевіряє лише форму коду, тож інакше рядок зберігся б); від'ємна сума →
+ * amountNegative (замість загального «число з двома знаками»). `isCountry` — серверний список країн
+ * (countries.server.ts). Повертає ім'я поля форми → ключ i18n; порожньо — далі перевіряє схема.
+ */
+export function settingsFormErrors(parsed: Pick<ParsedFinanceSettingsForm, "value" | "byCountryFormIndex">, isCountry: (code: string) => boolean): Record<string, string> {
+  const out: Record<string, string> = {};
+  parsed.value.shippingForecast.byCountry.forEach((row, i) => {
+    const name = `byCountry.${parsed.byCountryFormIndex[i] ?? i}`;
+    if (/^[A-Z]{2}$/.test(row.country) && !isCountry(row.country)) out[`${name}.country`] = "financeReports.settings.error.countryUnknown";
+    if (NEGATIVE_AMOUNT_RE.test(row.amount)) out[`${name}.amount`] = "financeReports.settings.error.amountNegative";
+  });
+  for (const field of ["minAmount", "lossMinAmount"] as const) {
+    if (NEGATIVE_AMOUNT_RE.test(parsed.value.shippingVariance[field])) out[`shippingVariance.${field}`] = "financeReports.settings.error.amountNegative";
+  }
+  return out;
 }
 
 /** Відомі коди помилок полів схеми `finance` (повідомлення zod) → ключ i18n сторінки; інше — «Неприпустиме значення». */
@@ -113,12 +138,17 @@ export function fieldErrorKey(message: string): string {
   return KNOWN_ERRORS.has(message) ? `financeReports.settings.error.${message}` : "financeReports.settings.error.invalid";
 }
 
-/** Помилки zod (шлях → повідомлення) → помилки полів форми (ім'я поля → ключ i18n). */
-export function settingsFieldErrors(errors: Record<string, string>): Record<string, string> {
+/**
+ * Помилки zod (шлях → повідомлення) → помилки полів форми (ім'я поля → ключ i18n). `byCountryFormIndex` (з розбору) —
+ * індекс рядка масиву → індекс рядка форми (порожні рядки форми в масив не потрапляють).
+ */
+export function settingsFieldErrors(errors: Record<string, string>, byCountryFormIndex?: readonly number[]): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [path, message] of Object.entries(errors)) {
-    // shippingForecast.byCountry.<i>.<поле> → byCountry.<i>.<поле> (імена полів форми).
-    const name = path.startsWith("shippingForecast.byCountry.") ? path.slice("shippingForecast.".length) : path;
+    // shippingForecast.byCountry.<i>.<поле> → byCountry.<рядок форми>.<поле> (імена полів форми).
+    let name = path.startsWith("shippingForecast.byCountry.") ? path.slice("shippingForecast.".length) : path;
+    const m = /^byCountry\.(\d+)(\..+)?$/.exec(name);
+    if (m && byCountryFormIndex) name = `byCountry.${byCountryFormIndex[Number(m[1])] ?? Number(m[1])}${m[2] ?? ""}`;
     out[name] = fieldErrorKey(message);
   }
   return out;

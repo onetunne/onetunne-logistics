@@ -20,10 +20,25 @@ export interface DatabaseHandle {
   close(): Promise<void>;
 }
 
+/**
+ * Параметри старту з'єднань застосунку (етап 6, S5, R8-29): JIT PostgreSQL вимкнено. Великі фінансові запити (список
+ * «Фінанси → Замовлення», панель, експорт, набір для ШІ) мають планову вартість у мільйони через підзапити курсів, тож
+ * при jit=on (типово в PostgreSQL 16 з LLVM) кожен запит компілює сотні функцій: на 20 000 замовлень список за 30 днів —
+ * ≈3,9 с, з них ≈3,55 с JIT, без JIT ≈0,35 с. Параметр `options` старту з'єднання (не SET після підключення — без
+ * додаткового запиту й без паралельних запитів на клієнті). PGOPTIONS середовища зберігаються (додаються спереду);
+ * `options` у самому DATABASE_URL має перевагу над цим (правило pg) — тоді JIT вирішує власник рядка підключення.
+ */
+export const POSTGRES_JIT_OFF_OPTION = "-c jit=off";
+
+export function postgresStartupOptions(env: { PGOPTIONS?: string | undefined } = process.env): string {
+  const inherited = env.PGOPTIONS?.trim();
+  return inherited ? `${inherited} ${POSTGRES_JIT_OFF_OPTION}` : POSTGRES_JIT_OFF_OPTION;
+}
+
 /** Робоча база PostgreSQL (DATABASE_URL). */
 export async function openPostgres(connectionString: string, opts: { migrate?: boolean } = {}): Promise<DatabaseHandle> {
   const { Pool } = await import("pg");
-  const pool = new Pool({ connectionString, max: 10 });
+  const pool = new Pool({ connectionString, max: 10, options: postgresStartupOptions() });
   const db = drizzlePg(pool, { schema }) as unknown as Db;
   if (opts.migrate !== false) {
     try {

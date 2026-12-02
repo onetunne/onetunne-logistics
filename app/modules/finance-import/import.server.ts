@@ -36,11 +36,11 @@ import { syncOrderFinanceMany } from "~/modules/order-finance/sync.server";
 import type { ServiceContext } from "~/server/types";
 import { carrierOptionsFor, isKnownImportCarrier } from "./carriers";
 import { PREVIEW_ROWS } from "./limits";
-import { buildImportPlan, baseNumberNorm, type ImportMapping, type ImportMeta, type ImportPlan, type ImportRefusal, type PlannedLine } from "./plan.server";
+import { buildImportPlan, baseNumberNorm, controlDiffers, type ImportMapping, type ImportMeta, type ImportPlan, type ImportRefusal, type PlannedLine } from "./plan.server";
 import { parseUpload, type ParseRefusal, type ParseUploadOptions, type UploadInput } from "./parse.server";
 import { carrierImportProfileSchema, findHeaderCandidates, headerCells, suggestColumns, type CarrierImportProfile } from "./profile";
 import { findProfileBySignature, headerSignature } from "./profiles.server";
-import { mapRows } from "./rows";
+import { mapRows, type TotalDecision } from "./rows";
 import { cellText } from "./values";
 import { orderIdsOfInvoices, postDocumentPeriodEntries, unpostDocumentPeriodEntries } from "./posting.server";
 
@@ -125,6 +125,19 @@ function planRefusalView(r: ImportRefusal): ImportRefusalView {
     default:
       return { code: r.code, params: {} };
   }
+}
+
+/**
+ * Рішення власника щодо підозрілих рядків підсумків (R4-08): `{ "<аркуш>:<рядок>": "total" | "charge" }`. Невідомі
+ * значення відкидаються (рішення немає → збереження заблоковано), не більше 500 рядків.
+ */
+export function validateTotalDecisions(raw: unknown): Record<string, TotalDecision> {
+  const out: Record<string, TotalDecision> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, 500)) {
+    if (k.length <= 100 && /:\d{1,6}$/.test(k) && (v === "total" || v === "charge")) out[k] = v;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -228,6 +241,8 @@ export interface CheckResult {
   discrepancyTypes: Record<string, number>;
   manualConflicts: number;
   controlMismatch: boolean;
+  /** Підозрілі рядки підсумків (R4-08) з рішеннями власника. */
+  suspectedTotals: ImportPlan["suspectedTotals"];
   rows: PreviewLine[];
   rowErrors: Array<{ sheet: string; rowNumber: number; code: string }>;
   forecastVsActual: ImportPlan["forecastVsActual"];
@@ -259,6 +274,8 @@ export interface CheckImportInput {
   confirmSeparate?: { reason: string } | null;
   replaceInvoiceId?: string | null;
   parse?: ParseUploadOptions;
+  /** Рішення щодо підозрілих рядків підсумків (R4-08); перевіряється `validateTotalDecisions`. */
+  totalDecisions?: unknown;
 }
 
 export async function checkImport(ctx: Ctx, input: CheckImportInput): Promise<CheckResult | { ok: false; refusal: ImportRefusalView }> {
@@ -272,7 +289,7 @@ export async function checkImport(ctx: Ctx, input: CheckImportInput): Promise<Ch
     parsed: r.parsed,
     meta,
     mapping,
-    options: { replace: input.replace ?? null, confirmSeparate: input.confirmSeparate ?? null },
+    options: { replace: input.replace ?? null, confirmSeparate: input.confirmSeparate ?? null, totalDecisions: validateTotalDecisions(input.totalDecisions) },
     settings,
     mode: ctx.mode,
     now: ctx.now(),
@@ -291,7 +308,8 @@ export async function checkImport(ctx: Ctx, input: CheckImportInput): Promise<Ch
     postingBy: !plan.posting && after && after !== "new" ? { invoiceId: after.id, invoiceNumber: after.invoiceNumber, kind: after.documentKind } : null,
     discrepancyTypes: types,
     manualConflicts: plan.manualExpenseIds.length,
-    controlMismatch: Boolean(plan.controlTotal?.mismatch),
+    controlMismatch: controlDiffers(plan.controlTotal),
+    suspectedTotals: plan.suspectedTotals.slice(0, PREVIEW_ROWS),
     rows: previewOf(plan),
     rowErrors: plan.rowErrors.slice(0, PREVIEW_ROWS).map((e) => ({ sheet: e.sheet, rowNumber: e.rowNumber, code: e.code })),
     forecastVsActual: plan.forecastVsActual.slice(0, PREVIEW_ROWS),
@@ -335,7 +353,8 @@ export async function saveImport(ctx: Ctx, input: SaveImportInput): Promise<Save
   if (!/^[0-9a-f]{64}$/.test(input.expectedSha256 ?? "") || r.parsed.sha256 !== input.expectedSha256) return refused("file_changed");
   // Номер для блокування — той самий, що визначить план (поле форми або колонка файлу).
   const sheet = r.parsed.sheets[mapping.sheetIndex];
-  const fromFile = sheet ? mapRows(sheet, mapping.headerRow, mapping.profile).invoiceNumberFromFile : null;
+  const totalDecisions = validateTotalDecisions(input.totalDecisions);
+  const fromFile = sheet ? mapRows(sheet, mapping.headerRow, mapping.profile, { documentKind: meta.documentKind, totalDecisions }).invoiceNumberFromFile : null;
   const lockNumber = normalizeInvoiceNumber(meta.invoiceNumber || fromFile || "");
   if (!lockNumber) return refused("invoice_number_required");
   try {
@@ -349,7 +368,7 @@ export async function saveImport(ctx: Ctx, input: SaveImportInput): Promise<Save
         parsed: r.parsed,
         meta,
         mapping,
-        options: { replace: input.replace ?? null, confirmSeparate: input.confirmSeparate ?? null },
+        options: { replace: input.replace ?? null, confirmSeparate: input.confirmSeparate ?? null, totalDecisions },
         settings,
         mode: ctx.mode,
         now,
@@ -360,8 +379,10 @@ export async function saveImport(ctx: Ctx, input: SaveImportInput): Promise<Save
         return { status: "refused", refusal: v } as const;
       }
       if (plan.rowErrors.length > 0) return refused("row_errors", { count: plan.rowErrors.length });
+      // Рядок без номера, схожий на підсумок, не проводиться мовчки (R4-08): потрібне рішення власника.
+      if (plan.summary.suspectedTotals > 0) return refused("suspected_total_unconfirmed", { count: plan.summary.suspectedTotals });
       if (plan.lines.length === 0 && !(meta.documentKind === "invoice" && plan.control && toMinor(plan.control.amount) !== 0n)) return refused("no_lines");
-      if (plan.controlTotal?.mismatch && !input.confirmTotalMismatch) return refused("total_mismatch_unconfirmed", { mismatch: plan.controlTotal.mismatch, currency: plan.controlTotal.currency });
+      if (controlDiffers(plan.controlTotal) && !input.confirmTotalMismatch) return refused("total_mismatch_unconfirmed", { mismatch: plan.controlTotal!.mismatch ?? "0.00", currency: plan.controlTotal!.currency });
       const replaceManual = input.replaceManual !== false && plan.manualExpenseIds.length > 0;
       // Блокування: операції ручних витрат (як WP6: FIOP → FINO), потім FINO УСІХ замовлень одним набором — до першої
       // синхронізації (§17.8).
@@ -415,6 +436,11 @@ export async function saveImport(ctx: Ctx, input: SaveImportInput): Promise<Save
             fileTotals: plan.summary.fileTotalsByCurrency,
             zeroRows: plan.summary.zeroRows,
             controlMismatch: plan.controlTotal?.mismatch ?? null,
+            ...(plan.controlTotal?.foreign ? { controlForeign: plan.controlTotal.foreign } : {}),
+            // Рішення власника щодо підозрілих рядків підсумків (R4-08) і перевернутий знак кредит-ноти (R4-09) — у
+            // підсумках документа (рядок, причина, рішення; без сум і персональних даних).
+            ...(plan.suspectedTotals.length > 0 ? { suspectedTotals: plan.suspectedTotals.map((x) => ({ row: x.rowNumber, reason: x.reason, decision: x.decision })) } : {}),
+            ...(plan.summary.signFlipped > 0 ? { signFlipped: plan.summary.signFlipped } : {}),
           },
           fileSha256: r.parsed.sha256,
           fileSize: r.parsed.size,

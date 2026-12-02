@@ -6,11 +6,15 @@
  * Одиниця — накладна: діючі відправлення застосунку й зовнішні номери визнаних замовлень (+ накладні, за якими є факт,
  * напр. прийнята вартість скасованого відправлення); замовлення без накладної — окремим лічильником.
  * WP8 (логістика в аналітиці) викликає цей сервіс і не рахує статистику доставки сам.
+ * Прогноз накладної, за яку платить отримувач (платник Recipient у розрахунку перевізника або позначка власника «Платить
+ * отримувач» / «Без витрат на доставку»), у статистику не йде (огляд S5, R4-10): рахунку магазину за неї не буде.
+ * Кількість запитів не змінено (платник — тим самим запитом відправлень, позначки — тим самим запитом замовлень):
+ * бюджет панелі «Фінанси» (tests/stage6/analytics/perf-pg.test.ts).
  */
 import { and, asc, eq, gte, inArray, isNull, lte, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { DbOrTx } from "~/db/client.server";
-import { financeDiscrepancies, financeEntries, orderExternalWaybills, orderFinance, orders, shipments, shippingForecastSnapshots } from "~/db/schema";
+import { financeDiscrepancies, financeEntries, orderExternalWaybills, orderFinance, orders, shipmentCostEstimates, shipments, shippingForecastSnapshots } from "~/db/schema";
 import type { ChargeType, ShippingForecastBasis } from "~/domain/finance";
 import { assertSupportedCurrency, convertMinor, isSupportedCurrency, toMinorForCurrency } from "~/lib/decimal";
 import { fromMinor } from "~/lib/money";
@@ -19,6 +23,8 @@ import { requireFinance } from "~/modules/finance/core/access.server";
 import { loadFinanceSettings } from "~/modules/finance/core/settings.server";
 import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
 import { createRateResolver, rateWindowOf } from "~/modules/fx/rate-for.server";
+import { parseOrderOverrides, shippingOverrideOf } from "~/modules/order-finance/overrides";
+import { isRecipientPayer } from "~/modules/order-finance/waybill-coverage";
 import type { ServiceContext } from "~/server/types";
 import { computeShippingStatistics, divRound, type ShippingStatistics, type StatWaybillInput } from "./stats";
 
@@ -57,7 +63,7 @@ export async function loadShippingStatistics(ctx: Pick<ServiceContext, "db" | "a
   const settings = await loadFinanceSettings(db);
   const currency = input.currency && isSupportedCurrency(input.currency) ? input.currency : settings.reportingCurrency;
   const recognized = await db
-    .select({ orderId: orderFinance.orderId, recognizedOn: orderFinance.recognizedOn, orderNumber: orders.orderNumber, country: orders.shipCountryCode })
+    .select({ orderId: orderFinance.orderId, recognizedOn: orderFinance.recognizedOn, orderNumber: orders.orderNumber, country: orders.shipCountryCode, overrides: orderFinance.overrides })
     .from(orderFinance)
     .innerJoin(orders, eq(orders.id, orderFinance.orderId))
     .where(and(eq(orderFinance.storeId, DEFAULT_STORE_ID), eq(orderFinance.state, "recognized"), gte(orderFinance.recognizedOn, input.from), lte(orderFinance.recognizedOn, input.to)))
@@ -66,7 +72,7 @@ export async function loadShippingStatistics(ctx: Pick<ServiceContext, "db" | "a
   const byOrder = new Map(recognized.map((r) => [r.orderId, r]));
   const chunks = <T>(xs: readonly T[], n = 500) => Array.from({ length: Math.ceil(xs.length / n) }, (_v, i) => xs.slice(i * n, i * n + n));
 
-  const ship: Array<{ id: string; orderId: string; status: string; weight: number | null; country: string | null; handedOverAt: Date | null; deliveredAt: Date | null }> = [];
+  const ship: Array<{ id: string; orderId: string; status: string; weight: number | null; country: string | null; handedOverAt: Date | null; deliveredAt: Date | null; payer: string | null }> = [];
   const ext: Array<{ id: string; orderId: string }> = [];
   const snaps: Array<{ orderId: string; key: string; basis: ShippingForecastBasis; amount: string | null; currency: string | null }> = [];
   const entries: EntryRow[] = [];
@@ -81,8 +87,10 @@ export async function loadShippingStatistics(ctx: Pick<ServiceContext, "db" | "a
           country: sql<string | null>`${shipments.requestSnapshot} ->> 'destinationCountry'`,
           handedOverAt: shipments.handedOverAt,
           deliveredAt: shipments.deliveredAt,
+          payer: shipmentCostEstimates.payer,
         })
         .from(shipments)
+        .leftJoin(shipmentCostEstimates, and(eq(shipmentCostEstimates.shipmentId, shipments.id), eq(shipmentCostEstimates.kind, "carrier_reported")))
         .where(inArray(shipments.orderId, ids))),
     );
     ext.push(...(await db.select({ id: orderExternalWaybills.id, orderId: orderExternalWaybills.orderId }).from(orderExternalWaybills).where(inArray(orderExternalWaybills.orderId, ids))));
@@ -148,9 +156,11 @@ export async function loadShippingStatistics(ctx: Pick<ServiceContext, "db" | "a
 
   // Накладні.
   const waybills = new Map<string, StatWaybillInput>();
-  const addWaybill = (key: string, orderId: string, source: "app" | "external", weight: number | null, country: string | null, deliveryDays: number | null) => {
+  /** Замовлення з позначкою «Платить отримувач» / «Без витрат на доставку» — прогнозу витрати немає. */
+  const noShippingCost = new Set(recognized.filter((r) => shippingOverrideOf(parseOrderOverrides(r.overrides)) !== null).map((r) => r.orderId));
+  const addWaybill = (key: string, orderId: string, source: "app" | "external", weight: number | null, country: string | null, deliveryDays: number | null, recipientPays = false) => {
     const o = byOrder.get(orderId)!;
-    const snap = snaps.find((s) => s.orderId === orderId && s.key === key);
+    const snap = recipientPays || noShippingCost.has(orderId) ? undefined : snaps.find((s) => s.orderId === orderId && s.key === key);
     waybills.set(key, {
       key,
       orderId,
@@ -168,7 +178,7 @@ export async function loadShippingStatistics(ctx: Pick<ServiceContext, "db" | "a
   for (const s of ship) {
     if (s.status !== "created") continue;
     const days = s.handedOverAt && s.deliveredAt ? Math.max(0, daysBetween(businessDate(s.handedOverAt), businessDate(s.deliveredAt))) : null;
-    addWaybill(`shipment:${s.id}`, s.orderId, "app", s.weight, s.country, days);
+    addWaybill(`shipment:${s.id}`, s.orderId, "app", s.weight, s.country, days, isRecipientPayer(s.payer));
   }
   for (const e of ext) addWaybill(`external:${e.id}`, e.orderId, "external", null, null, null);
   for (const e of entries) {
@@ -176,7 +186,7 @@ export async function loadShippingStatistics(ctx: Pick<ServiceContext, "db" | "a
     if (!waybills.has(e.waybillKey)) {
       // Факт за накладною поза діючими (напр. «Прийняти як витрату замовлення» скасованого відправлення).
       const s = e.waybillKey.startsWith("shipment:") ? ship.find((x) => `shipment:${x.id}` === e.waybillKey) : null;
-      addWaybill(e.waybillKey, e.orderId, s ? "app" : "external", s?.weight ?? null, s?.country ?? null, null);
+      addWaybill(e.waybillKey, e.orderId, s ? "app" : "external", s?.weight ?? null, s?.country ?? null, null, isRecipientPayer(s?.payer));
     }
     waybills.get(e.waybillKey)!.lines.push({ chargeType: (e.chargeType ?? "other") as ChargeType, amount: fromMinor(-toMinorForCurrency(e.amount, e.currency.trim())), currency: e.currency.trim(), fxOn: e.fxOn });
   }

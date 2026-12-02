@@ -509,7 +509,7 @@ const AUDITED_NO_MONEY: Record<string, { names: readonly string[]; why: string }
     why: "month status, checklist counts",
   },
   "app/modules/fx/rate-for.server": { names: ["rateFor", "createRateResolver"], why: "exchange rates (reference data), no business amounts" },
-  "app/modules/fx/rate-lock.server": { names: ["lockRateDates"], why: "advisory locks" },
+  "app/modules/fx/rate-lock.server": { names: ["lockRateDates", "lockClosedMonthRates"], why: "advisory locks" },
   "app/modules/costing/batch-writeoff.server": { names: ["writeOffEligibleBatchIds"], why: "batch ids" },
   "app/modules/costing/manual-costs.server": { names: ["resolveCostTarget", "nextEffectiveFrom", "unvaluedCounts", "soldWithoutCostSplit"], why: "ids, dates, unit counts" },
   "app/modules/finance-sync/backfill-status.server": { names: ["countOrdersWithoutFacts", "countUnreadableOrders"], why: "counts" },

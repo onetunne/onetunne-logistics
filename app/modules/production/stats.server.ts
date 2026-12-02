@@ -1,8 +1,9 @@
 /**
  * Статистика виробництва за період (сторінка «Виробництво»): отримано якісних і браку, частка браку за моделями й
  * кольорами, частка партій, отриманих вчасно (відносно планової дати готовності), прострочені зараз. Визначення —
- * stats.ts. Собівартість — ЛИШЕ з includeCosts (викликач передає can(actor, "finance.view")): без нього costs = null
- * і жодних сум у результаті немає.
+ * stats.ts. Собівартість вирішує САМ сервіс за актором (огляд S5, R3-07): canFinance(actor, "view") — finance.view І роль
+ * власника (етап 6, §24.4); інакше costs = null і жодних сум у результаті немає. Прапорця викликача немає: майбутній
+ * виклик (команда Telegram / ШІ) не може попросити суми для працівника.
  *
  * Собівартість отриманого (S4b F4) — ПОТОЧНА вартість надходжень періоду з того самого джерела, що «Фінанси →
  * Собівартість → Партії» (етап 6, docs/stage6-design.md §6.7): ціль кожного руху надходження (batchReceiptTargets —
@@ -23,8 +24,10 @@ import {
   productionReceipts,
   productVariants,
 } from "~/db/schema";
+import type { Actor } from "~/domain/permissions";
 import { fromMinor } from "~/lib/money";
 import { batchReceiptTargets } from "~/modules/costing/revalue.server";
+import { canFinance } from "~/modules/finance/core/access.server";
 import { inventoryKeys } from "~/modules/inventory/keys";
 import { businessDate, businessDayEnd, businessDayStart } from "~/modules/warehouse/dates";
 import { defectRatePercent, divideMinorHalfUp } from "./calc";
@@ -73,14 +76,16 @@ export interface ProductionStats {
   timeliness: TimelinessSummary;
   /** Ще не отримано повністю, а планова дата вже минула (зараз, незалежно від періоду). */
   overdueOpen: number;
-  /** Лише з includeCosts (finance.view); інакше null. */
+  /** Лише для власника з finance.view (canFinance(actor, "view")); інакше null. */
   costs: { totals: ProductionStatsCostTotal[]; unitsWithoutCost: number } | null;
 }
 
 export async function loadProductionStats(
   db: DbOrTx,
-  opts: { today: string; period: StatsPeriodKey; includeCosts?: boolean },
+  opts: { today: string; period: StatsPeriodKey; actor: Actor },
 ): Promise<ProductionStats> {
+  // Собівартість — рішення сервісу (R3-07), не прапорець викликача: підроблений працівник з finance.view — без сум.
+  const includeCosts = canFinance(opts.actor, "view");
   const period = statsPeriod(opts.period, opts.today);
   const inPeriod = and(
     gte(productionReceipts.receivedAt, businessDayStart(period.from)),
@@ -110,7 +115,7 @@ export async function loadProductionStats(
   const batchIds = [...new Set(lines.map((l) => l.batchId))];
   const [timeliness, costs] = await Promise.all([
     loadTimeliness(db, batchIds, period),
-    opts.includeCosts ? loadReceiptCosts(db, lines) : Promise.resolve(null),
+    includeCosts ? loadReceiptCosts(db, lines) : Promise.resolve(null),
   ]);
   return {
     period,

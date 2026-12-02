@@ -108,6 +108,22 @@ describe("finance reports page", () => {
     });
   }
 
+  it("R9-41: the report labels its open-discrepancy count as «for the period» (the dashboard counts all open ones)", async () => {
+    for (const locale of ["uk", "en"] as const) {
+      use(OWNER, locale);
+      const { reports } = await pages();
+      const r = await renderPage(reports, `http://localhost/demo/finance/reports?kind=month&date=${cal.m0}&currency=UAH`, { actor: OWNER, locale, path: "finance/reports" });
+      expect(r.status).toBe(200);
+      const n = (r.loaderData as { report: { data: { completeness: { openDiscrepancies: number } } } }).report.data.completeness.openDiscrepancies;
+      // Демо: у поточному місяці є відкрита розбіжність (передумова сценарію рецензента).
+      expect(n).toBeGreaterThan(0);
+      expect(r.html).toContain('data-testid="report-discrepancy-scope"');
+      const label = DICTIONARIES[locale]["financeReports.report.discrepancyScope"]!.replace("{n}", String(n)).split(" — ")[0]!;
+      expect(text(r.html)).toContain(label);
+      expect(label).toMatch(locale === "uk" ? /за період/ : /for the period/);
+    }
+  });
+
   it("the final snapshot of the closed month opens with the «final snapshot of a closed month» comparison; an unknown id → 404", async () => {
     use(OWNER);
     const { reports } = await pages();
@@ -262,6 +278,55 @@ describe("finance settings page", () => {
     const nbu = (await settings.action(post(URL_, settingsForm(value, version, [["fx.nbuEnabled", "on"]])))) as { ok: boolean; error: string };
     expect(nbu.ok).toBe(false);
     expect((await getFinanceSettings(env.ctx(OWNER))).value.fx.nbuEnabled).toBe(false);
+  });
+
+  it("R9-40: country «xx» (not ISO 3166-1) and a negative amount → precise field errors, nothing saved; rows map to the form row", async () => {
+    use(OWNER);
+    const { settings } = await pages();
+    const { value, version } = await getFinanceSettings(env.ctx(OWNER));
+    const n = value.shippingForecast.byCountry.length;
+    // Рядок форми n (перший порожній після збережених) — «xx»; рядок n+1 порожній; рядок n+2 — від'ємна сума.
+    const bad = (await settings.action(
+      post(
+        URL_,
+        settingsForm(value, version, [
+          [`byCountry.${n}.country`, "xx"],
+          [`byCountry.${n}.amount`, "120"],
+          [`byCountry.${n}.currency`, "EUR"],
+          [`byCountry.${n + 1}.country`, ""],
+          [`byCountry.${n + 1}.amount`, ""],
+          [`byCountry.${n + 2}.country`, "PL"],
+          [`byCountry.${n + 2}.amount`, "-5"],
+          [`byCountry.${n + 2}.currency`, "EUR"],
+          ["shippingVariance.lossMinAmount", "-1,00"],
+        ]),
+      ),
+    )) as { ok: boolean; error: string; fieldErrors: Record<string, string> };
+    expect(bad.ok).toBe(false);
+    expect(bad.error).toBe("financeReports.settings.error.fields");
+    expect(bad.fieldErrors).toEqual({
+      [`byCountry.${n}.country`]: "financeReports.settings.error.countryUnknown",
+      [`byCountry.${n + 2}.amount`]: "financeReports.settings.error.amountNegative",
+      "shippingVariance.lossMinAmount": "financeReports.settings.error.amountNegative",
+    });
+    expect((await getFinanceSettings(env.ctx(OWNER))).version).toBe(version);
+    for (const locale of ["uk", "en"] as const) {
+      expect(DICTIONARIES[locale]["financeReports.settings.error.countryUnknown"]).toMatch(/ISO 3166-1/);
+      expect(DICTIONARIES[locale]["financeReports.settings.error.amountNegative"]).toBeTruthy();
+    }
+    // Схема: рядок після порожнього рядка форми — помилка на своєму рядку форми (не на індексі масиву).
+    const shifted = (await settings.action(
+      post(URL_, settingsForm(value, version, [[`byCountry.${n + 1}.country`, ""], [`byCountry.${n + 2}.country`, "Germany"], [`byCountry.${n + 2}.amount`, "10"], [`byCountry.${n + 2}.currency`, "EUR"]])),
+    )) as { ok: boolean; fieldErrors: Record<string, string> };
+    expect(shifted.fieldErrors).toEqual({ [`byCountry.${n + 2}.country`]: "financeReports.settings.error.country" });
+    // Справжня країна ISO, якої немає в телефонних планах (Антарктида), — приймається.
+    const aq = (await settings.action(post(URL_, settingsForm(value, version, [[`byCountry.${n}.country`, "aq"], [`byCountry.${n}.amount`, "99,50"], [`byCountry.${n}.currency`, "EUR"]])))) as { ok: boolean };
+    expect(aq.ok).toBe(true);
+    const after = await getFinanceSettings(env.ctx(OWNER));
+    expect(after.value.shippingForecast.byCountry.find((r) => r.country === "AQ")).toMatchObject({ amount: "99.50", currency: "EUR" });
+    // Повернути як було (наступні тести читають налаштування).
+    expect(await settings.action(post(URL_, settingsForm(after.value, after.version, [], [`byCountry.${n}.country`, `byCountry.${n}.amount`, `byCountry.${n}.currency`])))).toMatchObject({ ok: true });
+    expect((await getFinanceSettings(env.ctx(OWNER))).value.shippingForecast.byCountry).toEqual(value.shippingForecast.byCountry);
   });
 
   it("changing the reporting currency does not rewrite the closed month's snapshots", async () => {

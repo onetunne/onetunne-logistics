@@ -4,7 +4,7 @@
  */
 import { cents, divRound, percent1, str, type Cents } from "./money";
 import { bucketKey, kyivDate, type Granularity } from "./dates";
-import type { RefOrderFacts } from "./order-posting";
+import { refIncludesTestTransactions, refTransactionCounts, type RefOrderFacts } from "./order-posting";
 import { convert, type ConvertContext } from "./fx";
 
 export interface DynamicsBucket {
@@ -21,21 +21,24 @@ export interface DynamicsBucket {
 
 /**
  * Відрізки за `placed_at` (Київ); чисті продажі — угоди order/order_edit і повернення до визнання (нетто), у валюті
- * звітності за датою оплати (fx_on виручки за типовою політикою). `recognized` — визнані на момент звіту.
+ * звітності за датою оплати (fx_on виручки за типовою політикою). `recognized` — визнані на момент звіту. Тестові
+ * замовлення — лише з `includeTestOrders` (§2.5); дата оплати — перша SALE / CAPTURE, що рахується (R2-01).
  */
 export function salesDynamics(
   orders: ReadonlyArray<RefOrderFacts & { recognizedAt?: string | null }>,
-  o: { from: string; to: string; granularity: Granularity; currency: string; ctx: ConvertContext },
+  o: { from: string; to: string; granularity: Granularity; currency: string; ctx: ConvertContext; includeTestOrders?: boolean },
 ): { buckets: DynamicsBucket[]; best: string | null; worst: string | null; unconverted: number } {
   const acc = new Map<string, { orders: number; units: number; net: Cents; unrec: Cents; withSales: number }>();
   let unconverted = 0;
   for (const ord of orders) {
     const placed = kyivDate(ord.placedAt);
     if (placed < o.from || placed > o.to) continue;
+    if (ord.test && !o.includeTestOrders) continue;
     const key = bucketKey(placed, o.granularity);
     const b = acc.get(key) ?? { orders: 0, units: 0, net: 0n, unrec: 0n, withSales: 0 };
     b.orders += 1;
-    const pay = ord.transactions.filter((t) => t.status === "SUCCESS" && !t.test && (t.kind === "SALE" || t.kind === "CAPTURE")).map((t) => t.processedAt).sort()[0];
+    const includeTest = refIncludesTestTransactions(ord, o);
+    const pay = ord.transactions.filter((t) => refTransactionCounts(t, includeTest) && (t.kind === "SALE" || t.kind === "CAPTURE")).map((t) => t.processedAt).sort()[0];
     const fxOn = pay ? kyivDate(pay) : placed;
     const recT = ord.recognizedAt ? Date.parse(ord.recognizedAt) : Number.POSITIVE_INFINITY;
     let net = 0n;
@@ -87,18 +90,21 @@ export function returnRate(orders: ReadonlyArray<{ recognized: boolean; returnsK
 /**
  * «Оплачено, ще не відвантажено» (§3.6): оплачені, не скасовані, не визнані замовлення — кількість + Σ чистих продажів
  * з угод (стан «Прогноз»), довідково, ніколи не в P&L. `recognizedAt` — момент визнання (null — ще не визнано).
+ * Тестові замовлення — лише з `includeTestOrders` (§2.5); «оплачено» — є SALE / CAPTURE, що рахується (R2-01).
  */
 export function paidNotShipped(
   orders: ReadonlyArray<RefOrderFacts & { recognizedAt?: string | null }>,
   currency: string,
   ctx: ConvertContext,
+  opts: { includeTestOrders?: boolean } = {},
 ): { orders: number; amount: string; unconverted: number } {
   let n = 0;
   let total = 0n;
   let unconverted = 0;
   for (const o of orders) {
-    if (o.recognizedAt || o.cancelledBeforeHandover || o.test) continue;
-    const pay = o.transactions.filter((t) => t.status === "SUCCESS" && !t.test && (t.kind === "SALE" || t.kind === "CAPTURE")).map((t) => t.processedAt).sort()[0];
+    if (o.recognizedAt || o.cancelledBeforeHandover || (o.test && !opts.includeTestOrders)) continue;
+    const includeTest = refIncludesTestTransactions(o, opts);
+    const pay = o.transactions.filter((t) => refTransactionCounts(t, includeTest) && (t.kind === "SALE" || t.kind === "CAPTURE")).map((t) => t.processedAt).sort()[0];
     if (!pay) continue;
     n += 1;
     for (const s of o.sales) {

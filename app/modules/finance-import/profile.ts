@@ -57,7 +57,12 @@ export const DEFAULT_CHARGE_TYPE_RULES: readonly ChargeTypeRule[] = [
   { match: "contains", text: "додатков", chargeType: "additional_service" },
 ];
 
-export const DEFAULT_TOTAL_LABELS: readonly string[] = ["Разом", "Всього", "Усього", "Total", "Итого", "Підсумок"];
+/**
+ * Типові підписи рядків підсумків (§7.3 крок 2; власник змінює на кроці 2). Збіг — точний (після нормалізації й без
+ * розділових знаків по краях) або ПРЕФІКС зі словом-межею («Разом:», «Всього до сплати», «Total amount»), див.
+ * `totalLabelMatch` і `mapRows` (огляд S5, R4-08).
+ */
+export const DEFAULT_TOTAL_LABELS: readonly string[] = ["Разом", "Всього", "Усього", "Загалом", "Підсумок", "Проміжний підсумок", "До сплати", "Total", "Subtotal", "Grand total", "Итого", "Всего"];
 
 export const carrierImportProfileSchema = z
   .object({
@@ -126,6 +131,29 @@ export type CarrierImportProfile = z.infer<typeof carrierImportProfileSchema>;
 /** Нормалізований текст клітинки заголовка: NFKC, нижній регістр, один пробіл. */
 export function normalizeHeaderText(text: string): string {
   return text.normalize("NFKC").toLowerCase().replace(/[\s ]+/g, " ").trim();
+}
+
+/** Нормалізований підпис підсумку: як заголовок + без розділових знаків і символів по краях («Разом:» → «разом»). */
+export function normalizeTotalLabel(text: string): string {
+  return normalizeHeaderText(text).replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, "");
+}
+
+/**
+ * Збіг тексту клітинки з підписами рядків підсумків (огляд S5, R4-08): `exact` — текст і є підписом («Разом», «Разом:»,
+ * «ВСЬОГО.»); `prefix` — текст починається з підпису, за яким іде НЕ літера й не цифра («Разом з ПДВ», «Всього до
+ * сплати», «Total amount»); «Разомпослуга» чи «Totality» — не збіг. null — не підпис.
+ */
+export function totalLabelMatch(text: string, labels: readonly string[]): "exact" | "prefix" | null {
+  const t = normalizeTotalLabel(text);
+  if (!t) return null;
+  let prefix = false;
+  for (const raw of labels) {
+    const l = normalizeTotalLabel(raw);
+    if (!l) continue;
+    if (t === l) return "exact";
+    if (t.startsWith(l) && !/[\p{L}\p{N}]/u.test(t.charAt(l.length))) prefix = true;
+  }
+  return prefix ? "prefix" : null;
 }
 
 /** Словник заголовків §7.3 (підрядок нормалізованого тексту). */
