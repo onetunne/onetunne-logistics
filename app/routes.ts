@@ -59,6 +59,12 @@ const pages = (prefix: "demo" | "app") => [
   route("analytics", "pages/analytics.tsx", { id: `${prefix}-analytics` }),
   route("returns", "pages/returns.tsx", { id: `${prefix}-returns` }),
   route("returns/:returnId", "pages/return-detail.tsx", { id: `${prefix}-return` }),
+  // Етап 7 (docs/stage7-design.md §4): масові операції (перегляд → одне підтвердження → фонова черга → прогрес) і
+  // прогрес операції (ресурсний маршрут JSON, той самий origin). Сторінка відправлення для наміру Sidekick
+  // application/shipment edit — лише у вбудованому застосунку (у демо немає App Bridge і Sidekick).
+  route("bulk/:kind", "pages/bulk-operation.tsx", { id: `${prefix}-bulk` }),
+  route("operations/:operationId", "pages/operation-status.tsx", { id: `${prefix}-operation-status` }),
+  ...(prefix === "app" ? [route("sidekick/shipment/:shipmentId", "pages/sidekick-shipment.tsx", { id: "app-sidekick-shipment" })] : []),
   route(":section", "pages/planned.tsx", { id: `${prefix}-planned` }),
 ];
 
@@ -73,6 +79,9 @@ export default [
   route("webhooks/app/uninstalled", "routes/webhooks.app.uninstalled.tsx"),
   route("webhooks/app/scopes_update", "routes/webhooks.app.scopes_update.tsx"),
   route("carrier-service/:token", "routes/carrier-service.tsx"),
+  // Етап 7: інструменти даних Sidekick (POST/OPTIONS з https://extensions.shopifycdn.com, токен сесії Shopify) — поза
+  // макетами /app і /demo; демо-аналога немає (docs/stage7-design.md §4.1).
+  route("api/sidekick/tools/:tool", "routes/sidekick-tool.tsx"),
   route("preferences", "routes/preferences.tsx"),
   route("healthz", "routes/healthz.tsx"),
 ] satisfies RouteConfig;

@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Form, Link, useActionData, useLoaderData, useNavigation, type ActionFunctionArgs, type LoaderFunctionArgs } from "react-router";
 import { ActionBanner, type ActionResult } from "~/components/action-banner";
 import { useCan, useHref } from "~/components/shell";
+import { useItemFormPrefill, type ItemPrefillForm } from "~/hooks/use-form-prefill";
 import { OrderStatusBadge } from "~/components/status-badge";
 import { can, requirePermission, type Permission } from "~/domain/permissions";
 import { canFinance } from "~/modules/finance/core/access.server";
@@ -482,6 +483,10 @@ export default function WarehouseItemPage() {
   const can = useCan();
   const { item } = data;
   const [formVersion, setFormVersion] = useState(0);
+  // Етап 7: заповнення з посилання Sidekick (?op=receive_stock|mark_defective&qty=N) — лише до першої операції;
+  // форму надсилає людина (use-form-prefill.ts).
+  const prefill = useItemFormPrefill();
+  const prefillFor = (form: ItemPrefillForm) => (formVersion === 0 && prefill?.form === form ? prefill : null);
 
   // Після успішної операції форми очищаються (нові uuid уже прийшли з loader).
   useEffect(() => {
@@ -714,9 +719,10 @@ export default function WarehouseItemPage() {
           <Card title={t("warehouse.item.operations")} titleAs="h2" description={t("warehouse.item.operationsHelp")}>
             <Stack gap={2}>
               {canReceive ? (
-                <Disclosure summary={t("warehouse.op.receive.title")}>
+                <Disclosure summary={t("warehouse.op.receive.title")} defaultOpen={Boolean(prefillFor("receive_stock"))}>
                   <ReceiveForm
                     key={`receive-${formVersion}`}
+                    initialQuantity={prefillFor("receive_stock")?.quantity}
                     item={item}
                     operationId={data.operationIds.receive}
                     canSeeCosts={data.canSeeCosts}
@@ -727,9 +733,10 @@ export default function WarehouseItemPage() {
                 </Disclosure>
               ) : null}
               {canReceive ? (
-                <Disclosure summary={t("warehouse.op.defect.title")}>
+                <Disclosure summary={t("warehouse.op.defect.title")} defaultOpen={Boolean(prefillFor("mark_defective"))}>
                   <DefectForm
                     key={`defect-${formVersion}`}
+                    initialQuantity={prefillFor("mark_defective")?.quantity}
                     item={item}
                     operationId={data.operationIds.defect}
                     fieldError={fieldErrorFor("defect")}
@@ -916,7 +923,9 @@ function ReceiveForm({
   pushesToShopify,
   returnSuggestions,
   fieldError,
+  initialQuantity,
 }: {
+  initialQuantity?: string;
   item: Item;
   operationId: string;
   canSeeCosts: boolean;
@@ -926,7 +935,7 @@ function ReceiveForm({
 }) {
   const t = useT();
   const busy = useBusy("receive");
-  const [quantity, setQuantity] = useState("");
+  const [quantity, setQuantity] = useState(initialQuantity ?? "");
   const [damaged, setDamaged] = useState("");
   const [reason, setReason] = useState<string>(RECEIPT_REASONS[0]);
   const [orderNumber, setOrderNumber] = useState("");
@@ -1093,10 +1102,20 @@ function ReturnOrderHint({ suggestions, onPick }: { suggestions: ReturnSuggestio
   );
 }
 
-function DefectForm({ item, operationId, fieldError }: { item: Item; operationId: string; fieldError: FieldErrorFn }) {
+function DefectForm({
+  item,
+  operationId,
+  fieldError,
+  initialQuantity,
+}: {
+  item: Item;
+  operationId: string;
+  fieldError: FieldErrorFn;
+  initialQuantity?: string;
+}) {
   const t = useT();
   const busy = useBusy("defect");
-  const [quantity, setQuantity] = useState("");
+  const [quantity, setQuantity] = useState(initialQuantity ?? "");
   const [reason, setReason] = useState<string>(DEFECT_REASONS[0]);
   const q = asInt(quantity) ?? 0;
   const max = Math.max(0, item.onHand);

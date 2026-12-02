@@ -1,0 +1,21 @@
+# Етап 7 (S7-5): дія Sidekick «змінити накладну» (намір application/shipment edit) — відкриває сторінку
+# /app/sidekick/shipment/{id} (картка замовлення з наявними кнопками скасування, переоформлення, звірки, оновлення
+# відстеження); дію підтверджує людина. {id} — останній сегмент GID gid://onetunne/Shipment/<uuid> (mapTo "param").
+# Ключі — за https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md (прочитано 02.12.2026).
+# tools.json і *.schema.json генерує `npm run sidekick:tools` — вручну не редагувати; `uid` допише Shopify CLI.
+[[extensions]]
+name = "ONE TUNNE shipment"
+handle = "ot-sidekick-shipment"
+type = "admin_link"
+description = "Open one ONE TUNNE Logistics order's waybill to cancel, reissue, reconcile an unknown result or refresh tracking. The merchant confirms the action on the page."
+
+[[extensions.targeting]]
+target = "admin.app.intent.link"
+url = "/app/sidekick/shipment/{id}"
+tools = "./tools.json"
+instructions = "./instructions.md"
+
+[[extensions.targeting.intents]]
+type = "application/shipment"
+action = "edit"
+schema = "./shipment_edit.schema.json"

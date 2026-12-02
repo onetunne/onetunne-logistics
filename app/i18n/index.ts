@@ -40,6 +40,9 @@ import returns from "./messages/returns";
 import financeReports from "./messages/finance-reports";
 import financeCommands from "./messages/finance-commands";
 import financeUi from "./messages/finance-ui";
+// Етап 7: масові операції (docs/stage7-design.md §7).
+import bulkOperations from "./messages/bulk-operations";
+import sidekick from "./messages/sidekick";
 
 export * from "./types";
 
@@ -83,6 +86,8 @@ export const MESSAGE_MODULES: Record<string, MessageModule> = {
   financeReports,
   financeCommands,
   financeUi,
+  bulkOperations,
+  sidekick,
 };
 
 function merge(locale: Locale): Messages {

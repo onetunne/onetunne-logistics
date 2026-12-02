@@ -1,0 +1,111 @@
+{
+  "$schema": "https://extensions.shopifycdn.com/shopifycloud/schemas/v1/intent.json",
+  "inputSchema": {
+    "$ref": "https://extensions.shopifycdn.com/shopifycloud/schemas/v1/application/shipment.json",
+    "type": "object",
+    "description": "Create waybills for orders that match a filter (status, country, order numbers, dates). Opens the bulk page: preview, then one confirmation.",
+    "properties": {
+      "status": {
+        "description": "Order status codes (any of).",
+        "minItems": 1,
+        "maxItems": 5,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "paid",
+            "awaiting_review",
+            "needs_correction",
+            "waybill_created",
+            "awaiting_picking",
+            "packed",
+            "handed_to_carrier",
+            "in_transit",
+            "customs",
+            "delivered",
+            "delivery_problem",
+            "returned",
+            "cancelled"
+          ]
+        },
+        "mapTo": "query_param",
+        "fieldName": "status"
+      },
+      "country": {
+        "type": "string",
+        "pattern": "^[A-Za-z]{2}$",
+        "description": "Destination country, ISO 3166-1 alpha-2, e.g. DE.",
+        "mapTo": "query_param",
+        "fieldName": "country"
+      },
+      "orderNumbers": {
+        "description": "Explicit order numbers (at most 20); for larger sets use the other filters.",
+        "minItems": 1,
+        "maxItems": 20,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^#?[A-Za-z0-9-]+$",
+          "description": "Order number as the shop shows it, e.g. \"#1850\" (a bare \"1850\" is accepted)."
+        },
+        "mapTo": "query_param",
+        "fieldName": "orders"
+      },
+      "problemCategory": {
+        "description": "Only orders with an open problem of this category.",
+        "type": "string",
+        "enum": [
+          "address",
+          "phone",
+          "contact",
+          "customs",
+          "carrier",
+          "shopify",
+          "delivery",
+          "warehouse",
+          "other"
+        ],
+        "mapTo": "query_param",
+        "fieldName": "category"
+      },
+      "placedFrom": {
+        "description": "Placed on or after this Kyiv date (YYYY-MM-DD).",
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+        "mapTo": "query_param",
+        "fieldName": "from"
+      },
+      "placedTo": {
+        "description": "Placed on or before this Kyiv date (YYYY-MM-DD).",
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+        "mapTo": "query_param",
+        "fieldName": "to"
+      },
+      "priority": {
+        "type": "string",
+        "enum": [
+          "normal",
+          "high",
+          "urgent"
+        ],
+        "mapTo": "query_param",
+        "fieldName": "priority"
+      },
+      "delay": {
+        "description": "Only delayed orders of this kind.",
+        "type": "string",
+        "enum": [
+          "waiting_waybill",
+          "waiting_handover",
+          "tracking_stale",
+          "delivery_problem"
+        ],
+        "mapTo": "query_param",
+        "fieldName": "delay"
+      }
+    }
+  }
+}

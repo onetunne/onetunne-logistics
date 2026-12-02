@@ -30,6 +30,10 @@ export const JOB = {
   ensureWebhooks: "shopify.ensure_webhooks",
   /** Етап 5: планове перечитування застарілого статусу виконання відправлених замовлень (fulfillment-refresh.server.ts). */
   fulfillmentRefresh: "shopify.fulfillment_refresh",
+  /** Етап 7: масова операція — наступна частина елементів (modules/bulk-operations/jobs.server.ts). */
+  bulkOperation: "bulk.operation",
+  /** Етап 7: щоденне очищення журналу команд і старих масових операцій (180 днів). */
+  commandsPurge: "commands.purge",
 } as const;
 
 /** dedupeKey завдання синхронізації замовлення (webhooks, імпорт, повторне читання після скасування накладної). */

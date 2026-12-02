@@ -1,6 +1,9 @@
 import { count, eq, inArray, sql } from "drizzle-orm";
 import type { Db, DbOrTx } from "~/db/client.server";
 import {
+  bulkOperationItems,
+  bulkOperations,
+  commandJournal,
   auditLog,
   carrierImportProfiles,
   carrierInvoiceLines,
@@ -428,6 +431,10 @@ export const FINANCE_DEMO_RESET_TABLES = [
 
 /** Таблиці етапів 1–5 для скидання демо (спершу — ті, що посилаються на замовлення, товари й матеріали). */
 export const DEMO_RESET_TABLES = [
+  // Етап 7: елементи посилаються на замовлення й відправлення — спершу вони.
+  bulkOperationItems,
+  bulkOperations,
+  commandJournal,
   inventoryMovements,
   stockReservations,
   stockAlerts,

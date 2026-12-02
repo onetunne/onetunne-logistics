@@ -7,6 +7,7 @@ import type { ServiceContext } from "~/server/types";
 import { runTrackingPollJob } from "~/modules/tracking/tracking.server";
 import { createInventorySyncHandlers } from "~/modules/inventory-sync/handlers.server";
 import { createFinanceJobHandlers } from "~/modules/finance/jobs.server";
+import { createBulkJobHandlers } from "~/modules/bulk-operations/jobs.server";
 import { logger } from "~/lib/logger.server";
 import {
   markCollectionDeleted,
@@ -206,6 +207,8 @@ export function createSyncHandlers(deps: SyncDeps): JobHandlers {
     // Етап 6 (точка підключення): фінансові завдання пакетів (FX, собівартість, синхронізація фінансів, знімки) —
     // статичний реєстр modules/finance/jobs.server.ts.
     ...createFinanceJobHandlers({ db: deps.db, serviceContext: deps.serviceContext, admin: deps.admin }),
+    // Етап 7: масові операції (bulk.operation — від імені збереженого актора) і щоденне очищення (commands.purge).
+    ...createBulkJobHandlers({ db: deps.db, serviceContext: deps.serviceContext }),
   };
 }
 

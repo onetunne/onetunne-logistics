@@ -40,3 +40,9 @@ api_version = "2026-10"
 
 [build]
 automatically_update_urls_on_dev = true
+
+# Етап 7: розширення Sidekick (extensions/ot-sidekick-*). Обов'язкове поле, коли є хоч одне розширення Sidekick
+# (https://shopify.dev/docs/apps/build/sidekick.md, «Add an extensions summary»; ≤ 256 токенів, наш бюджет ≤ 700 символів —
+# tests/stage7/extensions). Sidekick за ним вирішує, коли пропонувати застосунок.
+[sidekick]
+extensions_summary = "Search and check ONE TUNNE Logistics orders, waybills, shipment tracking, order problems, delays, packing queue, stock, packaging materials, production batches and restock advice; finance figures for the store owner; how-to help. Open pages to create waybills in bulk, edit one waybill and print packing slips or customs invoices, where the merchant confirms."

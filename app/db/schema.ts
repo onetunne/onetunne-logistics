@@ -92,6 +92,21 @@ import {
   VALUATION_VALUE_SOURCES,
   WAYBILL_NUMBER_CLASSES,
 } from "../domain/finance";
+import { BULK_MAX_ITEMS } from "../modules/commands/limits";
+import {
+  ACTOR_ROLES,
+  BULK_ACTIVE_STATUSES,
+  BULK_ITEM_STATUSES,
+  BULK_KINDS,
+  BULK_STATUSES,
+  BULK_TERMINAL_STATUSES,
+  COMMAND_CHANNELS,
+  JOURNAL_OUTCOMES,
+  type BulkCounts,
+  type BulkItemStatus,
+  type BulkKind,
+  type BulkStatus,
+} from "../modules/commands/types";
 
 const money = (name: string) => numeric(name, { precision: 14, scale: 2 });
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
@@ -2768,5 +2783,145 @@ export const financeFeeRules = pgTable(
     ),
     check("finance_fee_rules_period_chk", sql`${t.appliesTo} is null or ${t.appliesFrom} <= ${t.appliesTo}`),
     currencyChk("finance_fee_rules_currency_chk", t.fixedCurrency),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Етап 7: командний шар (Sidekick → наші сервіси), журнал команд і масові операції (docs/stage7-design.md §7, §9).
+// Без персональних даних і сум: лише коди, ідентифікатори, лічильники, відбитки SHA-256. Переліки — app/modules/commands/
+// types.ts (зміна переліку = нова міграція). Зберігання — 180 днів (щоденне очищення, JOURNAL_RETENTION_DAYS).
+// ---------------------------------------------------------------------------
+
+/** Відбиток SHA-256 у шістнадцятковому вигляді (64 символи). */
+const sha256Chk = (name: string, col: AnyPgColumn) => check(name, sql`${col} ~ '^[0-9a-f]{64}$'`);
+/** Код результату/помилки (латиниця, цифри, «_», «.»; ніколи не текст людини чи перевізника). */
+const resultCodeChk = (name: string, col: AnyPgColumn) => check(name, sql`${col} ~ '^[a-z][A-Za-z0-9_.]{0,79}$'`);
+
+/**
+ * Журнал команд: рядок на КОЖЕН виклик інструмента (усі канали; D12), зокрема відмови до автентифікації
+ * (actor_id null). Без сирого входу, тексту запиту, персональних даних і сум: лише назва з каталогу (невідома —
+ * 'unknown'), результат, тривалість, розмір відповіді та SHA-256 канонічного входу. Записи змін і далі — audit_log.
+ */
+export const commandJournal = pgTable(
+  "command_journal",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+    channel: text("channel", { enum: COMMAND_CHANNELS }).notNull(),
+    tool: text("tool").notNull(),
+    /** actor.id ("shopify:<sub>" / "demo-owner" …); null — відмова до автентифікації (origin_denied, unauthenticated). */
+    actorId: text("actor_id"),
+    actorRole: text("actor_role", { enum: ACTOR_ROLES }),
+    outcome: text("outcome", { enum: JOURNAL_OUTCOMES }).notNull(),
+    durationMs: integer("duration_ms").notNull(),
+    /** Довжина тіла відповіді в символах; null — тіла немає (OPTIONS, 204). */
+    responseChars: integer("response_chars"),
+    /** SHA-256 канонічного JSON входу (ключі за абеткою) або сирого тіла, якщо воно не JSON; null — тіла не було. */
+    inputSha256: char("input_sha256", { length: 64 }),
+    /** Масова операція, якої стосується виклик (ot_operation_status); без FK — журнал не залежить від операцій. */
+    operationId: uuid("operation_id"),
+  },
+  (t) => [
+    index("command_journal_at_idx").on(t.at),
+    index("command_journal_actor_idx").on(t.actorId, t.at),
+    index("command_journal_tool_idx").on(t.tool, t.at),
+    check("command_journal_channel_chk", sql`${t.channel} in ${inList(COMMAND_CHANNELS)}`),
+    check("command_journal_tool_chk", sql`${t.tool} ~ '^[a-z][a-z0-9_]{0,63}$'`),
+    check("command_journal_actor_role_chk", sql`${t.actorRole} is null or ${t.actorRole} in ${inList(ACTOR_ROLES)}`),
+    check("command_journal_actor_chk", sql`(${t.actorId} is null) = (${t.actorRole} is null)`),
+    check("command_journal_outcome_chk", sql`${t.outcome} in ${inList(JOURNAL_OUTCOMES)}`),
+    check("command_journal_duration_chk", sql`${t.durationMs} >= 0`),
+    check("command_journal_response_chars_chk", sql`${t.responseChars} is null or ${t.responseChars} >= 0`),
+    sha256Chk("command_journal_input_sha256_chk", t.inputSha256),
+  ],
+);
+
+/**
+ * Масова операція (D4, D11): перегляд, прив'язаний до актора, виду, відбитка відсортованих id і фільтра, дійсний
+ * 15 хвилин; одне підтвердження (CAS previewed → queued за version); не більше однієї queued/running кожного виду;
+ * обробка — фонове завдання частинами від імені збереженого актора (дозволи перевіряються перед кожною частиною).
+ */
+export const bulkOperations = pgTable(
+  "bulk_operations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    kind: text("kind").$type<BulkKind>().notNull(),
+    status: text("status").$type<BulkStatus>().notNull().default("previewed"),
+    actorId: text("actor_id").notNull(),
+    actorRole: text("actor_role", { enum: ACTOR_ROLES }).notNull(),
+    /** Нормалізований фільтр перегляду (BulkFilter, modules/commands/catalog.ts) + exclude; без персональних даних. */
+    filter: jsonb("filter").$type<Record<string, unknown>>().notNull().default({}),
+    /** SHA-256 відсортованих (за абеткою, нижній регістр) id замовлень-елементів, з'єднаних "\n" (bulk-operations/digest.ts). */
+    idsSha256: char("ids_sha256", { length: 64 }).notNull(),
+    itemCount: integer("item_count").notNull(),
+    counts: jsonb("counts").$type<Partial<BulkCounts>>().notNull().default({}),
+    createdAt: createdAt(),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    /** Оптимістичне блокування: кожен перехід — UPDATE … WHERE id = ? AND status = ? AND version = ? (version + 1). */
+    version: integer("version").notNull().default(1),
+    /** Лише для failed: код причини (напр. actor_forbidden, job_dead). */
+    errorCode: text("error_code"),
+  },
+  (t) => [
+    uniqueIndex("bulk_operations_one_active_per_kind_uq")
+      .on(t.kind)
+      .where(sql`${t.status} in ${inList(BULK_ACTIVE_STATUSES)}`),
+    index("bulk_operations_actor_idx").on(t.actorId, t.createdAt),
+    index("bulk_operations_status_idx").on(t.status, t.expiresAt),
+    index("bulk_operations_created_idx").on(t.createdAt),
+    check("bulk_operations_kind_chk", sql`${t.kind} in ${inList(BULK_KINDS)}`),
+    check("bulk_operations_status_chk", sql`${t.status} in ${inList(BULK_STATUSES)}`),
+    check("bulk_operations_actor_role_chk", sql`${t.actorRole} in ${inList(ACTOR_ROLES)}`),
+    sha256Chk("bulk_operations_ids_sha256_chk", t.idsSha256),
+    check("bulk_operations_item_count_chk", sql`${t.itemCount} between 1 and ${sql.raw(String(BULK_MAX_ITEMS))}`),
+    check("bulk_operations_expires_chk", sql`${t.expiresAt} > ${t.createdAt}`),
+    check("bulk_operations_version_chk", sql`${t.version} >= 1`),
+    check(
+      "bulk_operations_finished_chk",
+      sql`(${t.status} in ${inList(BULK_TERMINAL_STATUSES)}) = (${t.finishedAt} is not null)`,
+    ),
+    check(
+      "bulk_operations_confirmed_chk",
+      sql`${t.confirmedAt} is not null or ${t.status} in ('previewed', 'cancelled', 'expired')`,
+    ),
+    check(
+      "bulk_operations_started_chk",
+      sql`${t.startedAt} is not null or ${t.status} not in ('running', 'completed', 'completed_with_errors')`,
+    ),
+    check("bulk_operations_error_chk", sql`${t.errorCode} is null or ${t.status} = 'failed'`),
+    resultCodeChk("bulk_operations_error_code_chk", t.errorCode),
+  ],
+);
+
+/** Елемент масової операції: одне замовлення (унікальне в операції), порядок seq, результат наявного сервісу. */
+export const bulkOperationItems = pgTable(
+  "bulk_operation_items",
+  {
+    operationId: uuid("operation_id")
+      .notNull()
+      .references(() => bulkOperations.id, { onDelete: "cascade" }),
+    orderId: uuid("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    status: text("status").$type<BulkItemStatus>().notNull().default("pending"),
+    /** Код результату (напр. created, blocked.validation, carrier_rejected, cancelled); null — ще pending. */
+    resultCode: text("result_code"),
+    /** Відправлення, яке створив/знайшов елемент (waybills.create) або яке оновлював (shipments.refresh_tracking). */
+    shipmentId: uuid("shipment_id").references(() => shipments.id, { onDelete: "set null" }),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.operationId, t.orderId], name: "bulk_operation_items_pk" }),
+    uniqueIndex("bulk_operation_items_seq_uq").on(t.operationId, t.seq),
+    index("bulk_operation_items_next_idx").on(t.operationId, t.status, t.seq),
+    index("bulk_operation_items_order_idx").on(t.orderId),
+    check("bulk_operation_items_status_chk", sql`${t.status} in ${inList(BULK_ITEM_STATUSES)}`),
+    check("bulk_operation_items_seq_chk", sql`${t.seq} between 1 and ${sql.raw(String(BULK_MAX_ITEMS))}`),
+    check("bulk_operation_items_result_chk", sql`(${t.status} = 'pending') = (${t.resultCode} is null)`),
+    resultCodeChk("bulk_operation_items_result_code_chk", t.resultCode),
   ],
 );

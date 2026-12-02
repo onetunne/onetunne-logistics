@@ -1,0 +1,19 @@
+# Етап 7 (S7-5): розширення даних Sidekick — лише читання (docs/stage7-design.md §3, §5; docs/sidekick-readiness.md).
+# Ключі — за офіційною документацією: https://shopify.dev/docs/apps/build/sidekick/build-app-data.md і
+# https://shopify.dev/docs/api/admin-extensions/latest.md («Configuration»), прочитано 02.12.2026.
+# tools.json і src/tool-names.ts генерує `npm run sidekick:tools` з app/modules/commands/catalog.ts — вручну не редагувати.
+# Рядок `uid` Shopify CLI допише сам під час першого `shopify app dev` / `shopify app deploy` — збережіть його в репозиторії
+# (не ставте порожній `uid = ""`).
+api_version = "2026-10"
+
+[[extensions]]
+name = "ONE TUNNE Logistics data"
+handle = "ot-sidekick-data"
+type = "ui_extension"
+description = "Read-only ONE TUNNE Logistics data for the store's order operations: orders by status, country, problem or delay; one order's status, problems and waybill state; open order problems; shipment and tracking overview; dry runs and progress of bulk waybill, re-check, re-sync and print operations; packing queue; stock, materials and production batches; restock advice; finance figures for the store owner; how-to help articles. No customer personal data."
+
+[[extensions.targeting]]
+module = "./src/index.ts"
+target = "admin.app.tools.data"
+tools = "./tools.json"
+instructions = "./instructions.md"
