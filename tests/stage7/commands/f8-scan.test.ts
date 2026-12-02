@@ -80,7 +80,13 @@ export function violations(file: string, src: string): string[] {
   return out;
 }
 
-const SURFACES = [...walk(path.join(APP, "modules/commands")), ...walk(path.join(APP, "modules/knowledge-base"))];
+const SURFACES = [
+  ...walk(path.join(APP, "modules/commands")),
+  ...walk(path.join(APP, "modules/knowledge-base")),
+  // Етап 8: бот (ядро месенджера й транспорт Telegram) теж не імпортує внутрішніх функцій проведення.
+  ...walk(path.join(APP, "modules/messenger")),
+  ...walk(path.join(APP, "modules/telegram")),
+];
 
 describe("F8: the command layer imports no internal finance posting functions", () => {
   it("finds the surfaces (dispatcher, journal, queries, projections, knowledge base)", () => {

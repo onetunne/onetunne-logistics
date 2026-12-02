@@ -3,6 +3,7 @@ import { EXPORT_REASONS, INCOTERMS } from "~/integrations/carriers/types";
 import { NOVA_POST_DELIVERY_TYPES } from "~/integrations/carriers/nova-post/mapping";
 import { FX_RATE_DATE_POLICIES } from "~/domain/finance";
 import { currencyMinorDigits, isSupportedCurrency } from "~/lib/decimal";
+import { PERSONAL_DATA_MODES } from "~/modules/messenger/constants";
 
 /**
  * Схеми налаштувань (зберігаються у таблиці settings, версіонуються у settings_history).
@@ -197,6 +198,23 @@ export const trackingSchema = z.object({
  */
 export const WAREHOUSE_SHOPIFY_PUSH_MODES = ["off", "deltas"] as const;
 export const WAREHOUSE_EXTERNAL_CHANGE_MODES = ["review", "apply"] as const;
+/**
+ * Етап 8: політика месенджер-бота (docs/stage8-design.md §5.6, §6). Лише власник (settings.manage). Токен бота тут НЕ
+ * зберігається — лише змінна середовища TELEGRAM_BOT_TOKEN.
+ */
+export const telegramSchema = z.object({
+  /** Головний вимикач бота: false — бот відповідає лише «вимкнено власником» і не надсилає сповіщень. */
+  enabled: z.boolean().default(true),
+  /**
+   * Персональні дані покупців у боті: on_request — дані доставки й документи (етикетки, інвойси, митні) лише на явний
+   * запит у особистому чаті, із забороною пересилання; off — ніколи (дані замасковано, документів із даними немає).
+   * У сповіщеннях персональних даних немає за будь-якого значення.
+   */
+  personalData: z.enum(PERSONAL_DATA_MODES).default("on_request"),
+  /** Чи можуть працівники прив'язувати Telegram (власник — завжди). */
+  allowStaff: z.boolean().default(true),
+});
+
 export const warehouseSchema = z.object({
   /** Поріг «мало на складі» (доступно ≤ порогу) для позицій без власного порогу. */
   lowStockThreshold: z.number().int().min(0).max(100000).default(5),
@@ -369,6 +387,7 @@ export const settingsSchemas = {
   checkoutRates: checkoutRatesSchema,
   tracking: trackingSchema,
   warehouse: warehouseSchema,
+  telegram: telegramSchema,
   finance: financeSchema,
 } as const;
 
@@ -420,6 +439,7 @@ export const DEFAULT_SETTINGS: AllSettings = {
     externalShopifyChanges: "review",
     allowNegativeOnHand: true,
   },
+  telegram: { enabled: true, personalData: "on_request", allowStaff: true },
   finance: financeSchema.parse({}),
 };
 

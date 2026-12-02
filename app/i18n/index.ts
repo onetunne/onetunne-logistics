@@ -43,6 +43,13 @@ import financeUi from "./messages/finance-ui";
 // Етап 7: масові операції (docs/stage7-design.md §7).
 import bulkOperations from "./messages/bulk-operations";
 import sidekick from "./messages/sidekick";
+// Етап 8: Telegram-бот (docs/stage8-design.md §16 — модуль на пакет).
+import botCore from "./messages/bot-core";
+import botTelegram from "./messages/bot-telegram";
+import botOrders from "./messages/bot-orders";
+import botWarehouse from "./messages/bot-warehouse";
+import botNotify from "./messages/bot-notify";
+import telegramPage from "./messages/telegram-page";
 
 export * from "./types";
 
@@ -88,6 +95,12 @@ export const MESSAGE_MODULES: Record<string, MessageModule> = {
   financeUi,
   bulkOperations,
   sidekick,
+  botCore,
+  botTelegram,
+  botOrders,
+  botWarehouse,
+  botNotify,
+  telegramPage,
 };
 
 function merge(locale: Locale): Messages {

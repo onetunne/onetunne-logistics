@@ -230,6 +230,10 @@ const GUARDED_FILES = [
   ...walk(path.resolve("app/modules/finance-reports")).filter((f) => /commands?\.server\.ts$/.test(f)),
   // Етап 7: шар команд Sidekick/Telegram — лише читання, внутрішні функції запису недоступні.
   ...walk(path.resolve("app/modules/commands")),
+  // Етап 8: бот (ядро месенджера й транспорт Telegram) — лише публічні сервіси фінансів (docs/stage8-design.md §3).
+  ...walk(path.resolve("app/modules/messenger")),
+  ...walk(path.resolve("app/modules/telegram")),
+  ...walk(path.resolve("app/integrations/telegram")),
 ].filter((f) => fs.existsSync(f));
 
 const APP_FILES = walk(APP);

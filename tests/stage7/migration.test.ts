@@ -316,10 +316,12 @@ describe("drizzle-kit: schema and migrations agree", () => {
     return path.join(dir, "drizzle");
   }
 
-  it("the latest migration is 0014_stage7_sidekick, after 0013, and it only creates the stage-7 tables (no change to older tables)", () => {
+  // Етап 8 додав 0015 після 0014 — тест шукає 0014 за назвою (раніше «остання»); 0015 перевіряє tests/stage8/migration.test.ts.
+  it("migration 0014_stage7_sidekick follows 0013 and only creates the stage-7 tables (no change to older tables)", () => {
     const entries = journalEntries();
-    const e14 = entries.at(-1)!;
-    const e13 = entries.at(-2)!;
+    const i14 = entries.findIndex((e) => e.tag === "0014_stage7_sidekick");
+    const e14 = entries[i14]!;
+    const e13 = entries[i14 - 1]!;
     expect(e14).toMatchObject({ idx: 14, tag: "0014_stage7_sidekick" });
     expect(e13.tag).toBe("0013_stage6_refund_restock_quantities");
     expect(e14.when).toBeGreaterThan(e13.when);
