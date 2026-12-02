@@ -77,7 +77,7 @@ export function createNotificationJobHandlers(deps: NotificationJobDeps): JobHan
           ctx: { ...base, actor: SYSTEM_ACTOR },
           ownerIds: ownerIds(),
           now,
-          // Доставність Telegram (токен І підключений бот, момент підключення) — runNotifyPass (telegramReach).
+          // Доставність Telegram (транспорт І підключений бот) — runNotifyPass (telegramDeliverable).
           telegramTransport: telegram !== null,
         });
         if (pass.pending > 0) await ensureOutboxJob(deps.db, now);

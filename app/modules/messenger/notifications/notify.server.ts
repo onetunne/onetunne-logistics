@@ -13,7 +13,7 @@ import { telegramBotToken } from "~/modules/telegram/setup.server";
 import type { ServiceContext } from "~/server/types";
 import { NOTIFICATION_SOURCES, type NotificationSource } from "../constants";
 import { runDailyReports } from "./daily-report.server";
-import { deliverableFor, enqueueEvents, loadRecipients, recipientsForKind, telegramReach, telegramSince } from "./enqueue.server";
+import { deliverableFor, enqueueEvents, loadRecipients, recipientsForKind, telegramDeliverable } from "./enqueue.server";
 import { advanceCursor, fastForwardCursors, scanBulkResults, scanSource } from "./sources.server";
 import { typeForSource } from "./types";
 
@@ -44,11 +44,11 @@ export interface NotifyPassResult {
 export async function runNotifyPass(opts: NotifyPassOptions): Promise<NotifyPassResult> {
   const db = opts.ctx.db;
   const now = opts.now ?? opts.ctx.now();
-  // Telegram — лише з транспортом І підключеним ботом; подія, старша за момент підключення, у Telegram не ставиться (E2).
-  const telegram = await telegramReach(opts.ctx, opts.telegramTransport ?? telegramBotToken() !== null);
-  const deliverable = opts.deliverable ?? deliverableFor(opts.ctx.mode, telegram.deliverable);
+  // Telegram — лише з транспортом (токеном) І підключеним ботом (E2); без токена стан підключення не читається.
+  const deliverable =
+    opts.deliverable ?? deliverableFor(opts.ctx.mode, await telegramDeliverable(opts.ctx, opts.telegramTransport ?? telegramBotToken() !== null));
   const sources = opts.sources ?? NOTIFICATION_SOURCES;
-  const recipients = await loadRecipients(db, { mode: opts.ctx.mode, ownerIds: opts.ownerIds, deliverable, deliverableSince: telegramSince(telegram), now });
+  const recipients = await loadRecipients(db, { mode: opts.ctx.mode, ownerIds: opts.ownerIds, deliverable, now });
   const enqueued: NotifyPassResult["enqueued"] = {};
 
   for (const source of sources) {

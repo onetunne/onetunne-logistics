@@ -180,7 +180,7 @@ describe("bot screen «🔔 Сповіщення» (n)", () => {
     const r = await staff(ev.command("notifications"));
     expect(joined(r.actions)).toContain("Notifications");
     expect(joined(r.actions)).toContain("Quiet hours — 22:00 to 08:00 Kyiv time");
-    expect(joined(r.actions)).toContain("Production batches ready");
+    expect(buttonsOf(r.actions).map((b) => b.text)).toContain("✅ Production batches ready");
     const t = await staff(ev.callback("n:t:low_stock", 3));
     expect(answerOf(t.actions)).toBe("Off: Low stock");
     await staff(ev.callback("n:t:low_stock", 3));
