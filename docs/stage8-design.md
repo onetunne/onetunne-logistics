@@ -310,5 +310,8 @@ f8-scan охоплюють `app/modules/messenger/**`, `app/modules/telegram/**`
 - Реальні PDF Nova Post (етикетка / інвойс / митна) — не перевірені на справжньому API (етап 3).
 
 ## 18. Відхилення й рішення під час розробки
+- 02.12.2026, S8-0 (ведучий): залежність `@pdf-lib/fontkit@1.1.1` (MIT) і шрифти `app/assets/fonts/DejaVuSans{,-Bold}.ttf`
+  з ліцензією `LICENSE-DejaVu.txt` (Bitstream Vera + public domain — дозволено розповсюдження без змін). Перевірка:
+  PDF A4 з кирилицею, «ł ś ć», «Ä ß» — 9 КБ (підмножина шрифту), 66 мс, +7 МБ RSS.
 - 02.12.2026, S8-0: `tests/stage7/migration.test.ts` — перевірка «остання міграція 0014» змінена на «0014 після 0013»
   (0015 додав етап 8); перевірку 0015 веде `tests/stage8/migration.test.ts`.
