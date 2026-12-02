@@ -1,0 +1,626 @@
+[
+ {
+  "claim": "Whether custom-distribution (Dev Dashboard, single-store) apps can use Sidekick extensions is UNKNOWN: the only documented exclusion is that legacy admin-created custom apps \"Can't use app extensions\" (https://shopify.dev/docs/apps/launch/distribution.md), and the GA announcement says \"All app developers can now build Sidekick app extensions\" (https://shopify.dev/changelog/sidekick-app-extensions-available-today.md), so eligibility is inferred but must be confirmed on a dev store and then on the merchant store.",
+  "verdict": "confirmed",
+  "correctedClaim": "The claim holds. The shopify.dev docs and changelog I fetched on 2026-12-02 never say whether custom-distribution apps (or apps created in a merchant organization's Dev Dashboard) can use Sidekick app extensions. Both quotes in the claim are verbatim. The only distribution-based exclusion I found is the legacy \"Shopify admin (no longer available for new apps)\" row, which \"Can't use app extensions\". That row does not describe new Dev Dashboard apps.\n\nIndirect evidence points towards eligibility:\n- The GA post (June 17, 2026) says \"All app developers can now build Sidekick app extensions\".\n- The intent-only changelog (Sep 28, 2026) says it \"applies to all apps on all stores\".\n- The distribution page shows that custom-distribution apps do use extensions: App Home UI extensions are custom-only.\n- Neither Sidekick requirements list (data / actions pages) mentions a distribution type. Together they require: Shopify managed install plus token exchange instead of legacy OAuth, the latest App Bridge for App Home, an extensions_summary under [sidekick] in shopify.app.toml, Shopify CLI 3.90.0 or later (3.94.0 for the app_action UI template), and https://extensions.shopifycdn.com in the CORS allowlist. admin.app.intent.render also needs API 2026-04 or later; we use 2026-10, so that is fine.\n\nTesting on a dev store and then on the merchant store is still needed, for two separate reasons:\n1. Distribution eligibility is only inferred.\n2. Sidekick availability is gated per store: \"Sidekick isn't available on every store\", and the Launch API \"isn't available on every store or in every version of the Shopify mobile app\".\n\nApp Store requirements 2.2.8 and 2.2.9 cover Sidekick extensions, but 2.2.8 refers to the public App Store listing, so it is not obviously relevant to a custom app.\n\nGaps: help.shopify.com (Sidekick plan, language and region availability for merchants) was blocked by this session's network proxy and could not be checked. https://shopify.dev/llms.txt returned 404. So \"only documented exclusion\" is verified for shopify.dev only. Also, a Dev Dashboard app created inside the store's own organization has no Distribution card (\"install it from the app's Installs card instead\"), so calling it \"custom distribution\" may not be literally accurate. Its eligibility is equally undocumented.",
+  "evidence": [
+   {
+    "url": "https://shopify.dev/docs/apps/launch/distribution.md",
+    "quote": "Shopify admin (no longer available for new apps) | Installed on a single Shopify store | Custom | ... * Can't be created anymore, though existing apps keep working* Can't use [Shopify App Bridge](https://shopify.dev/docs/api/app-home) to display in the Shopify admin* Can't use [app extensions](https://shopify.dev/docs/apps/build/app-extensions)"
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/launch/distribution.md",
+    "quote": "**Building with [App Home UI extensions](https://shopify.dev/docs/apps/build/app-home/app-home-ui-extensions)**: You can use only custom distribution."
+   },
+   {
+    "url": "https://shopify.dev/changelog/sidekick-app-extensions-available-today.md",
+    "quote": "June 17, 2026 ... All app developers can now build Sidekick app extensions. These extensions allow your app to integrate with Sidekick, giving Sidekick the ability to access data or take action within your apps."
+   },
+   {
+    "url": "https://shopify.dev/changelog/sidekick-can-now-invoke-app-intents-without-tools.md",
+    "quote": "This applies to all apps on all stores, with no API version to target and nothing to opt into."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "Authenticate with [Shopify managed install](...) and [token exchange](...), not the legacy OAuth install flow. ... Shopify CLI 3.90.0 or later. ... Add `https://extensions.shopifycdn.com` to your app's CORS allowlist so your backend accepts requests from the Sidekick sandbox."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "The `admin.app.intent.render` target requires API version `2026-04` or later, and Shopify CLI `3.94.0` or later for the `app_action` template."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Sidekick isn't available on every store, and the Sidekick Launch API isn't available in every version of the Shopify mobile app."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "The `extensions_summary` field is required if your app has any Sidekick-eligible extensions. Omitting this field produces a validation error when you deploy."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "The Sidekick Launch API is available to apps embedded in the Shopify admin on the web and in the Shopify mobile app for iOS and Android, when they load App Bridge from `https://cdn.shopify.com/shopifycloud/app-bridge.js`. The API isn't available on every store or in every version of the Shopify mobile app."
+   },
+   {
+    "url": "https://shopify.dev/changelog/sidekick-app-extensions-app-store-requirements.md",
+    "quote": "Your extension's configuration and behavior match how your app is described in its App Store listing."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/launch/distribution/select-distribution-method.md",
+    "quote": "The **Distribution** card appears only for apps that belong to a Partner organization. If you created the app in your store's organization, then install it from the app's **Installs** card instead."
+   },
+   {
+    "url": "https://help.shopify.com/en/manual/shopify-admin/productivity-tools/sidekick",
+    "quote": "NOT REACHABLE: curl got 'CONNECT tunnel failed, response 403' from the agent proxy and WebFetch got 'getaddrinfo ENOTFOUND help.shopify.com'. Merchant-side Sidekick availability (plan, language, region) could not be checked."
+   },
+   {
+    "url": "https://shopify.dev/llms.txt",
+    "quote": "HTTP 404 (redirected to https://shopify.dev/llms.md, also 404)"
+   }
+  ]
+ },
+ {
+  "claim": "Sidekick app extensions are generally available, with no feature preview, opt-in, permission, scope condition or API-version requirement (\"There's no feature preview, permission, or scope condition attached to this… it isn't tied to an API version\", https://shopify.dev/changelog/sidekick-can-now-invoke-app-intents-without-tools.md).",
+  "verdict": "partly",
+  "correctedClaim": "The quote is real and verbatim, but it is about one narrow change. The changelog entry of 2026-09-28 (\"Sidekick can now invoke app intents without tools\", tag Platform/Update, effectiveApiVersion empty) says that extensions declaring only `intents` (no `tools`) are now Sidekick-eligible. It says this change applies to all apps on all stores with no feature preview, permission, scope condition, opt-in or API version. It is NOT a general statement that Sidekick app extensions have no conditions. None of the official pages I read (sidekick.md, build-app-data.md, build-app-actions.md, admin-extensions targets, Sidekick Launch API, changelog) marks Sidekick app extensions as \"developer preview\" or \"beta\". None of them uses the words \"generally available\" either. The docs do set hard conditions:\n(1) the `admin.app.intent.render` target needs API version 2026-04 or later and CLI 3.94.0+ for the app_action template;\n(2) `extensions_summary` under [sidekick] in shopify.app.toml is required, and deploy fails without it;\n(3) Shopify managed installation + token exchange are required, and the legacy OAuth install flow does not work for Sidekick tools;\n(4) Shopify CLI 3.90.0+, the latest App Bridge, and https://extensions.shopifycdn.com in the backend CORS allowlist;\n(5) Sidekick is not available on every store, and each user on a store can have at most 20 integrated apps;\n(6) content/safety scans at deploy and at runtime can block an extension;\n(7) limits: 5 intents and 20 tools per app, response 1 s for data and 3 s for actions.\nThe docs say nothing about distribution type (Custom vs App Store) or merchant plan; that point is unverified. Our app is on API 2026-10 and the React Router template (authenticate.admin + cors), so it can meet the version and auth conditions. Store-level availability of Sidekick cannot be checked from the docs. help.shopify.com was blocked by the proxy (CONNECT 403), so merchant-side conditions (plan, language, region) were not checked there.",
+  "evidence": [
+   {
+    "url": "https://shopify.dev/changelog/sidekick-can-now-invoke-app-intents-without-tools.md",
+    "quote": "Sidekick now surfaces app extensions that declare only `intents`, with no `tools` file. ... This applies to all apps on all stores, with no API version to target and nothing to opt into."
+   },
+   {
+    "url": "https://shopify.dev/changelog/sidekick-can-now-invoke-app-intents-without-tools.md",
+    "quote": "There's no feature preview, permission, or scope condition attached to this. It applies to every store at once, and it isn't tied to an API version, so pinning an older version doesn't opt you out. (metadata: effectiveApiVersion: '' ; postedAt: '2026-09-28')"
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "The `admin.app.intent.render` target requires API version `2026-04` or later, and Shopify CLI `3.94.0` or later for the `app_action` template."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "Use token exchange to get access tokens and Shopify managed installation for installs and scope grants, not the legacy OAuth install flow."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "The `extensions_summary` field is required if your app has any Sidekick-eligible extensions. Omitting this field produces a validation error when you deploy."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Sidekick isn't available on every store, and the Sidekick Launch API isn't available in every version of the Shopify mobile app."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Sidekick currently supports integrations with up to 20 apps for each user on a store."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "App or content that fails a check is blocked, so designing within the policy keeps your extension reliably available to merchants."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "Shopify CLI 3.90.0 or later. ... Add `https://extensions.shopifycdn.com` to your app's CORS allowlist so your backend accepts requests from the Sidekick sandbox."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "The legacy OAuth install flow doesn't work for Sidekick tools."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/admin-extensions/latest/targets.md",
+    "quote": "Create extensions with the `admin.app.tools.data` target to expose your app's data to Sidekick. (no developer-preview/beta label found on this page)"
+   },
+   {
+    "url": "https://help.shopify.com/en/manual/shopify-admin/productivity-tools/sidekick",
+    "quote": "NOT FETCHED: curl: (56) CONNECT tunnel failed, response 403 (proxy blocked help.shopify.com), so merchant-side Sidekick availability (plan/language/region) is unverified"
+   },
+   {
+    "url": "https://shopify.dev/llms.txt",
+    "quote": "NOT AVAILABLE: HTTP 404 (HTML error page returned)"
+   }
+  ]
+ },
+ {
+  "claim": "The merchant plan, region and store conditions for Sidekick are undocumented on shopify.dev, which says only that \"Sidekick isn't available on every store\" (https://shopify.dev/docs/apps/build/sidekick.md), and help.shopify.com was blocked during research, so availability on the owner's store is UNKNOWN until checked.",
+  "verdict": "confirmed",
+  "correctedClaim": "Confirmed, with one wording fix. The official shopify.dev pages I fetched on 2026-12-02 say nothing about which merchant plans, regions or countries, languages or store types get Sidekick. These were the Sidekick app extensions guide and its build-app-data and build-app-actions pages, the Sidekick Launch API reference (App Home, api_version v2.0), the ShopFeatures object in Admin GraphQL 2026-10 (it has no Sidekick flag), and every Sidekick post in the shopify.dev changelog RSS feed. The wording fix is \"says only\": the guide is not the only page with an availability statement. The Launch API reference repeats the store caveat and adds surface conditions. The API works in apps embedded in the Shopify admin on the web and in the Shopify mobile app for iOS and Android, but only when they load App Bridge from cdn.shopify.com. It \"isn't available on every store or in every version of the Shopify mobile app\". On mobile, open and isOpen aren't available yet. The documented way to find out per store is to call shopify.sidekick.isEnabled() at runtime, which \"Checks whether Sidekick is available to the app on this store\". It resolves false or rejects where Sidekick isn't available. help.shopify.com could not be reached from this session: WebFetch got \"getaddrinfo ENOTFOUND help.shopify.com\" and curl got \"CONNECT tunnel failed, response 403\". So I could not check the merchant-facing help centre, which may list plan, region or language limits. https://shopify.dev/llms.txt redirects to /llms.md, which returns 404. Several neighbouring guesses also return 404: /docs/apps/build/sidekick/availability.md, /test.md and /best-practices.md. Two changelog posts, from 2026-09-28 and 2026-08-19, say their changes apply to \"all apps on all stores\" and \"every store\". Those statements cover the changes in those posts, not whether Sidekick itself is available on a store. Bottom line: whether Sidekick works on the owner's store stays UNKNOWN until someone checks, either by calling isEnabled() in the embedded app on that store or by reading help.shopify.com once it is allowed.",
+  "evidence": [
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Sidekick isn't available on every store, and the Sidekick Launch API isn't available in every version of the Shopify mobile app. Always call `shopify.sidekick.isEnabled()` first, and only show your launch entry point when it resolves `true`."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Sidekick currently supports integrations with up to 20 apps for each user on a store."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "The Sidekick Launch API is available to apps embedded in the Shopify admin on the web and in the Shopify mobile app for iOS and Android, when they load App Bridge from `https://cdn.shopify.com/shopifycloud/app-bridge.js`. The API isn't available on every store or in every version of the Shopify mobile app. Where it isn't available, `isEnabled()` resolves `false` or rejects"
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "| `isEnabled` | `IsEnabledFunction` | Checks whether Sidekick is available to the app on this store. |"
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "In the Shopify mobile app, `open` and `isOpen` aren't available yet, and calling them rejects."
+   },
+   {
+    "url": "https://shopify.dev/changelog/posts/sidekick-can-now-invoke-app-intents-without-tools.md",
+    "quote": "This applies to all apps on all stores, with no API version to target and nothing to opt into."
+   },
+   {
+    "url": "https://shopify.dev/changelog/posts/sidekick-app-extensions-available-today.md",
+    "quote": "All app developers can now build Sidekick app extensions."
+   },
+   {
+    "url": "https://shopify.dev/changelog/posts/start-sidekick-conversations-from-your-app.md",
+    "quote": "Embedded apps can now launch Sidekick with a pre-filled prompt using the Sidekick Launch API"
+   },
+   {
+    "url": "https://shopify.dev/docs/api/admin-graphql/2026-10/objects/ShopFeatures.md",
+    "quote": "Represents the feature set available to the shop. Most fields specify whether a feature is enabled for a shop (no field mentions Sidekick; grep for 'sidekick' returned nothing)"
+   },
+   {
+    "url": "https://help.shopify.com/en/manual/shopify-admin/productivity-tools/sidekick",
+    "quote": "BLOCKED in this session: WebFetch -> 'getaddrinfo ENOTFOUND help.shopify.com'; curl -> 'curl: (56) CONNECT tunnel failed, response 403'"
+   },
+   {
+    "url": "https://shopify.dev/llms.txt",
+    "quote": "Redirects to https://shopify.dev/llms.md which returns HTTP 404"
+   }
+  ]
+ },
+ {
+  "claim": "App data tools (target `admin.app.tools.data`) run headlessly in Shopify's sandbox, must be read-only (\"Keep data extensions read-only\", https://shopify.dev/docs/apps/build/sidekick.md), and are limited to about 1 second and 4,000 tokens (~16,000 characters) per response, or Sidekick skips or rejects them (https://shopify.dev/docs/apps/build/sidekick/build-app-data.md).",
+  "verdict": "confirmed",
+  "correctedClaim": "Confirmed, with some details made exact. I fetched all three pages on 2026-12-02 and each returned HTTP 200. App data tools (target `admin.app.tools.data`, reference page api_version 2026-10) run headlessly. Shopify calls them \"Shopify's sandboxed browser environment\", and the tools run client-side, so they run in the merchant's admin browser, not on Shopify's servers. They can make GraphQL queries through Direct API and use App Authentication to call the app backend. That backend must allow CORS from https://extensions.shopifycdn.com and use managed install plus token exchange.\n\nRead-only: the docs say so in two places. The content and safety policy says \"Keep data extensions read-only\", and the guide says the extension \"must only be used for retrieving data\". Writes belong in action extensions, where the merchant confirms the change. This rule is enforced through the policy scans at deploy and at runtime, which block content that fails them. The docs do not describe a technical lock against writes.\n\nResponse size is a hard limit of 4,000 tokens (about 16,000 characters). A larger response is rejected and the merchant sees no results.\n\nResponse time is 1 second for app data and 3 seconds for app actions. The Limits table lists it under limits that are \"enforced\", but the guide describes it as a soft threshold: \"Aim for tool responses under 1 second\", and extensions that \"consistently exceed\" it \"may be skipped\". The app-tools reference suggests aiming for \"a few hundred milliseconds\".\n\nOther limits on the same pages: 20 tools per app across all extensions; a 256-token description; a 2,048-token instructions.md; a 500-character query string; up to 20 Sidekick-integrated apps for each user on a store. Sidekick is not available on every store.",
+  "evidence": [
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "`admin.app.tools.data` is a special target that is not tied to a Shopify resource and executes headlessly."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "When your app's extension is invoked, your JavaScript will be called automatically in Shopify's sandboxed browser environment. Tools run client-side."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "Your app extension must only be used for retrieving data from your app. If you need to perform actions in your app, use an [app extension](https://shopify.dev/docs/apps/build/sidekick/build-app-actions)"
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Keep data extensions read-only. Mutations belong in action extensions, where the merchant confirms the change."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "App or content that fails a check is blocked, so designing within the policy keeps your extension reliably available to merchants."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "Your app extension must return a response of 4,000 tokens or less. Responses that exceed either limit will be rejected. Responses should be returned within 1 second. Extensions that consistently exceed this threshold may be skipped by Sidekick."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "if a response exceeds the 4,000-token limit (approximately 16,000 characters), it will be rejected and the merchant won't see any results."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "Aim for tool responses under 1 second; extensions that consistently exceed this threshold may be skipped by Sidekick."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "The following limits are enforced when you deploy your app extension or when Sidekick invokes it at runtime: ... | Response size | 4,000 tokens | | Response time | App data: 1 second, App actions: 3 seconds |"
+   },
+   {
+    "url": "https://shopify.dev/docs/api/admin-extensions/2026-10/targets/app-tools.md",
+    "quote": "A runnable target that enables your app to expose data to Sidekick. This target executes headlessly and returns data without presenting any UI."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/admin-extensions/2026-10/targets/app-tools.md",
+    "quote": "**Data retrieval only:** This target should only be used for retrieving data from your app."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/admin-extensions/2026-10/targets/app-tools.md",
+    "quote": "Aim for responses within a few hundred milliseconds."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "Add `https://extensions.shopifycdn.com` to your app's CORS allowlist so your backend accepts requests from the Sidekick sandbox."
+   }
+  ]
+ },
+ {
+  "claim": "Sidekick cannot commit data changes itself: \"Mutations belong in action extensions, where the merchant confirms the change\" (https://shopify.dev/docs/apps/build/sidekick.md), and an action (`admin.app.intent.link`) only \"Navigates the merchant to a URL in your app\" where \"The merchant clicks Save themselves; Sidekick never commits silently\" (https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md).",
+  "verdict": "partly",
+  "correctedClaim": "Both quotes are real and verbatim. I fetched both pages on 2026-12-02 and both returned HTTP 200. The page lines carry no API version, beta or plan note. Where the claim goes wrong is \"cannot\". The docs describe a policy and a recommended design pattern, not a limit the platform enforces.\n\nWhat the docs actually say:\n(1) Sidekick's content and safety policy says data extensions should stay read-only and mutations belong in action extensions, where the merchant confirms the change. It also says apps must not bypass the merchant's confirmation. The `admin.app.tools.data` target page says the target \"should only be used for retrieving data\".\n(2) An action on `admin.app.intent.link` only navigates the merchant to a URL in your app. Since 2026-08-19 that is a full-page navigation for all shops on every API version. It opens as a modal only when the merchant has unsaved changes on the current page.\n(3) Once that page is open, in-page tools registered with `shopify.tools.register` run your own handler code. The docs say these tools \"should expose the ability to read or mutate state\". The Tools API lists use cases such as \"rescheduling a shipment, pausing a subscription\".\n(4) \"Sidekick never commits silently\" comes from the end-to-end email example. There, the handler stages the change into form state and the merchant clicks Save. So nothing technical stops a handler from committing; the policy and the recommended pattern say it must not.\n\nFor our app: design every write as \"Sidekick stages, merchant confirms or saves\", and treat auto-commit as a policy violation. Shopify checks extension content at deploy and checks tool responses at runtime, and anything that fails is blocked. Do not read this as a hard technical guarantee.",
+  "evidence": [
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Keep data extensions read-only. Mutations belong in action extensions, where the merchant confirms the change."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Try to redefine who Sidekick is, steer its decision-making, or bypass the merchant's confirmation when Sidekick acts on their behalf."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Sidekick will suggest changes and bring up the right UI, but merchants stay in control of what gets updated."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "App or content that fails a check is blocked, so designing within the policy keeps your extension reliably available to merchants."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "**`admin.app.intent.link`**: Navigates the merchant to a URL in your app. Use this when the action is best performed by the merchant on an existing page you already render."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "Sidekick invokes `design_email` with the proposed update. The handler stages the change into form state and returns. The merchant clicks **Save** themselves; Sidekick never commits silently."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "Tools should expose the ability to read or mutate state *while the merchant is on the page*. Examples: `design_email`, `apply_template`, `schedule_send`."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "Click **Save** in the form. The change is committed by your app, not by Sidekick."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/apis/user-interface-and-interactions/tools-api.md",
+    "quote": "**In-app modifications**: Enable merchants to ask Sidekick to make changes in your app, such as rescheduling a shipment, pausing a subscription, or updating a design with natural language."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/admin-extensions/latest/targets/app-tools.md",
+    "quote": "**Data retrieval only:** This target should only be used for retrieving data from your app. To perform actions in your app, use an [app action extension](https://shopify.dev/docs/apps/build/sidekick/build-app-actions) instead."
+   },
+   {
+    "url": "https://shopify.dev/changelog/posts/app-intents-on-admin-app-intent-link-now-open-as-a-full-page-navigation.md",
+    "quote": "When Sidekick invokes an app intent declared on the `admin.app.intent.link` extension target, the Shopify admin now navigates the merchant to your extension's `url` as a full page ... This is live for all shops, isn't gated by API version"
+   },
+   {
+    "url": "https://shopify.dev/changelog/posts/app-intents-on-admin-app-intent-link-now-open-as-a-full-page-navigation.md",
+    "quote": "if the merchant has unsaved changes on their current page, the intent opens in a modal instead of navigating away"
+   }
+  ]
+ },
+ {
+  "claim": "No platform confirmation dialog is documented, only the policy \"Don't… bypass the merchant's confirmation when Sidekick acts on their behalf\" (https://shopify.dev/docs/apps/build/sidekick.md), so the app must implement its own confirmation (server-issued preview bound to actor, input digest and expiry, plus a human click on our page).",
+  "verdict": "partly",
+  "correctedClaim": "The main conclusion holds, but two parts of the claim are wrong or overstated.\n\nWhat holds: no official Shopify page I fetched describes a confirmation dialog drawn by Shopify for Sidekick app tools or intents. The platform also does not enforce one. The Tools API reference example registers an `update_campaign` handler that sends a PATCH directly. So our app must build its own confirmation step.\n\nWrong: \"only the policy\" is documented. Besides the Don't-bullet, the docs describe the confirmation model in so many words:\n- \"Mutations belong in action extensions, where the merchant confirms the change.\"\n- Sidekick opens the app page pre-filled, \"allowing merchants to confirm actions before any changes are made\" (changelog, 2026-06-17).\n- In-page tools stage changes into form state and \"The merchant clicks Save themselves; Sidekick never commits silently.\"\n- For inventory transfer intents: \"authorize the shop, staff member, and referenced resources, reload current state, and ask the merchant to confirm the change.\"\n- For content localization: \"Stage changes for user review and confirmation.\"\n\nSince 2026-08-19, admin.app.intent.link intents open our page as a full-page navigation. They open as a modal only when the merchant has unsaved changes. Either way, the human Save click happens on our own page.\n\nOverstated: the specific mechanism is our design, not a Shopify requirement. That means a server-issued preview tied to the actor, an input digest and an expiry. Shopify asks for staging, server-side authorization of shop, staff and resources, reloading current state, and an explicit merchant confirmation or Save. It says nothing about digests or expiry.\n\nSeparate platform safeguard, only for conversations started with shopify.sidekick.launch(): \"Sidekick never applies a store change from a launched prompt on its own. It proposes the change and only makes it after the merchant asks in their own message.\" This is a conversation rule, not a dialog.\n\nGaps in what I could check:\n- help.shopify.com and the tool.json schema on extensions.shopifycdn.com were blocked by the proxy (403), so I did not read them.\n- https://shopify.dev/llms.txt returned 404.\n- Nothing here has been tested on a live store.",
+  "evidence": [
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Don't ... Try to redefine who Sidekick is, steer its decision-making, or bypass the merchant's confirmation when Sidekick acts on their behalf."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Keep data extensions read-only. Mutations belong in action extensions, where the merchant confirms the change."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Define safe, scoped actions—like editing an email template, creating a product review, or updating a support issue—and Sidekick will suggest changes and bring up the right UI, but merchants stay in control of what gets updated."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "The handler stages the change into form state and returns. The merchant clicks **Save** themselves; Sidekick never commits silently."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "The tool's response includes `ok: true` and a `note` that tells Sidekick the change is staged, not saved. Sidekick relays that to the merchant so they know to click **Save** themselves."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "6. Click **Save** in the form. The change is committed by your app, not by Sidekick."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "Before changing inventory, authorize the shop, staff member, and referenced resources, reload current state, and ask the merchant to confirm the change."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "Opening the editor doesn't authorize translation writes, publication, or charges. Stage changes for user review and confirmation."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "- When updating the design, confirm changes with the merchant before applying (example instructions.md; guidance to the model, not a platform dialog)"
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/tools-api.md",
+    "quote": "const cleanup = shopify.tools.register('update_campaign', async (input) => { const response = await fetch(`/api/campaigns/${campaignId}`, { method: 'PATCH', ... (api_version: v2.0; no confirmation step is defined in the Tools API)"
+   },
+   {
+    "url": "https://shopify.dev/changelog/posts/sidekick-app-extensions-available-today.md",
+    "quote": "Sidekick will navigate to the appropriate page in your app, pre-filled with relevant context, allowing merchants to confirm actions before any changes are made. (June 17, 2026)"
+   },
+   {
+    "url": "https://shopify.dev/changelog/posts/app-intents-on-admin-app-intent-link-now-open-as-a-full-page-navigation.md",
+    "quote": "the Shopify admin now navigates the merchant to your extension's `url` as a full page ... if the merchant has unsaved changes on their current page, the intent opens in a modal instead (August 19, 2026; all shops, not gated by API version)"
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "Sidekick never applies a store change from a launched prompt on its own. It proposes the change and only makes it after the merchant asks in their own message."
+   },
+   {
+    "url": "https://help.shopify.com/en/manual/shopify-admin/productivity-tools/sidekick",
+    "quote": "NOT READ: proxy refused the connection (curl: (56) CONNECT tunnel failed, response 403); extensions.shopifycdn.com/shopifycloud/schemas/v1/tool.json was also refused (403), and https://shopify.dev/llms.txt returned 404."
+   }
+  ]
+ },
+ {
+  "claim": "An app may register at most 5 intents and 20 tools, with the tool limit shared across data and action extensions, and intent types must come from Shopify's fixed list because an unsupported `type` makes `shopify app deploy` reject the extension (https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md); tool names are limited to 64 characters and descriptions to 512 (https://shopify.dev/docs/apps/build/sidekick/build-app-data.md).",
+  "verdict": "confirmed",
+  "correctedClaim": "The claim is correct as stated, checked against the live shopify.dev Markdown pages on 2026-12-02. An app can register at most 5 intents and 20 tools, and the tool limit is shared across all extensions (data and action). The intent `type` must be one of Shopify's supported types. An unsupported type makes `shopify app deploy` reject the extension with \"Intent is invalid: type '<value>' is not supported\", with no silent fallback. A tool `name` can be up to 64 characters and a tool `description` up to 512 characters. Both the actions page and the data page say this, and the Sidekick overview Limits table repeats it. Two nuances. First, the list of types is not frozen: if no supported type fits, developers can propose a new one in the official Shopify/app-intent-types GitHub repo. Until Shopify adds it, the type fails at deploy. Second, discount intents (`shopify/Discount`) also count toward the 5-intent limit. None of these pages mentions an API version, a developer-preview or beta flag, a plan, a distribution type or a region limit for these numbers. The overview does say that Sidekick isn't available on every store and that the Launch API isn't in every version of the mobile app.",
+  "evidence": [
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "You can register a maximum of 5 intents and 20 tools for each app. The tool limit is shared across all extension types (data and action)."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "Declaring an unsupported `type` (for example, `application/my-resource`) causes `shopify app deploy` to reject the extension with `Intent is invalid: type '<value>' is not supported`. There's no silent fallback."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "Pick the type from the supported types table below that best describes what your extension does. ... If none of the supported types fit your scenario, then discuss or propose a new intent type in the [Shopify app intent types repository](https://github.com/Shopify/app-intent-types)."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "Each tool `name` can be up to 64 characters. Each tool `description` can be up to 512 characters. You can register a maximum of 20 tools for each app, shared across all extensions (data and action)."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "The following limits are enforced when you deploy your app extension or when Sidekick invokes it at runtime: ... | Intents per app | 5 | ... | Tool description | 512 characters | | Tool name | 64 characters | | Tools per app | 20, across all extensions |"
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Discount intents count toward your app's overall intent limit."
+   }
+  ]
+ },
+ {
+  "claim": "Ukrainian language support in Sidekick is UNKNOWN: shopify.dev makes no statement about it, and the only documented localization is the admin_link `name` (\"Supports localization when the value starts with `t:`\", https://shopify.dev/docs/apps/build/admin/admin-links/create-admin-links.md), so the owner has to test whether Sidekick understands and answers in Ukrainian.",
+  "verdict": "partly",
+  "correctedClaim": "Partly correct. Part of the claim holds: shopify.dev says nothing about which languages Sidekick can chat in, for Ukrainian or any other language. I re-fetched the Sidekick guide, build-app-actions, build-app-data, the Sidekick Launch API (latest), the app-tools target (2026-10) and all six Sidekick posts in shopify.dev/changelog/feed.xml. None of them states a conversation language. The only availability notes are \"not available on every store\", that it depends on the mobile app version, and a limit of 20 apps per user. Two parts of the claim are wrong or unproven. (1) \"The only documented localization is the admin_link `name`\" is false. The Sidekick app-actions guide documents a `shopify/content-localization` intent (`edit` opens the app's translation editor, and its baseline schema has an optional `locale`). The Sidekick Launch API lists \"translations\" among allowed content fixes. Admin UI extensions have an i18n API that uses the user's locale. The localize-your-app guide says admin apps receive the user's `locale` request parameter. (2) \"UNKNOWN\" is not established. The official place for this is help.shopify.com: the Sidekick manual, plus the admin language list that shopify.dev links to at help.shopify.com/en/manual/your-account/languages. That host is blocked in this session (proxy CONNECT 403, WebFetch ENOTFOUND), so I could not read it. Search-engine summaries, which I could not check and which are mostly third-party, say Shopify supports Sidekick in about 20 languages that match the Shopify admin's languages. If that is true, Ukrainian may not be supported at all, but I could not verify it against an official page. Corrected statement: \"shopify.dev does not document Sidekick's conversation languages. help.shopify.com, which probably does, could not be read here because the host is blocked. Until it is checked (allow help.shopify.com) or the owner tests Sidekick in Ukrainian on the test store, Ukrainian support counts as unconfirmed and possibly unsupported. Localization documented on shopify.dev for Sidekick-related extensions covers admin_link `t:` names, the `shopify/content-localization` intent, and admin-extension i18n/locale. None of these makes Sidekick itself converse in Ukrainian.\"",
+  "evidence": [
+   {
+    "url": "https://shopify.dev/docs/apps/build/admin/admin-links/create-admin-links.md",
+    "quote": "| `name` required | The merchant-facing label that's shown for the link in the Shopify admin. Supports localization when the value starts with `t:` and references a key in your translation files"
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "Register `edit:shopify/content-localization` to open your app's translation editor for Shopify store content. Use `edit` both to add missing translations and to revise existing translations."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "The baseline contains only an optional `locale` string and permits additional properties."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "Content fixes can include titles, descriptions, SEO fields, alt text, tags, metafields, and translations on specific products, collections, pages, or blog posts."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "The Sidekick Launch API is available to apps embedded in the Shopify admin on the web and in the Shopify mobile app for iOS and Android, when they load App Bridge from `https://cdn.shopify.com/shopifycloud/app-bridge.js`. The API isn't available on every store or in every version of the Shopify mobile app."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Sidekick currently supports integrations with up to 20 apps for each user on a store. [...] Sidekick isn't available on every store, and the Sidekick Launch API isn't available in every version of the Shopify mobile app. (No statement about conversation languages anywhere on the page: grep for languag/locale/ukrain/english returned no Sidekick-language match.)"
+   },
+   {
+    "url": "https://shopify.dev/docs/api/admin-extensions/2026-10/target-apis/core-apis/standard-api.md",
+    "quote": "Internationalization utilities for formatting and translating content according to the user's locale. Use these methods to display numbers, currency, dates, and translated strings that match the merchant's language and regional preferences."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/localize-your-app.md",
+    "quote": "apps rendered in the Shopify admin receive the app user's chosen locale in the `locale` request parameter in Shopify's `GET` requests to the app. [...] The Shopify admin can be used in any of the [supported languages](https://help.shopify.com/en/manual/your-account/languages)."
+   },
+   {
+    "url": "https://shopify.dev/changelog/feed.xml",
+    "quote": "Sidekick entries: \"Start Sidekick conversations from your app\" (28 Oct 2026), \"Sidekick can now invoke app intents without tools\" (28 Sep 2026), \"New App Store requirements for Sidekick app extensions\" and \"Sidekick app extensions available today\" (17 Jun 2026), \"Introducing Sidekick app extensions\" (10 Dec 2025), \"App recommendations in Sidekick now available\" (17 Sep 2025). None mentions supported languages."
+   },
+   {
+    "url": "https://help.shopify.com/en/manual/shopify-admin/productivity-tools/sidekick",
+    "quote": "BLOCKED in this session: curl \"CONNECT tunnel failed, response 403\"; WebFetch \"getaddrinfo ENOTFOUND help.shopify.com\". The official Sidekick and admin-language pages could not be read. Search-index summaries (not verbatim, not verified) say Shopify states Sidekick supports 20 languages tied to the admin languages."
+   },
+   {
+    "url": "https://shopify.dev/llms.txt",
+    "quote": "301 -> https://shopify.dev/llms.md, which returns 404 (no page index available)."
+   }
+  ]
+ },
+ {
+  "claim": "On mobile, the Sidekick Launch API is available in the Shopify iOS and Android apps but \"isn't available… in every version\", and `open`/`isOpen` \"aren't available yet\" (https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md); mobile support for Sidekick extensions is UNKNOWN, since a related intent flow is documented as \"supported in Shopify admin on the web\" only (https://shopify.dev/changelog/use-app-intents-for-your-discount-app.md).",
+  "verdict": "confirmed",
+  "correctedClaim": "Confirmed, with a few precisions. (1) The Sidekick Launch API page (App Home, api_version v2.0, which says \"App Bridge isn't versioned with Polaris\") states that the API works in apps embedded in the Shopify admin on the web and in the Shopify mobile app for iOS and Android, but only when the app loads App Bridge from https://cdn.shopify.com/shopifycloud/app-bridge.js. It also says the API \"isn't available on every store or in every version of the Shopify mobile app\". In the mobile app: `open` and `isOpen` \"aren't available yet\" and calling them rejects. The `shopify:sidekick:visibilitychange` event isn't sent. `launch` resolves when Shopify hands the prompt to Sidekick, before Sidekick sends it, rather than after Sidekick answers. Older mobile versions can reject with \"sidekick.launch: this Shopify mobile app cannot open Sidekick for an app.\" The page also says `@shopify/app-bridge-types` doesn't include `shopify.sidekick` yet. Feature-detect with `isEnabled()`. (2) None of the official Sidekick app-extension guides say anything about mobile: the overview, build-app-data (`admin.app.tools.data`), build-app-actions (`admin.app.intent.link` / `admin.app.intent.render`), or the admin-extensions targets reference. Their only mobile mention is the Launch API sentence. So mobile support for Sidekick data and action extensions is undocumented, not documented as supported, and \"UNKNOWN\" is fair. The one related statement is in the 2026-10 changelog \"Use app intents for your discount app\" (posted 2026-09-30). It concerns only `admin.app.intent.link` discount flows, and it says outright that mobile is not supported for now: \"currently supported in Shopify admin on the web\". It adds that app-link discounts can appear in the mobile app's discount list, but tapping one doesn't open the app's edit flow, \"until mobile support is available\". That is a specific limitation on the mobile discount list, not a statement about Sidekick on mobile in general. Its real URL is https://shopify.dev/changelog/posts/use-app-intents-for-your-discount-app.md; the /changelog/ path returns 301 to it. I couldn't check what merchant-facing docs say about Sidekick on mobile: help.shopify.com is blocked in this session (proxy 403 / DNS not allowed).",
+  "evidence": [
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "The Sidekick Launch API is available to apps embedded in the Shopify admin on the web and in the Shopify mobile app for iOS and Android, when they load App Bridge from `https://cdn.shopify.com/shopifycloud/app-bridge.js`. The API isn't available on every store or in every version of the Shopify mobile app."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "In the Shopify mobile app, `open` and `isOpen` aren't available yet, and calling them rejects. Use `launch` to start a conversation."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "App Bridge dispatches `shopify:sidekick:visibilitychange` on `window` when the Sidekick panel opens or closes. This event isn't dispatched in the Shopify mobile app."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "In the Shopify mobile app, it resolves when Shopify hands the prompt to Sidekick, before Sidekick sends it."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "`sidekick.launch: this Shopify mobile app cannot open Sidekick for an app.` | This version of the Shopify mobile app can't take a launch from your app."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "The `@shopify/app-bridge-types` package doesn't include `shopify.sidekick` yet."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Sidekick isn't available on every store, and the Sidekick Launch API isn't available in every version of the Shopify mobile app. Always call `shopify.sidekick.isEnabled()` first"
+   },
+   {
+    "url": "https://shopify.dev/changelog/posts/use-app-intents-for-your-discount-app.md",
+    "quote": "**Mobile support**: `admin.app.intent.link` discount flows are currently supported in Shopify admin on the web. App-link discounts can appear in the Shopify mobile app’s discount list, but tapping one doesn’t open the app’s edit flow. Until mobile support is available, merchants should use Shopify admin on the web to open and edit these discounts."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "Requirements: Create an app. For App Home, use the latest version of App Bridge. ... Add an `extensions_summary` ... (no mention of mobile/iOS/Android anywhere on this page; same for https://shopify.dev/docs/apps/build/sidekick/build-app-data.md and https://shopify.dev/docs/api/admin-extensions/latest/targets.md — grep for 'mobile|ios|android' returned no matches)"
+   },
+   {
+    "url": "https://help.shopify.com/en/manual/shopify-admin/productivity-tools/sidekick",
+    "quote": "NOT FETCHED: curl -> 'CONNECT tunnel failed, response 403'; WebFetch -> 'getaddrinfo ENOTFOUND help.shopify.com' (host not allowed in this session). Merchant-side Sidekick mobile availability could not be verified."
+   }
+  ]
+ },
+ {
+  "claim": "The Launch API exists as `shopify.sidekick.launch()` with `isEnabled()` for embedded app pages; it is rate limited, the message can be at most 5,500 characters, it supports no hidden context or instructions, and it refuses prompts that act on orders, bulk-edit resources or harvest store, customer or financial data (https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md, https://shopify.dev/changelog/start-sidekick-conversations-from-your-app.md).",
+  "verdict": "confirmed",
+  "correctedClaim": "Confirmed against the official docs. The App Home \"Sidekick Launch API\" page (front matter api_version: v2.0, api_name: app-home; App Bridge is unversioned) describes `shopify.sidekick.launch()` plus `isEnabled()`, `isOpen()` and `open()`. There is no `close()`. A launch is rate limited per merchant, per app and across apps. The message is required, must be non-empty after trimming and can be at most 5,500 characters. Hidden context or instructions, scenario, conversation IDs and features are not supported, and any other field is silently ignored. Shopify screens every prompt before sending it, and the check fails closed. It refuses prompts that act on orders, delete or bulk-edit resources, move money or change prices, change settings or permissions, send marketing or contain URLs. It also refuses prompts that try to harvest store, customer or financial data for the app, steer Sidekick, or act across several apps.\n\nCaveats the claim leaves out:\n- Availability is limited. The API works only for apps embedded in the admin on the web and in the iOS/Android mobile app, and only when they load App Bridge from https://cdn.shopify.com/shopifycloud/app-bridge.js. It \"isn't available on every store or in every version of the Shopify mobile app\", so `isEnabled()` must be checked first and can resolve false or reject.\n- `@shopify/app-bridge-types` doesn't include `shopify.sidekick` yet. Our strict TypeScript would need a local type declaration.\n- In the mobile app, `open()` and `isOpen()` reject, and the visibilitychange event isn't dispatched.\n- A launched conversation can use only the calling app's own Sidekick app extension tools.\n- Sidekick never applies a store change from a launched prompt by itself. It only proposes the change.\n- Launches must come from a merchant action, not on page load or on a timer.\n- The changelog's original URL /changelog/start-sidekick-conversations-from-your-app.md returns 301 to /changelog/posts/start-sidekick-conversations-from-your-app.md. That post is dated October 28, 2026 (tag App Bridge, flag New) and has no effectiveApiVersion.\n- The docs don't mention a developer preview, beta, plan or distribution restriction.",
+  "evidence": [
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "Use the Sidekick Launch API in embedded apps in the Shopify admin to start a Sidekick conversation for the merchant with a prompt your app provides. Call `shopify.sidekick.launch()` to open the Sidekick panel and send the prompt as the merchant's message."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "| `isEnabled` | `IsEnabledFunction` | Checks whether Sidekick is available to the app on this store. |"
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "The `message` field is required, must be non-empty after trimming, and can be at most 5,500 characters. Leading and trailing whitespace is trimmed. `launch` ignores any other field, and doesn't treat it as an error. Hidden context or instructions, scenario, conversation IDs, and features aren't supported."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "Shopify rate limits launches for each merchant, for each app, and across apps. Call `launch` in response to a merchant action, such as a button click. Don't call `launch` on page load or on a timer."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "Try to harvest store, customer, or financial data for the app. * Ask for a risky store change, such as deleting or bulk-editing resources, moving money or changing prices, acting on orders, changing permissions, publishing themes or domains, changing settings, or sending marketing."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "The Sidekick Launch API is available to apps embedded in the Shopify admin on the web and in the Shopify mobile app for iOS and Android, when they load App Bridge from `https://cdn.shopify.com/shopifycloud/app-bridge.js`. The API isn't available on every store or in every version of the Shopify mobile app."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "The `@shopify/app-bridge-types` package doesn't include `shopify.sidekick` yet."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "Sidekick never applies a store change from a launched prompt on its own. It proposes the change and only makes it after the merchant asks in their own message."
+   },
+   {
+    "url": "https://shopify.dev/changelog/posts/start-sidekick-conversations-from-your-app.md",
+    "quote": "Embedded apps can now launch Sidekick with a pre-filled prompt using the Sidekick Launch API, so merchants can get contextual help without leaving your app. (October 28, 2026; Flags New; Tags App Bridge; reached via 301 redirect from /changelog/start-sidekick-conversations-from-your-app.md)"
+   }
+  ]
+ },
+ {
+  "claim": "The Tools API (`shopify.tools.register`) only binds handlers for tools that are \"pre-declared statically in a json schema file linked in a Sidekick app extension's `shopify.extension.toml`\" (https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/tools-api.md), and in App Home those tools run only \"while the intent's destination page is open\" (https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md); whether they work on ordinary pages or in Launch-started conversations is UNKNOWN.",
+  "verdict": "confirmed",
+  "correctedClaim": "Confirmed against the official docs (all fetched 2026-12-02, HTTP 200, as .md). (1) Tools API reference (App Home, api_version v2.0; \"App Bridge isn't versioned with Polaris\"): tools must be pre-declared statically in a JSON schema file linked in a Sidekick app extension's shopify.extension.toml. The platform discovers tools from these schemas, and shopify.tools.register(name, handler) only binds the live handler at runtime. (2) Build app actions guide: for the App Home target admin.app.intent.link, tools.json tools run \"while the intent's destination page is open\". Each tool must be registered from the route the intent's url opens, \"otherwise Sidekick has no handler to invoke\". The page opens in an intent modal, and that modal closes silently on any pathname change. So within App Home the only documented place to register is the intent's destination route, mounted by the intent. (3) No official page says whether handlers registered on an ordinary (non-intent) App Home page are invoked, or whether they work in a conversation started with shopify.sidekick.launch(). The pages checked were the Tools API, the Sidekick overview, build-app-actions, build-app-data, the Sidekick Launch API, the Intents API, and the Sidekick entries in the shopify.dev changelog feed. The Launch API says only that a launched conversation \"can use only your app's tools from its Sidekick app extensions\". Launch also refuses \"acting on orders\" and \"changing settings\", and Sidekick \"never applies a store change from a launched prompt on its own\". So this point is still UNKNOWN. Nuance: data-extension tools (target admin.app.tools.data) also use shopify.tools.register, but from the extension's own module. They run headlessly in Shopify's sandbox \"at any point from anywhere\", not in App Home, and must be read-only. None of these pages carries a preview, beta, plan or distribution note. Other notes: Sidekick isn't available on every store; the requirements include token exchange plus Shopify managed installation; and since the 2026-09-28 changelog, intent-only extensions are Sidekick-eligible.",
+  "evidence": [
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/tools-api.md",
+    "quote": "Tools must be pre-declared statically in a json schema file linked in a [Sidekick app extension](https://shopify.dev/docs/apps/build/sidekick)'s `shopify.extension.toml`. The platform discovers available tools from these schemas. At runtime, `shopify.tools.register(name, handler)` binds a live handler that executes inside the sandbox. Registered tools persist for the lifetime of the extension or until explicitly removed."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "The tools declared in this `tools.json` execute *while the intent's destination page is open* at the route specified by the `url` for the `admin.app.intent.link` target."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "Each tool must be registered at runtime via [`shopify.tools.register`](#bind-tool-handlers-at-runtime) from the route the intent's `url` opens, otherwise Sidekick has no handler to invoke."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "For an `admin_link` app extension, the handler is registered from the React component for the route that the extension's `url` navigates to. Sidekick opens that page, the page mounts, and the page registers the handler."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-actions.md",
+    "quote": "Any navigation that changes the pathname inside an intent modal closes it."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "A launched conversation can use only your app's tools from its [Sidekick app extensions](https://shopify.dev/docs/apps/build/sidekick), not other apps' tools."
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "Sidekick never applies a store change from a launched prompt on its own. It proposes the change and only makes it after the merchant asks in their own message."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "This app extension is headless, can be run at any point from anywhere, and can be called programmatically for Shopify search in the admin."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "Your app extension must only be used for retrieving data from your app. If you need to perform actions in your app, use an [app extension](https://shopify.dev/docs/apps/build/sidekick/build-app-actions)"
+   },
+   {
+    "url": "https://shopify.dev/changelog/sidekick-can-now-invoke-app-intents-without-tools",
+    "quote": "An extension is Sidekick-eligible when it declares tools , intents , or both. Before this change, only tools counted."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Sidekick isn't available on every store, and the Sidekick Launch API isn't available in every version of the Shopify mobile app."
+   }
+  ]
+ },
+ {
+  "claim": "No external Sidekick API was found for Telegram, WhatsApp or other outside channels, because Sidekick works only inside the Shopify admin (https://shopify.dev/docs/apps/build/ai.md: \"Merchants use AI assistants like Sidekick to get work done in the admin\"), so future bots need our own backend command layer and our own LLM, and existing MCP servers \"can't be reused directly with Sidekick\" (https://shopify.dev/docs/apps/build/sidekick/build-app-data.md).",
+  "verdict": "confirmed",
+  "correctedClaim": "Confirmed, with some details made more precise. Both quotes are verbatim on the cited pages: build-app-data.md (fetched 2026-12-02, HTTP 200) and ai.md. I found no official Sidekick API that Telegram, WhatsApp or any other outside channel can call.\n\nThe cited ai.md sentence does not itself say \"only\". Other pages give the real limits:\n- Sidekick is \"the AI assistant built into Shopify\".\n- The Sidekick Launch API is App Bridge in embedded apps. It works only in the Shopify admin on the web and in the Shopify mobile app for iOS/Android. It is not on every store or every mobile-app version, so check `isEnabled()` first.\n- Sidekick app extensions (`admin.app.tools.data` data tools and app intents) run in Shopify's sandboxed browser. They call our backend with an ID token through token exchange (`authenticate.admin` + cors).\n- Existing MCP servers cannot be reused directly.\n\nEvery other Shopify agent offering is either buyer-facing (Shop MCP, UCP, Global/Storefront Catalog MCP, Cart/Checkout MCP, WebMCP) or for coding agents (AI Toolkit, Dev MCP). None of them is a merchant Sidekick endpoint.\n\nSearch coverage: the full shopify.dev changelog RSS (825 items, 2024-12-03 to 2026-12-01) has no external Sidekick API and no mention of Telegram. WhatsApp appears only as marketing-consent fields in the Admin and Customer Account APIs.\n\nSo a Telegram or WhatsApp bot needs our own backend command layer and an LLM we pick and run ourselves (a third-party API, with permission). That same backend layer can also serve an optional Sidekick extension later. Sidekick extension work is only for inside the Shopify admin and mobile app, and is optional.\n\nLimits of this check: help.shopify.com was blocked by the session proxy (HTTP 403, DNS failure in WebFetch), so the merchant Help Center was not checked. https://shopify.dev/llms.txt redirects to /llms.md, which returns 404.",
+  "evidence": [
+   {
+    "url": "https://shopify.dev/docs/apps/build/ai.md",
+    "quote": "Merchants use AI assistants like Sidekick to get work done in the admin, and buyers use AI assistants to find and purchase products."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "Existing MCP servers can't be reused directly with Sidekick. Tools must run in Shopify's sandbox and use Shopify authentication. The tools schema follows MCP-like patterns but is Shopify-specific — statically indexing tools is what keeps Sidekick fast."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "Tools run in Shopify's sandboxed browser environment and use Shopify's existing sandbox authentication for outbound `fetch` calls."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick/build-app-data.md",
+    "quote": "Requests from a Sidekick tool to your app backend carry an ID token, which your backend exchanges for an access token using token exchange ... The legacy OAuth install flow doesn't work for Sidekick tools."
+   },
+   {
+    "url": "https://shopify.dev/docs/apps/build/sidekick.md",
+    "quote": "Sidekick is the AI assistant built into Shopify. ... When a merchant invokes an app extension, Shopify's platform powers the interaction. The app extension is executed in the Shopify sandbox"
+   },
+   {
+    "url": "https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/sidekick-api.md",
+    "quote": "The Sidekick Launch API is available to apps embedded in the Shopify admin on the web and in the Shopify mobile app for iOS and Android, when they load App Bridge from https://cdn.shopify.com/shopifycloud/app-bridge.js. The API isn't available on every store or in every version of the Shopify mobile app."
+   },
+   {
+    "url": "https://shopify.dev/changelog/start-sidekick-conversations-from-your-app",
+    "quote": "From within the Shopify admin, your app can start a Sidekick conversation on the merchant's behalf. (2026-10-28, API / New / App Bridge)"
+   },
+   {
+    "url": "https://shopify.dev/docs/agents.md",
+    "quote": "Most agents and apps should start with Shop MCP, Shopify's hosted Model Context Protocol (MCP) server ... Use to search products, build carts, check out, accept Shop Pay ... view order history (buyer-facing, not merchant admin)"
+   },
+   {
+    "url": "https://shopify.dev/docs/api/ai-toolkit.md",
+    "quote": "Shopify AI Toolkit connects your AI coding tools to Shopify's developer docs, API schemas, and CLI store management so they can help you build more accurately."
+   },
+   {
+    "url": "https://shopify.dev/changelog/feed.xml",
+    "quote": "RSS (825 items, 2024-12-03..2026-12-01): Sidekick items are only app extensions, App Store requirements, intents, Launch API, app recommendations; no external Sidekick API; zero 'Telegram' matches; WhatsApp only in 'WhatsApp marketing consent now available in the Admin API and Customer Account API' (2026-06-17)."
+   },
+   {
+    "url": "https://help.shopify.com/en/manual/shopify-admin/productivity-tools/sidekick",
+    "quote": "NOT REACHABLE: curl 'CONNECT tunnel failed, response 403'; WebFetch 'getaddrinfo ENOTFOUND help.shopify.com' (host not allowed in this session) - merchant Help Center not verified."
+   },
+   {
+    "url": "https://shopify.dev/llms.txt",
+    "quote": "'Moved Permanently. Redirecting to /llms.md' -> https://shopify.dev/llms.md returned HTTP 404."
+   }
+  ]
+ }
+]
