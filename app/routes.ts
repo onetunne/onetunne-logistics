@@ -82,6 +82,8 @@ export default [
   // Етап 7: інструменти даних Sidekick (POST/OPTIONS з https://extensions.shopifycdn.com, токен сесії Shopify) — поза
   // макетами /app і /demo; демо-аналога немає (docs/stage7-design.md §4.1).
   route("api/sidekick/tools/:tool", "routes/sidekick-tool.tsx"),
+  // Етап 8 (S8-1B): вебхук Telegram-бота (POST від Telegram, секретний заголовок; docs/stage8-design.md §5.1, §6).
+  route("telegram/webhook", "routes/telegram-webhook.tsx"),
   route("preferences", "routes/preferences.tsx"),
   route("healthz", "routes/healthz.tsx"),
 ] satisfies RouteConfig;
