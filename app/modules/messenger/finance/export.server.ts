@@ -26,7 +26,7 @@ import {
 import { exportFinanceDataset } from "~/modules/finance-reports/export.server";
 import { encodeRoute, NS, VERBS } from "../callbacks";
 import { startDeferredAction } from "../confirm.server";
-import { button, card, esc, kv, layoutButtons, note, pageLabel, paginate, pagerRow, parsePage, respond } from "../render";
+import { button, card, esc, hideButton, kv, layoutButtons, note, pageLabel, paginate, pagerRow, parsePage, respond } from "../render";
 import type { ActionDefinition, BotReply, BotRequest, OutButton } from "../types";
 import { botCommandPeriod, type BotFinancePeriod } from "./periods";
 
@@ -152,6 +152,7 @@ export const FINANCE_EXPORT_ACTION: ActionDefinition<ExportPayload> = {
           file: { name: file.fileName, contentType: file.contentType, bytes },
           caption: esc(`${label} · ${periodText(period, req.locale)}`),
           protect: true,
+          buttons: [[hideButton(req.t)]],
         },
       ],
     };

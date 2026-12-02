@@ -13,7 +13,8 @@
  * handleTelegramWebhook (маршрут POST /telegram/webhook): лише POST (405) → Content-Length ≤ 64 КБ (413; не число — 400)
  * → секрет X-Telegram-Bot-Api-Secret-Token ДО читання тіла (401: без розбору, без бази, без ядра — лише лічильник у
  * журналі логера без даних запиту) → тіло ≤ 64 КБ потоком (413) → JSON (400) → конверт (null → 200) → залежності ядра
- * (null — бот вимкнено / не налаштовано → 404; збій середовища → 503, Telegram повторить — T17) → processInbound.
+ * (null — робоче середовище без DATABASE_URL → 404; збій середовища → 503, Telegram повторить — T17) → processInbound.
+ * Вимкнений власником бот (telegram.enabled = false) — НЕ 404: оновлення обробляє ядро (рішення ведучого, §5.1).
  * Після запуску ядра — ЗАВЖДИ 200 (і коли ядро кинуло помилку: журнал без даних запиту), щоб Telegram не повторював
  * оновлення без кінця; повтор доставки відсікає дедуплікація update_id у журналі ядра (T9). Відповіді вебхука методом
  * (T33) не використовуються — ядро доставляє дії транспортом (deps.transport).
@@ -124,7 +125,7 @@ export const TELEGRAM_WEBHOOK_MAX_BODY_BYTES = TELEGRAM_TRANSPORT_LIMITS.webhook
 export interface TelegramWebhookDeps {
   /** Токен бота (маршрут перевірив, що він є): лише для перевірки секрету. */
   token: string;
-  /** Залежності ядра; null — бот вимкнено власником або середовище не налаштовано (→ 404). */
+  /** Залежності ядра; null — середовище не налаштовано (немає DATABASE_URL → 404). Вимкнений бот — справа ядра. */
   loadDeps: () => Promise<CoreDeps | null>;
   /** Ядро (у маршруті — processInbound з messenger/core.server.ts; тести підставляють підробку). */
   processInbound: (deps: CoreDeps, envelope: InboundEnvelope) => Promise<InboundResult>;

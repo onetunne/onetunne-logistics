@@ -146,6 +146,8 @@ export interface OutDocument {
   file: OutFile;
   caption?: string;
   protect?: boolean;
+  /** Inline-кнопки під документом (інтеграція ведучого: «🙈 Приховати» — hideButton, §5.6). */
+  buttons?: OutButton[][];
 }
 
 /** Обов'язкова відповідь на натискання кнопки (Telegram answerCallbackQuery). */

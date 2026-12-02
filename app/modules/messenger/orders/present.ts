@@ -112,7 +112,7 @@ export function textOrCode(t: TFunction, key: string, fallback: string): string 
 export function trackingHtml(t: TFunction, locale: Locale, mode: PersonalDataMode, view: TrackingView, intro?: string): string {
   const s = view.shipment;
   const title = t("bot.tracking.title", { number: view.order.orderNumber });
-  if (!s) return card(title, [intro ? esc(intro) : null, esc(t("bot.tracking.none"))]);
+  if (!s) return card(title, [intro ? esc(intro) : null, kv(t("bot.orders.card.status"), statusLabel(t, view.order.status)), esc(t("bot.tracking.none"))]);
   const lines: Array<string | null> = [
     intro ? esc(intro) : null,
     kv(t("bot.orders.card.status"), statusLabel(t, view.order.status)),

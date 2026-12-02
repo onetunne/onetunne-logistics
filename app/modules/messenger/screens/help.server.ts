@@ -1,11 +1,12 @@
 /**
  * Етап 8 (S8-1A): довідка бота (простір "h", docs/stage8-design.md §7, §9): команди доступних розділів, номер
- * замовлення текстом, приклади текстових команд (лише коли розбір підключено — INTERPRETER_EXAMPLES), політика
+ * замовлення текстом, приклади текстових команд (лише коли розбір підключено — INTERPRETER_EXAMPLES; інтеграція ведучого:
+ * лише приклади, розділ яких відкритий цьому акторові — працівник не бачить фінансового прикладу), політика
  * персональних даних і чесна позначка: голосові команди й довільні запити до ШІ підготовлено, але НЕ підключено.
  */
 import { screenAccess } from "../access.server";
 import { NS, VERBS } from "../callbacks";
-import { INTERPRETER_EXAMPLES } from "../interpreter";
+import { INTERPRETER_EXAMPLES, parseCommand } from "../interpreter";
 import { getScreen } from "../registry";
 import { bold, card, esc, menuButton, note, respond } from "../render";
 import type { BotReply, BotRequest, Screen } from "../types";
@@ -37,7 +38,11 @@ function sectionVisible(req: BotRequest, ns: string | undefined): boolean {
 export function helpHtml(req: BotRequest): string {
   const t = req.t;
   const commands = COMMAND_LINES.filter((l) => sectionVisible(req, l.ns)).map((l) => esc(t(l.key)));
-  const examples = INTERPRETER_EXAMPLES[req.locale];
+  // Приклад показується, лише якщо розділ, куди веде його розбір, відкритий цьому акторові.
+  const examples = INTERPRETER_EXAMPLES[req.locale].filter((e) => {
+    const intent = parseCommand(e, req.locale);
+    return intent === null || sectionVisible(req, intent.route.ns);
+  });
   const blocks: string[] = [card(t("bot.help.title"), [esc(t("bot.help.intro"))]), [bold(t("bot.help.commandsTitle")), ...commands].join("\n")];
   if (sectionVisible(req, NS.orders)) blocks.push(esc(t("bot.help.numbers")));
   if (examples.length > 0) blocks.push([bold(t("bot.help.examplesTitle")), ...examples.map((e) => `• ${esc(e)}`)].join("\n"));

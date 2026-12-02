@@ -246,6 +246,18 @@ describe("TelegramTransport: document, answer, delete, typing", () => {
     expect(p.protect_content).toBe(true);
   });
 
+  // Інтеграція ведучого: кнопка «🙈 Приховати» під документом з персональними даними — reply_markup у sendDocument (T61).
+  it("document with buttons → sendDocument with an inline keyboard (hide button); without buttons — no reply_markup", async () => {
+    const { t, calls } = transport();
+    const file = { name: "invoice-1001.pdf", contentType: "application/pdf", bytes: new Uint8Array([1]) };
+    await t.deliver(CHAT, [{ kind: "document", file, protect: true, buttons: [[{ text: "🙈 Приховати", callback: "m:hide" }]] }]);
+    const p = calls[0]!.params as { reply_markup?: unknown; protect_content?: boolean };
+    expect(p.protect_content).toBe(true);
+    expect(p.reply_markup).toEqual({ inline_keyboard: [[{ text: "🙈 Приховати", callback_data: "m:hide" }]] });
+    await t.deliver(CHAT, [{ kind: "document", file, buttons: [] }]);
+    expect(calls[1]!.params).not.toHaveProperty("reply_markup");
+  });
+
   it("document without caption / protect → no such params; > 50 MB → refused before upload", async () => {
     const { t, calls } = transport();
     await t.deliver(CHAT, [{ kind: "document", file: { name: "a.csv", contentType: "text/csv", bytes: new Uint8Array([65]) } }]);

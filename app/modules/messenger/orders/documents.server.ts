@@ -21,7 +21,7 @@ import { fetchCarrierDocument, loadOrderInvoice } from "~/modules/shipments/docu
 import { findActiveShipment } from "~/modules/shipments/waybill.server";
 import { encodeRoute, NS, VERBS } from "../callbacks";
 import { renderInvoicePdf, renderInvoicesPdf, type InvoicePdfEntry } from "../documents/invoice-pdf.server";
-import { bold, card, esc, kv } from "../render";
+import { bold, card, esc, hideButton, kv } from "../render";
 import type { ActionDefinition, ActionRequest, ActionResult, OutButton, OutDocument } from "../types";
 import { erased } from "./actions.server";
 import { DOCUMENT_ACTION } from "./names";
@@ -118,7 +118,7 @@ export const SEND_DOCUMENT_ACTION: ActionDefinition<SendPayload> = {
       outcome: "ok",
       code: "sent",
       ...orderTarget(orderId),
-      extra: [{ kind: "document", file, caption: esc(t("bot.docs.caption", { document: name, number: order.orderNumber })), protect: true }],
+      extra: [{ kind: "document", file, caption: esc(t("bot.docs.caption", { document: name, number: order.orderNumber })), protect: true, buttons: [[hideButton(t)]] }],
     };
   },
 };
@@ -204,6 +204,7 @@ async function sendQueueDocuments(req: ActionRequest<PartsPayload>, which: BulkK
       file: { name: `${which}-part-${part.index}.pdf`, contentType: "application/pdf", bytes: pdf },
       caption: esc(caption),
       protect: true,
+      buttons: [[hideButton(t)]],
     });
   }
   const remaining = parts.length - index;

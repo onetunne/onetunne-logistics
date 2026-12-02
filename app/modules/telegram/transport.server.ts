@@ -245,12 +245,15 @@ export class TelegramTransport implements MessengerTransport {
   private async sendDocument(chatId: number, d: OutDocument): Promise<number | null> {
     if (d.file.bytes.byteLength > TELEGRAM_LIMITS.documentMaxBytes) throw new Error("TelegramTransport: document exceeds the 50 MB limit");
     const caption = d.caption ? truncateCaption(d.caption, TELEGRAM_LIMITS.captionMax) : "";
+    // T61: sendDocument приймає reply_markup — кнопка «🙈 Приховати» під документом з персональними даними (§5.6).
+    const inline = inlineKeyboard(d.buttons);
     const sent = await this.retry(() =>
       this.client.sendDocument({
         chat_id: chatId,
         document: { name: d.file.name, contentType: d.file.contentType, bytes: d.file.bytes },
         ...(caption ? { caption, parse_mode: "HTML" as const } : {}),
         ...(d.protect ? { protect_content: true } : {}),
+        ...(inline ? { reply_markup: { inline_keyboard: inline } satisfies InlineKeyboardMarkup } : {}),
       }),
     );
     return usableId(sent);

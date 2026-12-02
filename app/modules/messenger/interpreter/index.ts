@@ -15,11 +15,12 @@
  *     f:prod; звіти → f:rep; експорт → f:exp; «фінанси» → f:m; решта (оборот, прибуток, «скільки заробили») → f:sum:<період>
  *     (типово — today).
  *  4. Накладні й документи: «чекають накладної / без накладної» → o:wait; інвойси → w:inv, етикетки → w:lbl (з номером —
- *     картка замовлення o:num, там документи); «створи накладну для 1001» → o:num:1001 (ДОМОВЛЕНІСТЬ: створення ОДНІЄЇ
- *     накладної — кнопка «Створити накладну» в картці; w:new потребує id замовлення, а розбір не читає базу); «створи всі /
- *     створи накладні» → w:all; одна накладна без номера, країна чи «скільки накладних» → null; «накладні» → w:m.
- *  5. Замовлення: номер (#1001, «замовлення 1001», «де посилка 1001») → o:num; країна в будь-якому відмінку → o:ctry:<ISO>;
- *     проблемні → o:prob; нові → o:new; оплачені / чекають → o:wait; «замовлення» → o:m.
+ *     документи замовлення w:doc:<номер>); «створи накладну для 1001» → w:new:1001 (перевірка перед створенням і кнопка
+ *     підтвердження — екрани w:new / w:trk / w:doc приймають і номер замовлення, інтеграція ведучого); «накладна 1001» без
+ *     дії → картка o:num:1001; «створи всі / створи накладні» → w:all; одна накладна без номера, країна чи «скільки
+ *     накладних» → null; «накладні» → w:m.
+ *  5. Замовлення: номер (#1001, «замовлення 1001») → o:num; «де посилка 1001» / «відстеження 1001» → w:trk:1001; країна в
+ *     будь-якому відмінку → o:ctry:<ISO>; проблемні → o:prob; нові → o:new; оплачені / чекають → o:wait; «замовлення» → o:m.
  *  6. Склад: прийняти → s:rcv; нова партія → s:nb; партії / виробництво → s:b; матеріали → s:mat; низькі залишки → s:low;
  *     «скільки залишилося <товар>» → s:find:<терміни> (products.ts); «скільки залишилось?» → s:q; «склад» → s:m.
  *  7. Інакше / неоднозначно → null (ядро показує підказку й меню).
@@ -138,6 +139,11 @@ export const INTERPRETER_ROUTES: ReadonlySet<string> = new Set([
   `${NS.waybills}:${VERBS.waybills.createAll}`,
   `${NS.waybills}:${VERBS.waybills.allInvoices}`,
   `${NS.waybills}:${VERBS.waybills.allLabels}`,
+  // Інтеграція ведучого: накладна / відстеження / документи одного замовлення за номером (екран — перегляд, зміна — лише
+  // кнопкою підтвердження людини).
+  `${NS.waybills}:${VERBS.waybills.createOne}`,
+  `${NS.waybills}:${VERBS.waybills.tracking}`,
+  `${NS.waybills}:${VERBS.waybills.documents}`,
   `${NS.stock}:${VERBS.entry}`,
   `${NS.stock}:${VERBS.stock.search}`,
   `${NS.stock}:${VERBS.stock.askQuery}`,
@@ -178,10 +184,13 @@ export function buildIntent(name: IntentName, params: IntentParams = {}): Intent
     case "finance.menu":
       return make(route(NS.finance, VERBS.entry));
     case "orders.byNumber":
-    case "orders.tracking":
-    case "orders.documents":
-    case "waybills.forOrder":
       return number ? make(route(NS.orders, VERBS.orders.byNumber, [number])) : null;
+    case "orders.tracking":
+      return number ? make(route(NS.waybills, VERBS.waybills.tracking, [number])) : null;
+    case "orders.documents":
+      return number ? make(route(NS.waybills, VERBS.waybills.documents, [number])) : null;
+    case "waybills.forOrder":
+      return number ? make(route(NS.waybills, VERBS.waybills.createOne, [number])) : null;
     case "orders.byCountry": {
       const code = params.country?.toUpperCase();
       return code && COUNTRY_CODES.has(code) ? make(route(NS.orders, VERBS.orders.byCountry, [code])) : null;
@@ -387,7 +396,11 @@ export function parseCommand(text: string, locale: Locale): Intent | null {
     return one(s.invoice ? "waybills.invoices" : "waybills.labels");
   }
   if (s.waybill) {
-    if (nums.numbers.length > 0) return single ? one(s.track || s.where ? "orders.tracking" : "waybills.forOrder", { orderNumber: single }) : null;
+    // «створи накладну для 1001» → w:new (перевірка й підтвердження); «накладна 1001» без дії → картка замовлення.
+    if (nums.numbers.length > 0) {
+      if (!single) return null;
+      return one(s.track || s.where ? "orders.tracking" : s.create ? "waybills.forOrder" : "orders.byNumber", { orderNumber: single });
+    }
     if (s.howMany || countries.codes.length > 0) return null;
     if (s.create && (s.all || s.waybillPlural)) return one("waybills.createAll");
     if (s.create || s.all || s.send) return null;
@@ -398,7 +411,8 @@ export function parseCommand(text: string, locale: Locale): Intent | null {
   if (countries.ambiguous && countries.codes.length > 0) return null;
   if (!stock && nums.numbers.length > 0) {
     if (!single) return null;
-    const tracking = s.where || s.track || s.parcel;
+    // «статус замовлення 1001» — картка (статус замовлення); «де посилка / відстеження / track 1001» — відстеження.
+    const tracking = s.where || s.parcel || (s.track && !s.order);
     if (nums.explicit || s.order || tracking || unknown.length === 0) return one(tracking ? "orders.tracking" : "orders.byNumber", { orderNumber: single });
     return null;
   }

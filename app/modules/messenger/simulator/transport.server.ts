@@ -80,6 +80,7 @@ function documentPayload(a: OutDocument, caps: ChannelCapabilities): Record<stri
     size,
     caption: a.caption ?? null,
     protect: Boolean(a.protect),
+    buttons: a.buttons ?? [],
     status: inline ? "stored" : "too_large",
     data: inline ? Buffer.from(a.file.bytes).toString("base64") : null,
   };
