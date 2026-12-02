@@ -5,7 +5,7 @@
  * Тепер — повтор із затримкою (5 с, удвічі більша, до 5 хв); цикл обробника запускається рівно один раз.
  * Мережевих запитів немає: база, Shopify і всі планувальники підмінено (етап 7 — також щоденне очищення журналу команд
  * `scheduleCommandsPurge`: без підміни справжній enqueueJob на фіктивній базі кидав TypeError і старт повторювався;
- * етап 8 — так само щоденне очищення таблиць бота `scheduleMessengerPurge`).
+ * етап 8 — так само щоденне очищення таблиць бота `scheduleMessengerPurge` і ланцюжок сповіщень `scheduleMessengerNotify`).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -35,6 +35,8 @@ const schedules = {
   scheduleCommandsPurge: vi.fn(async () => true),
   // Етап 8: щоденне очищення таблиць Telegram-бота.
   scheduleMessengerPurge: vi.fn(async () => true),
+  // Етап 8 (S8-3A): ланцюжок сповіщень бота (messenger.notify).
+  scheduleMessengerNotify: vi.fn(async () => true),
 };
 
 vi.mock("~/db/client.server", async (importOriginal) => ({
@@ -89,6 +91,7 @@ vi.mock("~/modules/bulk-operations/jobs.server", async (importOriginal) => ({
 vi.mock("~/modules/messenger/jobs.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/modules/messenger/jobs.server")>()),
   scheduleMessengerPurge: schedules.scheduleMessengerPurge,
+  scheduleMessengerNotify: schedules.scheduleMessengerNotify,
 }));
 
 const g = globalThis as unknown as { __otProdRuntimeInit?: unknown };

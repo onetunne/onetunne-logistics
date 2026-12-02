@@ -7,6 +7,8 @@
  *   (немає TELEGRAM_BOT_TOKEN) → підтвердження failed «transport_unavailable», дія не виконується. Остаточна невдача
  *   (dead) → failed «job_dead» і повідомлення «не вдалося виконати».
  * - messenger.purge: щодня (ланцюжок: спершу планує наступний запуск, потім очищає) — purgeMessenger.
+ * - S8-3A: messenger.notify (сповіщення: джерела → черга, щоденні звіти; кожні 2 хв) і messenger.outbox (відправник черги;
+ *   кожні 30 с, поки є рядки pending) — notifications/jobs.server.ts.
  */
 import type { Db } from "~/db/client.server";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
@@ -19,9 +21,17 @@ import { abandonConfirmation, failExecutingConfirmation } from "./confirm.server
 import { runConfirmedAction } from "./core.server";
 import { MESSENGER_JOB } from "./jobs";
 import { purgeMessenger } from "./journal.server";
+import { createNotificationJobHandlers } from "./notifications/jobs.server";
 import type { MessengerTransport } from "./types";
 
 export { MESSENGER_JOB, actionJobDedupeKey } from "./jobs";
+export {
+  ensureOutboxJob,
+  MESSENGER_NOTIFY_FIRST_DELAY_MS,
+  MESSENGER_NOTIFY_INTERVAL_MS,
+  MESSENGER_OUTBOX_INTERVAL_MS,
+  scheduleMessengerNotify,
+} from "./notifications/jobs.server";
 
 /** Інтервал щоденного очищення. */
 export const MESSENGER_PURGE_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -84,5 +94,7 @@ export function createMessengerJobHandlers(deps: MessengerJobDeps): JobHandlers 
         logger.info("messenger.purged", { ...r });
       },
     },
+    // S8-3A: сповіщення (messenger.notify) і відправник черги (messenger.outbox).
+    ...createNotificationJobHandlers({ ...deps, ownerIds }),
   };
 }

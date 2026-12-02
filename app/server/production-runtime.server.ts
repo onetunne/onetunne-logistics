@@ -30,7 +30,12 @@ import { enqueueWebhookSubscriptionCheck, webhookConfigKey } from "~/modules/sho
 import { FULFILLMENT_REFRESH_FIRST_DELAY_MS, scheduleFulfillmentRefreshCheck } from "~/modules/shopify-sync/fulfillment-refresh.server";
 import { ensureFinanceSchedules } from "~/modules/finance/jobs.server";
 import { COMMANDS_PURGE_FIRST_DELAY_MS, scheduleCommandsPurge } from "~/modules/bulk-operations/jobs.server";
-import { MESSENGER_PURGE_FIRST_DELAY_MS, scheduleMessengerPurge } from "~/modules/messenger/jobs.server";
+import {
+  MESSENGER_NOTIFY_FIRST_DELAY_MS,
+  MESSENGER_PURGE_FIRST_DELAY_MS,
+  scheduleMessengerNotify,
+  scheduleMessengerPurge,
+} from "~/modules/messenger/jobs.server";
 
 /**
  * Робоче середовище: PostgreSQL (DATABASE_URL). Тестовий перевізник тут НЕ реєструється —
@@ -144,6 +149,9 @@ export async function ensureJobWorker(): Promise<void> {
     await scheduleCommandsPurge(runtime.handle.db, { delayMs: COMMANDS_PURGE_FIRST_DELAY_MS });
     // Етап 8: щоденне очищення таблиць Telegram-бота (журнал 180 днів, підтвердження, черга, коди прив'язки).
     await scheduleMessengerPurge(runtime.handle.db, { delayMs: MESSENGER_PURGE_FIRST_DELAY_MS });
+    // Етап 8 (S8-3A): сповіщення бота — ланцюжок messenger.notify кожні 2 хв (джерела → черга, щоденні звіти; відправник
+    // messenger.outbox ставиться ним, коли в черзі є рядки). Без TELEGRAM_BOT_TOKEN проходи лише переводять курсори.
+    await scheduleMessengerNotify(runtime.handle.db, { delayMs: MESSENGER_NOTIFY_FIRST_DELAY_MS });
     workerStartAttempts = 0;
   } catch (e) {
     workerStarted = false;
