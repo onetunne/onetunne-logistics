@@ -12,6 +12,7 @@ import {
   mapCalculationToQuotes,
   mapNovaPostErrorField,
   parseNovaPostErrors,
+  reportedCostFromCreated,
   type NovaPostShipmentSettings,
 } from "~/integrations/carriers/nova-post/mapping";
 import {
@@ -679,5 +680,35 @@ describe("reference matching", () => {
     expect(clientOrderMatches("#1001, OT-1001-1", "OT-1001-1")).toBe(true);
     expect(clientOrderMatches("OT-1001-12", "OT-1001-1")).toBe(false);
     expect(clientOrderMatches(null, "OT-1001-1")).toBe(false);
+  });
+});
+
+// Етап 6 (WP5, docs/stage6-design.md §7.1): `cost` відповіді створення → «Розрахунок перевізника, не рахунок».
+describe("reportedCostFromCreated (stage 6, WP5)", () => {
+  it("parses the documented cost with the existing amountToMinor; currency is assumed from settings", () => {
+    expect(reportedCostFromCreated({ cost: 410 }, { tariffCurrency: "UAH", deliveryType: undefined, payerType: "Sender" })).toEqual({
+      amount: "410.00",
+      currency: "UAH",
+      currencyAssumed: true,
+      serviceCode: null,
+      payer: "Sender",
+    });
+    expect(reportedCostFromCreated({ cost: "99.995" }, { tariffCurrency: " uah ", deliveryType: "express", payerType: "Recipient" })).toEqual({
+      amount: "100.00",
+      currency: "UAH",
+      currencyAssumed: true,
+      serviceCode: "express",
+      payer: "Recipient",
+    });
+    expect(reportedCostFromCreated({ cost: 0 }, { tariffCurrency: "UAH" })?.amount).toBe("0.00");
+  });
+
+  it("missing, negative, non-numeric or absurd values → null (never an exception)", () => {
+    for (const body of [null, undefined, "x", 5, {}, { cost: null }, { cost: -1 }, { cost: "1,5" }, { cost: "abc" }, { cost: [1] }, { cost: { v: 1 } }, { cost: 1e15 }, { cost: Number.NaN }]) {
+      expect(reportedCostFromCreated(body, { tariffCurrency: "UAH" })).toBeNull();
+    }
+    expect(reportedCostFromCreated({ cost: 10 }, { tariffCurrency: "UA" })).toBeNull();
+    const hostile = { get cost(): number { throw new Error("boom"); } };
+    expect(reportedCostFromCreated(hostile, { tariffCurrency: "UAH" })).toBeNull();
   });
 });

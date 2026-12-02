@@ -1,6 +1,7 @@
 /**
  * Виробництво: читання (перелік партій із фільтрами, картка партії, вибір товарів для сітки модель × колір).
- * Собівартість повертається ЛИШЕ з includeCosts: true — викликач передає can(actor, "finance.view").
+ * Собівартість повертається ЛИШЕ з includeCosts: true — викликач передає canFinance(actor, "view") (finance.view І роль
+ * власника, етап 6 §24.4; не can(actor, "finance.view"): підроблений працівник із дозволом сум не бачить).
  * Без includeCosts у результаті немає жодного поля з цінами (не null, а відсутнє: costs = null).
  */
 import { and, asc, count, desc, eq, exists, ilike, inArray, isNotNull, lt, or, sql, type SQL } from "drizzle-orm";

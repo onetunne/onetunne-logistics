@@ -1,0 +1,169 @@
+[
+ {
+  "file": "app/modules/order-finance/sync.server.ts",
+  "line": 433,
+  "severity": "major",
+  "problem": "A confirmed RC2 mismatch, or a changed-fee discrepancy, does not make the fees component partial. Only \"revenue\" is taken from WP3's partialComponents; feesComponent() has no reconciliation input. An order with an unresolved payment/fee mismatch therefore becomes `final` and its month can be closed. This violates §16.5 (\"RC2 → комісії й «Оплачено покупцем»\" stay `partial (reconciliation_mismatch)` until the owner resolves it), §2.6 and the WP3 contract (\"partialComponents → state partial\"). The card's «Оплачено покупцем» also ignores RC2: card.server.ts:246 sets `complete` only from snapshot.status.transactions.",
+  "evidence": "Code: `reconciliationPartial: facts.reconciliation.partialComponents.includes(\"revenue\")`. `feesComponent` (components.ts:283) never sees `partialComponents.includes(\"fees\")`.\nScratch test: G1 synced to 30.11 (final), then RC2 status set to mismatch in order_shopify_finance.reconciliation, plus an open discrepancy `reconciliation_mismatch:<orderId>:RC2:x`, then resync. Output: `fees component: { state: 'actual', basis: 'shopify', … } profit: final`. The test expected `partial` and not `final`, and failed.",
+  "fix": "Add a `reconciliationPartial` flag to FeesInput, filled from `partialComponents.includes(\"fees\")`. When it is set and the component would otherwise be actual (Shopify fees), return `partial` with reason `reconciliation_mismatch`. Also mark `paid` as not complete in the card when fees/RC2 is partial. Add a regression test for RC2 and for the `fee` changed-facts key."
+ },
+ {
+  "file": "app/modules/order-finance/plan.ts",
+  "line": 365,
+  "severity": "major",
+  "problem": "The chargeback net/tax split uses allocateMinor on hundredths with no currency quantum. In a 0-decimal shop currency (JPY, KRW) it produces fractional amounts. postEntries rejects them (finance.error.invalidEntry), so the owner cannot save the chargeback. Once such a dispute is stored, every later syncOrderFinance of the order throws, including staff flows (return receipt, WP3 jobs, handover hooks). This violates §5.1/§5.5 (0-decimal amounts are whole units) and §21.5 WP2 (\"квант валюти (JPY — цілі одиниці) в усіх розподілах\").",
+  "evidence": "Pure test: chargebackEntries for a JPY order (product 5950 incl. tax 950, shipping 1000 incl. tax 160; dispute 6950, recovered 2000) returns `[ '-4159.42', '-790.58' ]` JPY.\nDB test (G2-like JPY order): `saveOrderChargeback(... currency JPY, amount 6950, recovered 2000, lost)` throws `finance.error.invalidEntry {field:'amount', key:'cb:…:loss:v1'}`. After a dispute row with the same data is inserted, `syncOrderFinanceAt` rejects (throws).",
+  "fix": "Allocate in the currency quantum: for 0-decimal currencies, divide loss and weights by 100, run allocateMinor, then multiply the parts by 100 (as countryAverageForecast does). Add JPY and KRW cases to the chargeback tests."
+ },
+ {
+  "file": "app/modules/order-finance/actions.server.ts",
+  "line": 299,
+  "severity": "major",
+  "problem": "saveOrderChargeback checks only the NEW decidedOn against closed months. An owner can change or clear a chargeback whose existing decision date lies in a closed month, or move it to an open date. The closed-month entry is then silently reversed as a late entry instead of the change being refused. §3.4 says: \"Поки місяць закритий: створення/зміна/анулювання ручних записів … датованих цим місяцем, відхиляються\". The check also tests decidedOn, while the entries are dated max(decidedOn, recognized_on), so the guarded month can differ from the month actually written.",
+  "evidence": "Code: `if (decidedOn) await assertMonthOpen(tx, decidedOn);`. The previous row's decided_on (`before.decidedOn`) is never checked.\nScratch test: G10 order, chargeback lost 129.00 decided 12.11, then November closed, then saveOrderChargeback(existing disputeId, outcome null, decidedOn null). Result: no error. Entries: `['-129.00','2026-11-12',false,'orig'], ['129.00','2026-12-05',true,'rev']`. The test expected `finance.error.monthClosed`.",
+  "fix": "Under the row lock, call assertMonthsOpen for both the stored and the new dispute dates, using the entry dates max(decidedOn, recognized_on), whenever amounts, outcome, fee or date change. Add a regression test for change, clear and move."
+ },
+ {
+  "file": "app/modules/order-finance/list.server.ts",
+  "line": 110,
+  "severity": "major",
+  "problem": "In the finance/orders list, the columns net revenue, COGS, shipping, fees and partner are `sum(v)` over converted entries; SQL `sum` silently skips entries without a rate. A row with some unconverted entries therefore shows a partial sum as if it were complete. The «без курсу» mark only appears when the value is null (finance-orders.tsx:158). This contradicts §2.6 (\"Записи без курсу … не входять у суми; показуються «Без курсу: …»\") and the module's own header (\"колонка показує «—» з позначкою «без курсу»\"). The card for the same order shows «—».",
+  "evidence": "Scratch test: rates only up to 20.10; G1 synced to 06.11, so the refund of −45.00 EUR on 04.11 has no rate. Card: `netRevenue: null [ { currency: 'EUR', amount: '-45.00', entries: 1 } ]`. List: `netRevenue: 6256.50 unconverted: 2`. The refund is dropped and no mark is shown.",
+  "fix": "Count unconverted entries per column (`count(*) filter (where v is null and category in …)`). Return null for that column, or a separate `unconverted` flag per column, and render «Без курсу» whenever any entry of the column lacks a rate."
+ },
+ {
+  "file": "app/modules/order-finance/plan.ts",
+  "line": 418,
+  "severity": "minor",
+  "problem": "For an excluded test order (state `excluded`), WP4 still posts carrier-invoice lines as `shipping_cost` with R5 dates, and packaging as `packaging`, both with order_id. This contradicts §2.5: test orders \"Не враховуються\"; only the physical consume_sale output becomes `inventory_loss` (test_order). The independent reference model (WP12a) posts only inventory_loss. Packaging is a documented deviation (7); the invoice lines are not.",
+  "evidence": "Scratch parity test: G1_ORDER_NO_RETURN with test=true, synced to 30.11, state excluded. App entries: `inventory_loss -250, inventory_loss -800, packaging -21.00, shipping_cost -540.00`. postOrder model: only the two inventory_loss entries.",
+  "fix": "For `excluded`, either do not post invoice lines (as with fees), or post them as a period cost category consistent with R6/§2.5. Align with the reference model and document any intentional deviation in §21.5."
+ },
+ {
+  "file": "app/modules/order-finance/plan.ts",
+  "line": 187,
+  "severity": "minor",
+  "problem": "Sales that are first read after recognition, while revenue was `missing` (awaiting_shopify) at recognition, are posted as plain R1 entries without `is_late_completion`. R3/F6 require a first actual value of a missing component to carry the «пізнє завершення» flag. Fees, stdcogs, confirmations and invoices set this flag; saleEntries never does.",
+  "evidence": "Scratch test: G1B order with snapshot.status.sales = not_read at recognition 05.10 (revenue `missing`). Sales then marked complete and read on 07.10, followed by a sync. Sale entry: `{ amount: '100.00', recognizedOn: '2026-10-05', fxOn: '2026-10-01', late: false }`. The test expected `late: true`.",
+  "fix": "Pass a `revenueLate` flag into saleEntries: the revenue component was not actual at the stored recognition, i.e. !ctx.newlyCounted and no active sale entries exist. Set isLateCompletion on R1 sale entries in that case."
+ },
+ {
+  "file": "app/modules/order-finance/components.ts",
+  "line": 181,
+  "severity": "minor",
+  "problem": "For an OPEN order, packaging is marked `actual` («Факт») as soon as a valued material_consume exists, but nothing is posted until recognition (costingCounted is false for open). The card then shows «—» with a «Факт» badge, which contradicts §4/§3.3: facts before recognition \"чекають і проводяться під час визнання\" and are not yet actual. Fees for open orders are correctly shown as forecasts. The shipping component has the same issue when an invoice is matched before handover.",
+  "evidence": "Scratch test: G1 order at 05.10 10:00, packed and not handed over. `state: open`, `packaging: { state: 'actual', basis: 'valuation', actual: [] }`, 0 entries, card packaging entries 0.",
+  "fix": "For state `open`, return `forecast` for packaging (and shipping with invoiced lines), with the pending valued facts as forecast rows, or leave them not counted. Reserve `actual` for components with posted entries."
+ },
+ {
+  "file": "app/modules/order-finance/actions.server.ts",
+  "line": 96,
+  "severity": "minor",
+  "problem": "The order-level flag `packaging_accounted_in_total` makes packaging `not_applicable` with no precondition. §2.6 allows this only when the month has a total packaging amount: \"є записи packaging_unlinked або ручна сума упаковки за місяць\". The month-level isPackagingAccountedInTotal enforces that precondition; the order flag bypasses it. As a result an order with no packaging cost anywhere becomes `final`, and profit is overstated without any guard.",
+  "evidence": "Scratch test: G8b-type order shipped outside the app, packaging `missing no_cost`, profit `incomplete`, with no packaging_unlinked entries. After `setOrderFinanceFlag(packaging_accounted_in_total, reason 'test')`, packaging is `{ state: 'not_applicable', reason: 'packaging_accounted_in_total' }` and profit is `final`. `packaging_unlinked entries: 0`.",
+  "fix": "In setOrderFinanceFlag, reject `packaging_accounted_in_total` unless confirmItemEntries(month of recognized_on, 'packaging_total_accounted') > 0. Alternatively, drop the order-level flag and rely on the month confirmation."
+ },
+ {
+  "file": "app/components/order-finance/finance-card.tsx",
+  "line": 120,
+  "severity": "minor",
+  "problem": "«Доставка (сплатив покупець)» is rendered without the revenue component state. A known zero (a Shopify SHIPPING sale of 0.00 on a free-shipping order) produces no entry (zero entries are not posted), so the row shows «—», which means \"немає даних\". §2.6/F4 say \"«0,00» означає лише відомий нуль; невідоме — «—»\" and that the state comes from facts, not from the existence of an entry.",
+  "evidence": "saleEntries posts only when net ≠ 0 (plan.ts:206). cardRows → cardAmount([]) gives `{converted:null, entries:0}`. AmountCell with no state or forecast renders `<MoneyValue value={null} />` («—»), even though the revenue component is `actual`.",
+  "fix": "When the revenue component is actual (or partial) and the shipping-paid row has no entries, render a known 0,00 in the display currency. Show «—» only when revenue is missing or forecast."
+ },
+ {
+  "file": "tests/stage6/order-finance",
+  "severity": "minor",
+  "problem": "The package's required test I13 (\"Σ прибутку замовлень (за станами) + записи періоду = прибуток … за тим самим правилом повноти\") is missing, although work-packages.json lists I13 for WP4. No WP4 test compares the per-state order profits from the list or card plus period entries against the reference model's P&L aggregation.",
+  "evidence": "`grep -rn I13 tests/stage6/order-finance` finds nothing. I3 and I4 are covered in golden-g1.test.ts; I13 is absent.",
+  "fix": "Add a test over a few golden orders (final, preliminary, incomplete, plus a period expense). Check that Σ list profit for `final` + Σ period entries equals the model's «Факт», and that adding the preliminary orders equals «≈ Прогноз», with incomplete orders excluded."
+ },
+ {
+  "file": "app/modules/expenses/posting.server.ts",
+  "line": 303,
+  "severity": "major",
+  "problem": "When a covering period sum is saved, reallocated (the job or the \"Перерахувати розподіл\" button) or voided, order_finance of the orders that get the share is never recomputed. X1 syncs only row.orderId, which is null for a period sum. The shares are posted or reversed, but each order's fees/shipping/packaging component, profit_state and needs_review stay stale until some unrelated later sync. This breaks §10.3: shares are actual entries of the order, basis = allocated, and an awaiting_reallocation order is not final until the button or job runs. It also breaks the WP6 hand-off: \"allocated: the component is actual with basis allocated … awaiting: missing\". The stale state reaches the card, the list and the month-close checklist (periods.server.ts:183 counts order_finance.profit_state <> 'final').",
+  "evidence": "Scratch tests (PGlite, deleted afterwards).\n\n(1) Recognised G8-type PayPal order A (fees missing/no_fee_data), then createExpense(payment_fees 5.00 EUR, gateway PayPal, coverage covers):\n- share `alloc:…:v1` = -5.00 is posted;\n- coveringStatusForOrder(A) = allocated;\n- but order_finance.fees is still {state:\"missing\",reason:\"no_fee_data\"}, profitState incomplete;\n- the card lists missing fees:no_fee_data.\n\n(2) Late order B in the same month (fees missing/awaiting_reallocation), then recalculateAllocation:\n- B share `alloc:…:v2` = -2.50 is posted, covering = allocated;\n- B order_finance.fees is still {state:\"missing\",reason:\"awaiting_reallocation\"}, profitState incomplete;\n- so the button does not unblock the order or the month.\n\n(3) G1-type PayPal order, owner \"Перерахувати\" → fees {state:\"actual\",basis:\"allocated\",actual:[-5.00 EUR]}, preliminary. Then voidExpense:\n- the share is reversed (entries `…:v1` -5.00 and `…:v1:rev` +5.00);\n- order_finance.fees is still actual/allocated with actual -5.00, preliminary;\n- loadOrderFinanceCard → {kind:\"forecast\", value:\"4665.50\", margin:\"74.6\"} with no fee entry at all;\n- listOrderFinance row → profitKind forecast, profit 4665.50, components.fees = actual.\n- Only a manual \"Перерахувати\" brings back {state:\"missing\",reason:\"no_fee_data\"}, incomplete.\n\nThe engineer's report confirms it was left out on purpose (\"Not covered on purpose: period-sum allocation shares\").",
+  "fix": "In syncExpenseEntries, after applyDiff, run syncOrderFinanceAt(tx, actor, id, {now}) for every id in `orderIds`. They are already FINO-locked as one ordered set, so no new lock is taken out of order; do it in id order. This covers create, replace, void and reallocation (the job and the button all go through syncExpenseEntries). Then fix the WP6 tests that hand-insert forecast weights so they build them through WP4. Add a DB regression test for the three scenarios above: after save/reallocate the component is actual/allocated and the order is no longer blocked; after void it is missing and the profit is hidden."
+ },
+ {
+  "file": "app/modules/order-finance/actions.server.ts",
+  "line": 437,
+  "severity": "major",
+  "problem": "resyncTestOrders syncs up to 50 orders in ONE transaction. Each syncOrderFinanceAt ends with enqueueExpenseReallocation (sync.server.ts:630), which holds the jobs row via an UPDATE row lock until commit. The loop then takes the next order's FINO while holding that row lock and the previous FINOs. This breaks two rules:\n- CI1 hand-off / §10.3: \"WP4 MUST call the enqueue as the LAST write of its transaction\";\n- §10.3 / §17.8: \"FINO іншого замовлення ніколи не береться під FINO(X)\".\nA concurrent single-order sync of a later order in the batch (staff handover, Shopify webhook) holds that order's FINO, then tries to hold the same reallocation job, and Postgres aborts with a deadlock. The same pattern exists in every multi-order caller of the internal sync: costing/valuation.server.ts:305, costing/backfill.server.ts:101, expenses/fee-rules.server.ts:114, finance/periods/periods.server.ts:490 and the WP7 addPartnerCode resync. WP4's enqueue is the last write of each order's sync, not of the transaction.",
+  "evidence": "Scratch PG test (TEST_DATABASE_URL, deleted afterwards).\n\nSetup:\n- includeTestOrders = true;\n- covering PayPal fee sum for October;\n- two test PayPal orders lo < hi placed after it, both fees {state:\"missing\",reason:\"awaiting_reallocation\"};\n- 1 queued finance.expense_reallocate job.\n\nRun:\n- T2: lockFinanceOrder(hi), then wait until another session waits on an advisory lock, then syncOrderFinanceAt(tx, SYSTEM_ACTOR, hi).\n- T1: resyncTestOrders(prodCtx(...)).\n\nOutput:\n- \"resync blocked on FINO(hi): true\"\n- \"run fulfilled\"\n- \"run rejected {\\\"code\\\":\\\"40P01\\\",\\\"msg\\\":\\\"deadlock detected\\\"}\"\n\nThe owner's resync is aborted (the whole batch is rolled back after includeTestOrders was already saved).",
+  "fix": "Pick one:\n- (a) one transaction per order in resyncTestOrders (and in the other loops), or\n- (b) give syncOrderFinanceAt a deferred-enqueue option: collect the awaiting expense ids, and have the outermost caller call enqueueExpenseReallocation once, after all FINO locks of the transaction are taken.\nThen document the rule for multi-order callers and add a PG regression test with exactly this interleaving."
+ },
+ {
+  "file": "app/modules/order-finance/plan.ts",
+  "line": 365,
+  "severity": "major",
+  "problem": "chargebackEntries splits the net loss with its own allocateMinor over minor units. The WP7 hand-off requires WP4 to \"Use computeCommission / chargebackNetPart for chargeback_loss\", and commission.ts:112 says \"Та сама функція — для chargeback_loss / сторно tax_collected_memo (WP4)\". For a 0-decimal currency (JPY, supported by settings and formatting) WP4 produces fractional yen. postEntries rejects that, so the owner cannot save the chargeback. A Shopify dispute written by WP3 would make every syncOrderFinance of that order throw inside its caller's transaction (WP3 facts write, syncOrderReservations staff flows). The P&L split also differs from WP7's partner-base split (909/91).",
+  "evidence": "Pure scratch test, JPY order (sale 1100 incl. tax 100), lost dispute 1000 JPY:\n- WP4 chargebackEntries → [[\"chargeback_loss\",\"-909.09\",\"JPY\"],[\"chargeback_loss\",\"-90.91\",\"JPY\"]]\n- WP7 chargebackNetPart(100000n,100000n,10000n,\"JPY\") → {net:90900, tax:9100} (909 / 91 JPY)\n\nDB scratch test: recognised JPY order, then saveOrderChargeback({amount:\"1000\", currency:\"JPY\", outcome:\"lost\", decidedOn:\"2026-11-12\"}) → `ERR finance.error.invalidEntry {\"field\":\"amount\",\"key\":\"cb:<id>:loss:v1\"}`.",
+  "fix": "Replace the local split with `chargebackNetPart(loss, w.net, w.tax, d.currency)` from ~/modules/partners/commission (whole-unit quantum for 0-decimal currencies, same weights as WP7). Add pure and DB tests for a JPY lost dispute with tax."
+ },
+ {
+  "file": "app/modules/order-finance/list.server.ts",
+  "line": 116,
+  "severity": "minor",
+  "problem": "In the «Фінанси → Замовлення» list, the per-column sums (net revenue, COGS, shipping, fees, partner) are sum(v) over converted values. Entries with no rate are silently dropped, and the column shows the partial sum as if it were complete. The «без курсу» marker in finance-orders.tsx:158 appears only when the value is null, i.e. when every entry of the column is unconverted. This contradicts the module's own contract (\"запис без курсу — не в сумі, а колонка показує «—» з позначкою «без курсу»\") and the page header (\"без курсу — «—» з позначкою, ніколи 0\"). It breaks §14.6 / F4 (missing money is never 0) and disagrees with the card, which correctly gives converted = null.",
+  "evidence": "Scratch test: G1-type order (Shopify fee 4.04 EUR, has a rate) plus an order-linked platform_fees expense of 1.00 USD (no USD rate), shown in UAH.\n- listOrderFinance row before: fees -195.94, unconverted 0.\n- After: fees -195.94, unconverted 1, profit hidden. The fees column still shows -195.94 with no marker.\n- loadOrderFinanceCard on the same data: rows.fees.net = {converted:null, unconverted:[{currency:\"USD\",amount:\"-1.00\"}]}.",
+  "fix": "Count unconverted entries per column in agg (e.g. `count(*) filter (where v is null and category in (...)) as fees_unconv`). Return null for that column when the count is > 0, and render «—» with the «без курсу» marker for that column, not only for the row's profit. Add a list test with a mixed converted/unconverted column."
+ },
+ {
+  "file": "tests/stage6/order-finance/pure.test.ts",
+  "line": 156,
+  "severity": "minor",
+  "problem": "Two mandatory contracts have no DB-level test in WP4 (or anywhere): I16 (\"жоден (вимір, місяць) не дає в «≈ Прогноз» і прогноз, і суму періоду\", a МАЄ rule) and the CI1 \"WP4 MUST call enqueueExpenseReallocation\" contract. The only coverage is the pure shippingComponent test with a hand-fed `covering` value. Disabling the integration completely does not fail any test, which is why finding 1 went unnoticed.",
+  "evidence": "Mutation runs on tests/stage6/order-finance + tests/stage6/expenses (PGlite). sync.server.ts was restored byte-exact; sha256 79772a13… is unchanged.\n\n(a) The enqueue call at sync.server.ts:630 replaced with a no-op.\n(b) `covering` at sync.server.ts:392 forced to [].\n\nBoth runs: \"Test Files 2 failed | 12 passed | 1 skipped; Tests 2 failed | 137 passed\". The 2 failures are the already-known, unrelated expenses-db R5 and coverage-db tests, so nothing detects either mutation.",
+  "fix": "Add DB tests in tests/stage6/order-finance that go through real syncs:\n- a covering sum, then a synced order → fees actual/allocated; its forecast is not counted on the card or the list;\n- a late order in the same dimension and month → missing/awaiting_reallocation, and a queued finance.expense_reallocate job exists after the WP4 sync;\n- reallocation and void → order_finance updated (with the fix for finding 1).\nMake them fail under the two mutations above."
+ },
+ {
+  "file": "app/modules/order-finance/forecast.server.ts",
+  "line": 99,
+  "severity": "critical",
+  "problem": "The country_average shipping forecast has the wrong sign. countryAverageForecast averages the signed journal amounts, and shipping_cost entries are negative. It then returns the negative average as the snapshot amount. components.ts:245 (rowsOf(..., -1)) negates it again, so the counted forecast row is POSITIVE and increases profit instead of reducing it. carrier_reported and owner_table snapshots are positive, as they should be. shipping_forecast_snapshots is insert-only (F6), so wrong frozen values stay after a code fix. The same chain feeds the live forecast of open orders, WP5 amount_vs_forecast and the §7.7 forecast-vs-actual by basis (G15 W2 country_average 560,00). No WP4 test covers country_average.",
+  "evidence": "Scratch test on PGlite and real PostgreSQL. Three DE orders were recognised 05.10 with invoice delivery 500,00 / 600,00 / 701,00 UAH. A fourth DE order recognised 20.10 has no carrier estimate.\n- App snapshot: {basis: country_average, amount: \"-600.33\", UAH}. Model countryAverage(...) = 600.33.\n- App order_finance_forecasts shipping_cost = \"+600.33\". Model forecast = -600.33.\n- Card UAH «≈ Прогноз»: app 5 589,89 · 89,3 %. Model postOrder + orderCard: 4 389,23 · 70,2 %.\n- By hand: 6 256,50 − 1 050,00 − 21,00 − 195,94 − 600,33 = 4 389,23. The app adds +600,33, so the difference is 2 × 600,33 = 1 200,66.\n- A second scratch run with a late external waybill, which got the owner_table snapshot (+400.00), matched the model (4 049,56), so only country_average is affected.",
+  "fix": "Average the positive cost: negate each waybill's converted sum, or sum −amount, before computing `rounded`. The snapshot amount and currency should then follow the carrier_reported/owner_table convention (positive cost). Add a test: 3 waybills with facts, then a 4th order frozen at +600.33, card «≈ Прогноз» 4 389,23, and G15's country_average basis. Rebuild or fix snapshots already frozen with a negative amount (demo: rebuildOrderFinanceForDemo)."
+ },
+ {
+  "file": "app/modules/expenses/posting.server.ts",
+  "line": 303,
+  "severity": "major",
+  "problem": "Period-sum allocation shares never refresh the orders' finance state, which breaks §4, I16 and §10.3. X1 resyncs order_finance only for order-linked expenses (`if (row.orderId)`). When createExpense, recalculateAllocation or the finance.expense_reallocate job post `alloc:` shares, the allocated orders keep their old components:\n- Orders that had a fee forecast stay {fees: forecast, hasForecast: true}. The card and list «≈ Прогноз» then count the actual share AND the forecast (double count), and the state stays preliminary instead of final «Факт (розподілено)».\n- Orders that were 'missing awaiting_reallocation' stay incomplete with profit hidden even after their share is posted.\nThe card and list only become correct after some unrelated later sync of each order, which may never happen for finished orders. Allocations are in WP4's scope (\"проведення часток WP6\"), and the hand-off admits this case was left out.",
+  "evidence": "G13 end to end with real services. A paypal fee rule of 1 % gives WP4 forecasts −3,00 / −2,00 / −1,00 EUR. createExpense then books 7,00 EUR payment_fees for paypal, dated 30.11. With no further sync:\n- Order 1: fees = {state: forecast, hasForecast: true}, alloc entry −2,34 posted.\n- Card EUR «≈ Прогноз» 286,50 (forecast −3,00 still counted). The list shows the same 286,50.\n- After a manual syncOrderFinance: {actual, basis: allocated}, final, «Факт» 289,50. The difference of 3,00 is the forecast that was counted twice.\nI16 / awaiting path: a 4th paypal order placed 25.11 syncs to fees {missing, awaiting_reallocation}. recalculateAllocation (the same path as the job) posts its share −1,75 (allocatedOrders 4, version 2). The order still reads profitState incomplete, the card is hidden, and it shows missing [fees: awaiting_reallocation].",
+  "fix": "In syncExpenseEntries, after applyDiff, call syncOrderFinanceAt(tx, actor, id, {now}) for every order whose allocation entries were posted or reversed. Those orders are already FINO-locked in order by lockFinanceOrders, so the §17.8 lock order is kept. Keep the existing order-linked call. Update the WP6 tests that hand-insert forecast weights so they build them through WP4 (fee rules). Add a WP4 G13 test: before the sum the state is preliminary with forecasts 3/2/1; after createExpense it is final, basis allocated, with no forecast counted, and the card equals the entries."
+ },
+ {
+  "file": "app/modules/expenses/allocation.server.ts",
+  "line": 203,
+  "severity": "major",
+  "problem": "Period-sum allocation ignores every forecast WP4 writes, so G13 «пропорційно їхнім прогнозам» fails end to end. WP4 (components.ts rowsOf(..., -1)) and WP7 write order_finance_forecasts with the profit-impact sign: costs are negative, matching the model mapping in tests/stage6/reference/model/index.ts. WP6 commonWeights keeps only `minor > 0n` (lines 203 and 210), so every real fee/shipping/packaging forecast weight is dropped and the split falls back to revenue. WP4's own components.ts says it keeps those rows \"як вага розподілу (§10.3)\", but they can never act as weights. WP6's tests insert positive forecasts by hand, and WP4 has no G13 test, so neither suite caught it.",
+  "evidence": "Real WP4 forecasts from a paypal rule (1 % + 1,00 EUR) on SALE 300 / 200 / 100 EUR give fees −4,00 / −3,00 / −2,00 EUR (orders.total 300/200/100). createExpense of 7,00 EUR for paypal, November, then returns weightBasis \"revenue\" and shares 3,50 / 2,33 / 1,17.\n- Design §10.3, by forecasts 4:3:2 with largest remainders: 7,00 × 4/9 = 3,11; 7,00 × 3/9 = 2,33; 7,00 × 2/9 = 1,56 (Σ 7,00).\n- Golden G13 inputs (forecasts 3/2/1, golden helper orders.total 0,00) give 2,34 / 2,33 / 2,33 instead of G13_EXPECTED 3,50 / 2,33 / 1,17.",
+  "fix": "Agree the sign in one place and apply it on both sides. Either WP6 weights use −minor for the cost components fees, shipping_cost and packaging (forecasts carry the profit sign, as in WP4, WP7 and the model mapping), or the contract changes and WP4/WP7 store positive weights. Record it in contracts.ts or the hand-off. Add a WP4 end-to-end G13 test through createExpense that checks weightBasis \"forecast\" and the shares 3,50 / 2,33 / 1,17."
+ },
+ {
+  "file": "app/modules/order-finance/plan.ts",
+  "line": 419,
+  "severity": "minor",
+  "problem": "Under DDP, a customs-duty line becomes the waybill's \"first document\", so a later first DELIVERY line is posted as R2 instead of R3. invoiceLineEntries counts customs_duty lines when it picks the first document per waybill. Meanwhile sync.server.ts:516 (hasActual) correctly excludes customs_duty from actual shipping, because duties_paid is its own component. §3.3 R1/R3 date the FIRST actual delivery of a waybill at the recognition date with is_late_completion. The model (order-posting.ts firstDocByWaybill) has the same error, so a golden comparison would not catch it.",
+  "evidence": "Scratch: G1 without the return, DDP, recognised 05.10. A duty document of 120,00 (service 06.10) is imported 08.10. The delivery of 540,00 (service 07.10) is imported 10.11.\n- App shipping_cost −540,00: recognized_on 07.10, fx_on 07.10, is_late_completion false (R2).\n- Per R3 it should be recognized_on 05.10, fx_on 07.10, is_late_completion true.\n- The model returns the same as the app (both wrong).\nIf recognition is 30.10 and the delivery service date is 02.11, the shipping cost lands in November instead of the order's month.",
+  "fix": "Skip customs_duty lines (category duties_paid) when building firstByWaybill in plan.ts, in line with hasActual. Make the same change in the reference model (order-posting.ts firstDocByWaybill). Add a DDP test: duty document first, delivery later, giving R3 with late completion."
+ },
+ {
+  "file": "tests/stage6/reference/model/order-posting.ts",
+  "line": 412,
+  "severity": "minor",
+  "problem": "The reference model is wrong for DDP: any non-R2 invoice line, including customs_duty, marks the waybill as having actual shipping (actualWaybills.add). A DDP order whose only invoiced line is customs duty is then 'shipping actual / invoice' and final, with no shipping cost at all. The app is right: it excludes customs_duty from hasActual, so shipping stays a carrier_reported forecast and the order is preliminary. WP12b I5 / golden comparisons will flag the correct app behaviour as a mismatch.",
+  "evidence": "Scratch variant of G1 without the return: DDP, recognised 05.10, carrier_reported 520,00, only one invoice line (customs_duty 120,00 imported 08.10).\n- Model: shipping_cost {actual, invoice}, state final, card UAH «Факт» 4 302,11 · 68,8 %.\n- App: shipping_cost {forecast, carrier_reported, hasForecast}, preliminary, «≈ Прогноз» 3 782,11 · 60,5 %.\n- By hand: 6 256,50 − 1 050 − 21 − 195,94 − 120 (duty) = 4 869,56. Minus partner 567,45 = 4 302,11; the model leaves out the 520,00 delivery forecast. Including it gives 3 782,11, which equals the app.",
+  "fix": "In the model, skip customs_duty lines when building actualWaybills and firstDocByWaybill: duties are the duties_paid component (§2.6, §7.2). Add a reference test for a DDP order with only a duty line, expecting preliminary with the shipping forecast."
+ },
+ {
+  "file": "tests/stage6/reference/model/order-posting.ts",
+  "line": 287,
+  "severity": "minor",
+  "problem": "The reference model drops real costs of excluded test orders. For `o.test && !includeTestOrders` it returns only inventory_loss for consume valuations. The packaging consumption (material_consume) and the carrier invoice for the test shipment disappear from the journal. The app keeps them on the excluded order: packaging −21,00 at the R5 event date and shipping_cost −540,00 at the R5 service date. The model's own P&L (columnOf) would put them in «Витрати періоду». This follows §2.5 («вартість не зникає між складом і P&L») and §6.3 (material_consume → packaging R1/R5). WP12b I5 will fail on any test order with packaging or a carrier invoice. Toggling includeTestOrders on matches the model exactly, so only the excluded branch differs.",
+  "evidence": "Scratch V1/V1b: G1 without the return, marked test, invoice of 540,00 imported 08.10, as of 10.10.\n- App active entries: inventory_loss −800,00 / −250,00, packaging −21,00, shipping_cost −540,00.\n- Model: only inventory_loss −800,00 / −250,00. That is 561,00 UAH of real cost missing from the model.\n- After includeTestOrders = true and resyncTestOrders, the app equals postOrder(..., {includeTestOrders: true}) exactly: cogs, sales, fees, partner, packaging and shipping.",
+  "fix": "In the model's excluded branch, also post material valuations (packaging, R5 event date) and invoice lines (R5 service date, with reversals), as the cancelled-before-handover branch already does. Alternatively, if the design intends inventory_loss test_order for packaging too, state that in §2.5/§6.3 and change both the app and the model."
+ }
+]

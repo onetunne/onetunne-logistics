@@ -22,6 +22,7 @@ import {
   type CarrierDocumentKind,
   type CarrierErrorDetail,
   type CarrierErrorKind,
+  type CarrierReportedCost,
   type CreatedShipment,
   type CreateShipmentRequest,
   type LookupResult,
@@ -46,6 +47,22 @@ export function deriveTestWaybillNumber(reference: string, attempt = 0): string 
   const digits = (BigInt(`0x${hex.slice(0, 16)}`) % 10_000_000_000n).toString().padStart(10, "0");
   return `TEST${digits}`;
 }
+
+/**
+ * Етап 6 (WP5, docs/stage6-design.md §7.1): ВИГАДАНА детермінована «вартість перевізника» тестової накладної (демо) —
+ * 150,00 + 0,12 × платна вага, г (UAH): 1 200 г → 294,00 грн. Не тариф і не рахунок; лише щоб у демо був прогноз №1.
+ */
+export const TEST_CARRIER_COST_CURRENCY = "UAH";
+export function testCarrierReportedCost(chargeableWeightGrams: number): CarrierReportedCost | null {
+  if (!Number.isSafeInteger(chargeableWeightGrams) || chargeableWeightGrams <= 0) return null;
+  const minor = 15_000n + 12n * BigInt(chargeableWeightGrams);
+  const whole = minor / 100n;
+  const cents = (minor % 100n).toString().padStart(2, "0");
+  return { amount: `${whole}.${cents}`, currency: TEST_CARRIER_COST_CURRENCY, currencyAssumed: false, serviceCode: null, payer: "Sender" };
+}
+
+/** Скільки оцінок пам'ятає адаптер для пошуку за reference (обмеження пам'яті довгого демо-процесу). */
+const MAX_REMEMBERED_COSTS = 2_000;
 
 /** Мінімізований payload для sandbox-сховища: без імен, телефонів та адрес. */
 export function toSandboxPayload(req: CreateShipmentRequest): SandboxPayload {
@@ -145,6 +162,12 @@ export class TestCarrierAdapter implements CarrierAdapter {
 
   private readonly store: SandboxStore;
   private readonly getSimulation: TestCarrierOptions["getSimulation"];
+  /**
+   * Етап 6 (WP5): вигадана оцінка вартості за reference — щоб повторне створення й пошук за reference повертали те саме
+   * відправлення разом з оцінкою (sandbox-сховище ваги не зберігає). Після перезапуску процесу пошук повертає накладну
+   * без оцінки — відновленим за reference оцінка й так не записується (§7.1).
+   */
+  private readonly costs = new Map<string, CarrierReportedCost>();
 
   constructor(opts: TestCarrierOptions) {
     this.store = opts.store;
@@ -174,7 +197,7 @@ export class TestCarrierAdapter implements CarrierAdapter {
         throw this.error("unknown_outcome", "simulated_failure_after_create");
       }
       case "none":
-        return toCreated(await this.createRecord(req, opts));
+        return this.withCost(toCreated(await this.createRecord(req, opts)), req.reference);
       default: {
         const unexpected: never = simulation;
         throw this.error("unavailable", `Unknown test carrier simulation: ${String(unexpected)}`);
@@ -186,7 +209,7 @@ export class TestCarrierAdapter implements CarrierAdapter {
     this.ensureNotAborted(opts);
     const rec = await this.guard("unavailable", "Test carrier lookup failed", () => this.store.findByReference(reference));
     if (!rec) return { found: false, authoritative: true };
-    return { found: true, shipment: toCreated(rec), cancelled: rec.cancelled };
+    return { found: true, shipment: this.withCost(toCreated(rec), reference), cancelled: rec.cancelled };
   }
 
   async cancelShipment(waybillNumber: string, opts?: CarrierCallOptions): Promise<{ cancelled: boolean }> {
@@ -224,8 +247,26 @@ export class TestCarrierAdapter implements CarrierAdapter {
     };
   }
 
+  /** Етап 6 (WP5): оцінка вартості за reference, якщо адаптер її пам'ятає (див. costs). */
+  private withCost(created: CreatedShipment, reference: string): CreatedShipment {
+    const reportedCost = this.costs.get(reference);
+    return reportedCost ? { ...created, reportedCost } : created;
+  }
+
+  private rememberCost(req: CreateShipmentRequest): void {
+    const grams = req.parcels.reduce((sum, p) => sum + (Number.isFinite(p.chargeableWeightGrams) ? p.chargeableWeightGrams : 0), 0);
+    const cost = testCarrierReportedCost(grams);
+    if (!cost || this.costs.has(req.reference)) return;
+    if (this.costs.size >= MAX_REMEMBERED_COSTS) {
+      const oldest = this.costs.keys().next().value;
+      if (oldest !== undefined) this.costs.delete(oldest);
+    }
+    this.costs.set(req.reference, cost);
+  }
+
   /** Створює запис у sandbox (ідемпотентно за reference) з підбором вільного номера накладної. */
   private async createRecord(req: CreateShipmentRequest, opts?: CarrierCallOptions): Promise<SandboxRecord> {
+    this.rememberCost(req);
     const existing = await this.guard("unavailable", "Test carrier lookup failed", () =>
       this.store.findByReference(req.reference),
     );

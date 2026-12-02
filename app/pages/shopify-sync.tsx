@@ -7,8 +7,11 @@ import { formatDateTime } from "~/lib/format";
 import { DomainError } from "~/lib/errors";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { enqueueJob, jobStats, retryDeadJobs } from "~/modules/jobs/queue.server";
+// Реєстри типів завдань — лише клієнт-безпечні модулі (jobTypeKey експортується зі сторінки, тож потрапляє в клієнтську збірку).
+import { INVENTORY_SYNC_JOB } from "~/modules/inventory-sync/jobs";
+import { FINANCE_JOB } from "~/modules/finance/jobs";
+import { JOB } from "~/modules/shopify-sync/jobs";
 import {
-  JOB,
   currentShop,
   diagnoseOrderAddressUpdate,
   shopShippingCountries,
@@ -33,9 +36,23 @@ import { Badge, Banner, Button, Card, ConfirmSubmitButton, InlineCode, KeyValueL
  */
 export const STAGE3_SCOPES = ["write_merchant_managed_fulfillment_orders", "write_shipping"] as const;
 
-/** Тип фонового завдання → ключ JOB (для перекладу shopify.jobs.type.<ключ>); невідомий тип → null. */
-function jobTypeKey(type: string): string | null {
-  return Object.entries(JOB).find(([, value]) => value === type)?.[0] ?? null;
+/**
+ * Реєстри типів фонових завдань → ключ перекладу shopify.jobs.type.<ключ>: етапи 2–5 (JOB) — <ключ JOB>, склад етапу 5 —
+ * inventory.<ключ>, фінанси й курси етапу 6 — finance.<ключ>.
+ */
+const JOB_LABEL_REGISTRIES: ReadonlyArray<readonly [string, Readonly<Record<string, string>>]> = [
+  ["", JOB],
+  ["inventory.", INVENTORY_SYNC_JOB],
+  ["finance.", FINANCE_JOB],
+];
+
+/** Тип фонового завдання → ключ перекладу (shopify.jobs.type.<ключ>); невідомий тип → null (показується технічна назва). */
+export function jobTypeKey(type: string): string | null {
+  for (const [prefix, registry] of JOB_LABEL_REGISTRIES) {
+    const key = Object.entries(registry).find(([, value]) => value === type)?.[0];
+    if (key) return `${prefix}${key}`;
+  }
+  return null;
 }
 
 /** Стан підключення до Shopify, синхронізації, імпорту і фонової черги (лише власник). */

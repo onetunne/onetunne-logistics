@@ -12,6 +12,7 @@ import { ActionBanner, type ActionResult } from "~/components/action-banner";
 import { useHref } from "~/components/shell";
 import type { ProductionBatchStatus } from "~/db/schema";
 import { can } from "~/domain/permissions";
+import { canFinance } from "~/modules/finance/core/access.server";
 import { useLocale, useT, type TFunction } from "~/i18n";
 import { formatDate, formatDateTime, formatNumber } from "~/lib/format";
 import type { Locale } from "~/i18n/types";
@@ -104,7 +105,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   if (!can(ctx.actor, "warehouse.view")) throw new Response("Forbidden", { status: 403 });
   const url = new URL(request.url);
   const batchId = params.batchId ?? "";
-  const includeCosts = can(ctx.actor, "finance.view");
+  const includeCosts = canFinance(ctx.actor, "view");
   const canManage = can(ctx.actor, "production.manage");
   const canReceive = can(ctx.actor, "warehouse.receive");
   const today = kyivDate(ctx.now());
@@ -187,7 +188,7 @@ function parseVersion(form: FormData): number {
 
 /** Поля форми партії → BatchInput. Ціни — лише для finance.view (інакше поля ігноруються, ціни не змінюються). */
 async function batchInputFromForm(ctx: ServiceContext, form: FormData): Promise<BatchInput> {
-  const includeCosts = can(ctx.actor, "finance.view");
+  const includeCosts = canFinance(ctx.actor, "view");
   const variantIds = [...new Set([...form.keys()].filter((k) => k.startsWith("qty.")).map((k) => k.slice(4).toLowerCase()))].filter((id) =>
     UUID_RE.test(id),
   );

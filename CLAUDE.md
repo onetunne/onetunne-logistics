@@ -41,6 +41,8 @@ app/
     packing/      етап 5: черга пакування, сканування, «Запаковано», друк, лист комплектації, список передачі
     warehouse/    етап 5: операції складу (надходження, брак, інвентаризація), команди для Telegram/ШІ
     warehouse-analytics/ етап 5: аналітика складу, прогноз і рекомендації партій, CSV-експорт
+    finance/ fx/ costing/ finance-sync/ order-finance/ shipping-costs/ finance-import/ expenses/ partners/ returns/
+    finance-analytics/ finance-reports/  етап 6 (карта й правила — «Етап 6»)
   integrations/   адаптери зовнішніх API за інтерфейсами
     carriers/     CarrierAdapter + тестовий перевізник (sandbox) + заглушка Nova Global
     shopify/      ShopifyGateway (демо-шлюз нічого не надсилає; робочий — етап 2)
@@ -79,6 +81,9 @@ tests/            unit + інтеграційні тести (PGlite)
   місцевих номерів (неоднозначність → менеджер).
   Ресурсні маршрути (без компонента) перевіряють Origin самі (`isSameOrigin`).
 - Помилки логуються без тексту SQL і параметрів (`redact` для Error).
+- Збій запуску середовища (демо/робочого): база закривається, повтор — із затримкою 5 с … 5 хв (`initRuntimeWithBackoff`,
+  `db/client.server.ts`), а не на кожен запит; журнал `demo.runtime_failed` / `production.runtime_failed` — лише
+  тип/код/крок, без тексту помилки. Обробник черги (`ensureJobWorker`) повторює старт так само.
 
 ## Команди
 - `npm run dev` — розробка (демо: `DEMO_MODE=true` у `.env`).
@@ -172,7 +177,7 @@ tests/            unit + інтеграційні тести (PGlite)
   «Шаблони комплектації» (`/warehouse/kits`); пункт меню «Комплектація» — черга пакування.
 - Виробництво (`modules/production/`): planned → in_production → partially_received → received → closed / cancelled (CAS за
   `version`); часткові надходження з браком (`receiveProduction`); номер `PB-<рік за Києвом>-NNNN` під `pg_advisory_xact_lock`
-  року; собівартість — `batchCostSummary` (calc.ts, BigInt через `app/lib/money.ts`), лише `finance.view`; статистика — stats.ts.
+  року; собівартість — `batchCostSummary` (calc.ts, BigInt через `app/lib/money.ts`), лише `finance.view`; статистика — stats.ts (собівартість отриманого — `batchReceiptTargets` етапу 6, те саме джерело, що «Партії»).
 - Аналітика (`modules/warehouse-analytics/`): `calc.ts` (швидкість, днів запасу, ризик, рекомендація), `queries.server.ts`
   (`computeWarehouseAnalytics`; `loadRecommendationSummary` — головна); CSV `export.server.ts`, набір `production` — лише
   `finance.view` (`EXPORT_DATASET_PERMISSIONS`). Без персональних даних.
@@ -185,6 +190,58 @@ tests/            unit + інтеграційні тести (PGlite)
   (db/seed/demo-history.server.ts); кінцеві залишки ті самі, `initializeInventory` не змінено — docs/stage5-design.md §13.
 - Тести: `tests/stage5`, `tests/pages` (PGlite; PostgreSQL — `TEST_DATABASE_URL`, тести блокувань лише там); імітація
   Admin API — `tests/stage5/inventory-sync-fixtures.ts`. E2E — `npm run test:e2e:stage5`, лише демо.
+
+## Етап 6 (фінанси й аналітика) — РЕАЛІЗОВАНО (кроки S1–S5, доопрацювання S5c і S5d; повний прогін і E2E після S5 — §24.3); PR #6 (S6) без об'єднання
+- ПЕРШИМ прочитай `DEVELOPMENT_CHECKPOINT.md` (стан, відкриті питання, наступний крок, як відновити роботу).
+  Гілка `claude/stage-6-finance-analytics`. До етапу 7 — лише з дозволу власника. Стан за пакетами — `docs/stage6-design.md`
+  §24; перевірка власником — `docs/stage6-testing.md`; E2E — `npm run test:e2e:stage6` (лише демо, скидає демо-дані; частини — `E2E_ONLY=…,s5d`).
+- Карта модулів: `finance/core` (журнал, ключі, доступ `requireFinance`/`canFinance`, блокування, знімки, реєстр F8
+  `contracts.ts`), `finance/periods` (закриття місяця, чек-лист), `fx` (`rateFor` — єдине джерело курсів; НБУ —
+  `fx.nbuEnabled`, типово вимкнено), `costing` (оцінка запасів), `finance-sync` (факти Shopify, RC1–RC5),
+  `order-finance` (`syncOrderFinance` — прибуток замовлення), `shipping-costs` + `finance-import` (оцінки перевізника,
+  імпорт рахунків XLSX/CSV), `expenses`, `partners`, `returns`, `finance-analytics` (P&L, панель, аналітика,
+  `buildReportData`), `finance-reports` (знімки, експорт, команди для Telegram, набір для ШІ — `docs/finance-readiness.md`;
+  новий набір / команда / поле → рядок там, тест `tests/stage6/reports/readiness-docs.test.ts`). Демо —
+  `db/seed/demo-finance.server.ts` + `demo-finance-data.ts` (M2 закривається справжнім `closeMonth`; у Vitest — лише з
+  `OT_DEMO_FINANCE_SEED=1`).
+- Джерело правил — `docs/stage6-design.md` (дуже довгі рядки: `grep -n '^#'`, `sed -n`); «МАЄ/НІКОЛИ» — обов'язкові й
+  покриваються тестами. Звіти раундів (точні API, ключі, відхилення) — `docs/stage6-handoffs/` (README там).
+- Робота пакетами з суворою власністю файлів (`docs/stage6-handoffs/work-packages.json`, §21): R0 WP0 → R1 (WP0-UI,
+  WP1, WP2, WP3, WP6, WP7, WP9, WP12a) → CI1 → R2 WP4 → CI2 → R3 WP5 → R4 WP8 → R5 WP10 → R6 WP11 → R7 WP12b → огляди §20.7.
+- Інваріанти: журнал `finance_entries` змінюється лише через `postEntries`/сторно (F2, ключі `<base>:g<n>`, ніколи UPDATE
+  сум); внутрішні функції запису (F8) не перевіряють актора й не повертають гроші — реєстр
+  `app/modules/finance/core/contracts.ts` (`INTERNAL_POSTING_FUNCTIONS`, `INTERNAL_ONLY_MODULES`, `INTERNAL_JOB_MODULES`),
+  сторінки/маршрути/команди їх не імпортують (тест access-scanner); сервіси читання/керування — `requireFinance` першим
+  рядком; фінанси — лише власник (`finance.view`/`finance.manage`), працівник отримує `null`/403.
+- Відсутні гроші НІКОЛИ не стають 0 (стани actual/partial/forecast/missing/zero_confirmed/not_applicable); прогноз і факт —
+  окремі числа («≈ Прогноз»); «Чистий прибуток» — лише для закритого місяця з усіма витратами.
+- Порядок блокувань §17.8/F10: замовлення → … → FINO; цикл по кількох замовленнях в одній транзакції — спершу
+  `lockFinanceOrders` (або `syncOrderFinanceMany`), ніколи новий FINO після синхронізації замовлення; щонайбільше один
+  `flushValuationResults` з наслідками для замовлень на транзакцію (`revalueBatchLinesInternal(..., {collect})`).
+- Одне джерело витрати (CI2): комісії — лише `order-finance/fee-coverage.ts` (на пару шлюз × вид); частка суми періоду,
+  що застаріла (`stale_share`), показується «немає даних — очікує перерозподілу» раніше за будь-який факт; факт доставки
+  — рядок діючого документа, що проводить (WP4 `active`+`hasActual` = WP6 `sourceFactExists`). Правила для WP5 і далі —
+  `docs/stage6-handoffs/ci2/CI2-fix2.md`, розділ B.
+- Оплата й дата оплати — лише за `order-finance/counted-transactions.ts` / `sqlPaymentDate(…, {orderTest, includeTestOrders})`
+  (крім RC2); накладна Recipient з рядком рахунку — факт магазину, не `not_applicable` (`shopCost`, S5c, R4-13).
+- Тести, що запускають справжній WP4, не вставляють `order_finance`/прогнози вручну — шаблон `realOrder`/`ensureFeeRule`
+  (`tests/stage6/expenses/helpers.ts`), золоті випадки — проти еталонної моделі `tests/stage6/reference/model`.
+- Збірка паралельно з іншими виконавцями — `flock /tmp/stage6-build.lock npm run build`. Тести PostgreSQL —
+  `service postgresql start`, `TEST_DATABASE_URL=<локальний PostgreSQL>` (у кожного файлу власна тимчасова база).
+- Закриті місяці читаються лише з остаточних знімків (`saveReportSnapshot`, версії; не перераховуються); «Чистий
+  прибуток» — лише через `profitLabelFor` (`finance/core/profit-label.ts`; закритий місяць із `net_profit_eligible`).
+  Нова фінансова сторінка/маршрут — `requireFinanceOr403` у loader і action (тест I11 обходить усі маршрути
+  `app/routes.ts`). Панель «Фінанси» — бюджет
+  запитів < 80 (`tests/stage6/analytics/perf-pg.test.ts`, зараз ≈ 71 «Цей місяць» / 64 «Цей рік»; `CLOSABILITY_CHECKS = 2`,
+  кожна перевірка чек-листа на панелі ≈ +12 запитів, `computeChecklistFacts` — 11): нові запити — лише з оптимізацією.
+- Shopify: нових scope немає, фінанси лише читають. Демо-PGlite (файлова) — `shared_buffers=32MB`; `render.yaml` не
+  змінювати (рекомендація `NODE_OPTIONS=--max-old-space-size=192` — у README).
+- S5 (`docs/stage6-handoffs/s5/`, §21.5): тестові транзакції — одне правило `order-finance/counted-transactions.ts` (SQL —
+  `sqlCountedTransaction`); ручний курс у закритому місяці — лише ДОДАТИ на дату без жодного курсу, з причиною (FIOP
+  `fx-rate-closed:<CUR>`); `loadProductionStats(…, { actor })` — `canFinance`, не `includeCosts`; рядок партнера — FOR NO KEY
+  UPDATE; експорт XLSX ≤ 10 000 рядків, CSV ≤ 50 000, по одному (`withExportSlot`); `jobs.last_error` — лише `jobErrorMessage`
+  (без SQL/параметрів); PostgreSQL — `jit=off` у параметрі `options` кожного з'єднання (`postgresStartupOptions`).
+- Нічого з етапу 6 не перевірено на реальному Shopify, НБУ, Nova Post чи основному магазині.
 
 ## Нотатки для наступних етапів
 - Етап 2: Dev Dashboard → Custom Distribution, `shopify app config link`, мінімальні scopes (план у `shopify.app.toml`),

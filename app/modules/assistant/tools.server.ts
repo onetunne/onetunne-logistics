@@ -2,8 +2,11 @@
  * Інструменти майбутнього ШІ-асистента (REQUIREMENTS §10) і їх виконавець.
  *
  * РЕАЛІЗОВАНО: типізований реєстр інструментів поверх наявних сервісів + виконавець з перевірками.
- * НЕ РЕАЛІЗОВАНО: мовна модель (виклики надходять лише з коду/тестів), чат-інтерфейс, бюджет/ліміти запитів,
- * фінансові інструменти. Етап 5: інструменти складу warehouse_* — з команд складу (WAREHOUSE_TOOLS нижче).
+ * НЕ РЕАЛІЗОВАНО: мовна модель (виклики надходять лише з коду/тестів), чат-інтерфейс, бюджет/ліміти запитів.
+ * Етап 5: інструменти складу warehouse_* — з команд складу (WAREHOUSE_TOOLS нижче). Етап 6: фінансові інструменти
+ * лише для ЧИТАННЯ власником (FINANCE_TOOLS: фінансові команди з тими самими назвами + finance_dataset; risk "read",
+ * дозвіл finance.view — лише роль owner через isToolAllowedFor); risk "financial" — для операцій, що рухають гроші
+ * (у етапі 6 їх немає).
  *
  * Принципи (див. app/integrations/llm/types.ts, docs/ai-whatsapp-readiness.md):
  * - Модель лише ПРОПОНУЄ виклик. Сервер перевіряє: схему (zod), дозвіл актора (requirePermission),
@@ -11,7 +14,8 @@
  * - Асистент діє ВІД ІМЕНІ користувача, який до нього звертається (ctx.actor), і не має більших прав.
  * - Сервіси нижче (updateOrderData, createWaybill, …) повторно перевіряють дозволи й стани — інструменти
  *   не обходять жодних правил (оптимістичне блокування, одна активна накладна, compare-and-set).
- * - Результати мінімізовані: без сум/фінансів, адреса й контакти — лише на явний запит (includeAddress/includeContact).
+ * - Результати мінімізовані: без сум/фінансів (фінанси — лише FINANCE_TOOLS власника), адреса й контакти — лише на явний
+ *   запит (includeAddress/includeContact).
  *   Значення, введені клієнтом, позначені `untrusted: true` — при передачі моделі їх обгортають markUntrusted().
  */
 import { and, count, desc, eq, sql, type SQL } from "drizzle-orm";
@@ -56,6 +60,8 @@ import { redactText } from "~/modules/privacy/redact";
 import { getSetting } from "~/modules/settings/settings.server";
 import { isReissuable, reissueWaybill } from "~/modules/shipments/reissue.server";
 import { WAREHOUSE_COMMANDS } from "~/modules/warehouse/commands.server";
+import { buildFinanceAnalystDataset, defaultAnalystPeriod, FINANCE_ANALYST_MAX_DAYS } from "~/modules/finance-reports/analyst.server";
+import { FINANCE_COMMANDS, financePeriodSchema, resolveFinancePeriod, runFinanceCommand } from "~/modules/finance-reports/commands.server";
 import { cancelWaybill, createWaybill, findActiveShipment } from "~/modules/shipments/waybill.server";
 import { validateOrder } from "~/modules/validation";
 import { SHIPPING_FIELDS } from "~/modules/validation/types";
@@ -613,10 +619,6 @@ const reissueWaybillTool = defineTool({
 });
 
 /**
- * Інструменти поточного етапу. Фінансових інструментів немає (§10: працівник не отримує фінансів навіть через ШІ;
- * для власника — пізніше, з risk "financial" і дозволом finance.view).
- */
-/**
  * Етап 5: команди складу (modules/warehouse/commands.server.ts) як інструменти асистента — `warehouse_<команда>`.
  * Ті самі схеми, дозволи й обробники, що й для майбутнього Telegram-бота; правила виконавця нижче (дозволи,
  * підтвердження за режимом, глобальна пауза, журнал) діють так само, як для інструментів замовлень. Зміни
@@ -640,6 +642,63 @@ const WAREHOUSE_TOOLS: AnyAssistantTool[] = [...WAREHOUSE_COMMANDS.values()].map
   }),
 );
 
+/**
+ * Етап 6 (docs/stage6-design.md §13.4): фінансові команди (modules/finance-reports/commands.server.ts) як інструменти з
+ * ТИМИ САМИМИ назвами + `finance_dataset` (набір для ШІ-аналітика, FinanceAnalystDatasetV1). Усі — `risk: "read"`,
+ * `requiredPermission: "finance.view"`: finance.view — дозвіл лише власника (OWNER_ONLY_PERMISSIONS), тож
+ * isToolAllowedFor не показує й не виконує їх для працівника — і для підробленого працівника з дозволом (роль staff).
+ * Читання — без підтвердження. Виконання йде через runFinanceCommand (requireFinance, аудит `finance.command_executed`
+ * {command, via: "assistant"} без сум); помилки команди — DomainError (status "error" виконавця).
+ */
+function financeOutcomeData(outcome: Awaited<ReturnType<typeof runFinanceCommand>>): unknown {
+  if (outcome.status === "ok") return outcome.data;
+  if (outcome.status === "error") throw new DomainError(outcome.code, 400, outcome.params);
+  if (outcome.status === "refused" && outcome.reason === "forbidden") throw new ForbiddenError(outcome.permission ?? "finance.view");
+  throw new DomainError("financeCommands.refused.invalidInput", 400);
+}
+
+const FINANCE_COMMAND_TOOLS: AnyAssistantTool[] = [...FINANCE_COMMANDS.values()].map((command) =>
+  defineTool({
+    name: command.name,
+    description: command.description,
+    input: command.input,
+    requiredPermission: command.permission,
+    risk: "read",
+    requiresConfirmation: false,
+    handler: async (ctx, input) => financeOutcomeData(await runFinanceCommand(ctx, command.name, input, { via: "assistant" })),
+  }),
+);
+
+const financeDatasetTool = defineTool({
+  name: "finance_dataset",
+  description:
+    "Finance dataset for analysis (FinanceAnalystDatasetV1): P&L rows (actual and forecast separately, explicit states), " +
+    "completeness, buckets, products (SKU, model, colour, collections, units), countries (ISO), partners (codes only), " +
+    "shipping, returns (counts, reasons), top 20 orders (number, country, profit, margin), exchange rates used (row id and " +
+    `version), limitation codes. Decimal strings; missing values are null with a state, never 0. At most ${FINANCE_ANALYST_MAX_DAYS} days. ` +
+    "No names, e-mails, phones, addresses, notes, waybill numbers or partner names.",
+  input: z
+    .object({
+      period: financePeriodSchema.optional(),
+      granularity: z.enum(["day", "week", "month"]).optional().describe("Bucket size; default — day."),
+      currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).optional().describe("Display currency; default — the reporting currency."),
+    })
+    .strict(),
+  requiredPermission: "finance.view",
+  risk: "read",
+  requiresConfirmation: false,
+  async handler(ctx, input) {
+    const range = input.period ? resolveFinancePeriod(input.period, defaultAnalystPeriod(ctx.now()).to) : defaultAnalystPeriod(ctx.now());
+    const data = await buildFinanceAnalystDataset(ctx, { ...range, granularity: input.granularity, currency: input.currency ?? null });
+    await writeAudit(ctx.db, ctx.actor, "finance.command_executed", { type: "finance_command" }, { command: "finance_dataset", via: "assistant" });
+    return data;
+  },
+});
+
+
+/** Фінансові інструменти (лише читання, лише власник). */
+export const FINANCE_TOOLS: readonly AnyAssistantTool[] = [...FINANCE_COMMAND_TOOLS, financeDatasetTool];
+
 export const ASSISTANT_TOOLS: AssistantToolRegistry = createToolRegistry([
   findOrders,
   getOrder,
@@ -651,6 +710,7 @@ export const ASSISTANT_TOOLS: AssistantToolRegistry = createToolRegistry([
   cancelWaybillTool,
   reissueWaybillTool,
   ...WAREHOUSE_TOOLS,
+  ...FINANCE_TOOLS,
 ]);
 
 // ---------------------------------------------------------------------------

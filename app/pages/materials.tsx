@@ -13,6 +13,7 @@ import { useHref } from "~/components/shell";
 import type { MaterialUnit, PackagingMaterialKind } from "~/db/schema";
 import { MATERIAL_KINDS, UNITS } from "~/modules/packaging/constants";
 import { can, requirePermission } from "~/domain/permissions";
+import { canFinance } from "~/modules/finance/core/access.server";
 import { hasKey, useLocale, useT, type TFunction } from "~/i18n";
 import { formatMoney, formatNumber, formatWeight } from "~/lib/format";
 import { BOX_KINDS } from "~/modules/packaging/box-selection";
@@ -112,7 +113,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (!can(ctx.actor, "warehouse.view")) forbiddenResponse();
   const params = new URL(request.url).searchParams;
   const filters = parseFilters(params);
-  const includeCosts = can(ctx.actor, "finance.view");
+  const includeCosts = canFinance(ctx.actor, "view");
   const canEdit = can(ctx.actor, "warehouse.adjust");
   const list = await listMaterials(
     ctx.db,
@@ -228,7 +229,7 @@ export async function action({ request }: ActionFunctionArgs): Promise<Materials
         if (lines.length > MAX_STOCK_LINES) break;
       }
       if (lines.length === 0) return { ok: false, intent, error: "packaging.error.stockNoLines" };
-      const withCost = operation === "receive" && can(ctx.actor, "finance.view") && formString(form, "unitCost").trim() !== "";
+      const withCost = operation === "receive" && canFinance(ctx.actor, "view") && formString(form, "unitCost").trim() !== "";
       const r = await applyMaterialStock(ctx, {
         operationId: formString(form, "operationId"),
         operation,

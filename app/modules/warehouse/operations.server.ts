@@ -45,6 +45,7 @@ import { eq, inArray } from "drizzle-orm";
 import type { DbOrTx, Tx } from "~/db/client.server";
 import { inventoryMovements, orders, stockItems, type ShopifySyncState, type StockItemKind } from "~/db/schema";
 import { ForbiddenError, can, requirePermission, type Permission } from "~/domain/permissions";
+import { canFinance } from "~/modules/finance/core/access.server";
 import { DomainError, NotFoundError } from "~/lib/errors";
 import { fromMinor, isDecimalString, toMinor } from "~/lib/money";
 import { writeAudit } from "~/modules/audit/audit.server";
@@ -577,7 +578,7 @@ export async function receiveStock(ctx: ServiceContext, input: ReceiveStockInput
   const reason = assertReason(input.reason, RECEIPT_REASONS);
   let cost: { unitCost: string; costCurrency: string } | null = null;
   if (input.unitCost != null && input.unitCost.trim() !== "") {
-    if (!can(ctx.actor, "finance.view")) throw new ForbiddenError("finance.view");
+    if (!canFinance(ctx.actor, "view")) throw new ForbiddenError("finance.view");
     cost = normalizeUnitCost(input.unitCost, input.costCurrency);
   }
   const restocked = isShopifyRestockReason(reason) && input.restockedInShopify !== false;

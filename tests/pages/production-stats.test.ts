@@ -176,7 +176,7 @@ describe("production statistics: pure helpers", () => {
 
 describe("production statistics: queries and the production page (S5-PROD-STATS)", () => {
   it("90 days: good/defective totals, defect % by model and colour, on-time share; costs only on request", async () => {
-    const s = await loadProductionStats(env.handle.db, { today, period: "90", includeCosts: true });
+    const s = await loadProductionStats(env.handle.db, { today, period: "90", actor: OWNER });
     expect(s.period).toEqual({ key: "90", days: 90, from: addIsoDays(today, -89), to: today });
     expect(s.totals).toEqual({ good: 41, defective: 3, produced: 44, defectRate: 6.8, receipts: 4, batches: 3 });
     expect(s.byModel).toEqual([
@@ -192,15 +192,15 @@ describe("production statistics: queries and the production page (S5-PROD-STATS)
     expect(s.overdueOpen).toBeGreaterThanOrEqual(1);
     // 10×10.00 + 10×20.00 (B1) + 20×5.00 (B2) = 400.00 UAH за 37 якісних одиниць із ціною; B3 — 4 одиниці без ціни.
     expect(s.costs).toEqual({ totals: [{ currency: "UAH", amount: "400.00", goodUnits: 37, perGoodUnit: "10.81" }], unitsWithoutCost: 4 });
-    expect((await loadProductionStats(env.handle.db, { today, period: "90" })).costs).toBeNull();
+    expect((await loadProductionStats(env.handle.db, { today, period: "90", actor: STAFF })).costs).toBeNull();
   });
 
   it("30 days and a year: the period decides which receipts and completed batches count", async () => {
-    const month = await loadProductionStats(env.handle.db, { today, period: "30", includeCosts: true });
+    const month = await loadProductionStats(env.handle.db, { today, period: "30", actor: OWNER });
     expect(month.totals).toMatchObject({ good: 36, defective: 3, receipts: 3 });
     expect(month.timeliness).toMatchObject({ completed: 3, onTime: 1, late: 1, withoutDate: 1 });
     expect(month.costs?.totals).toEqual([{ currency: "UAH", amount: "375.00", goodUnits: 32, perGoodUnit: "11.72" }]);
-    const year = await loadProductionStats(env.handle.db, { today, period: "365" });
+    const year = await loadProductionStats(env.handle.db, { today, period: "365", actor: STAFF });
     expect(year.totals).toMatchObject({ good: 43, defective: 3, batches: 4 });
     expect(year.timeliness).toEqual({ completed: 4, onTime: 2, late: 1, withoutDate: 1, onTimeRate: 66.7 });
   });
@@ -266,10 +266,10 @@ describe("production statistics: queries and the production page (S5-PROD-STATS)
       );
     expect((await receiveAt(-40, late.line(v.bx), 20)).status).toBe("partially_received");
     expect((await receiveAt(-5, late.line(v.wx), 10)).status).toBe("received");
-    const quarter = await loadProductionStats(env.handle.db, { today: base, period: "90" });
+    const quarter = await loadProductionStats(env.handle.db, { today: base, period: "90", actor: STAFF });
     expect(quarter.totals).toMatchObject({ good: 30, defective: 0, receipts: 2, batches: 1 });
     expect(quarter.timeliness).toEqual({ completed: 1, onTime: 0, late: 1, withoutDate: 0, onTimeRate: 0 });
-    const month = await loadProductionStats(env.handle.db, { today: base, period: "30" });
+    const month = await loadProductionStats(env.handle.db, { today: base, period: "30", actor: STAFF });
     expect(month.timeliness).toEqual({ completed: 1, onTime: 0, late: 1, withoutDate: 0, onTimeRate: 0 });
   });
 

@@ -1,12 +1,18 @@
 /**
  * Статистика виробництва за період (сторінка «Виробництво»): отримано якісних і браку, частка браку за моделями й
  * кольорами, частка партій, отриманих вчасно (відносно планової дати готовності), прострочені зараз. Визначення —
- * stats.ts. Собівартість — ЛИШЕ з includeCosts (викликач передає can(actor, "finance.view")): без нього costs = null
- * і жодних сум у результаті немає.
+ * stats.ts. Собівартість вирішує САМ сервіс за актором (огляд S5, R3-07): canFinance(actor, "view") — finance.view І роль
+ * власника (етап 6, §24.4); інакше costs = null і жодних сум у результаті немає. Прапорця викликача немає: майбутній
+ * виклик (команда Telegram / ШІ) не може попросити суми для працівника.
  *
- * Собівартість отриманого — з рухів receipt_production надходжень періоду (unit_cost × (якісні + брак), як модуль
- * виробництва записує планову собівартість одиниці з додатковими витратами партії); гроші — BigInt (lib/money),
- * окремо за валютами. Без даних покупців — лише кількості, моделі й кольори.
+ * Собівартість отриманого (S4b F4) — ПОТОЧНА вартість надходжень періоду з того самого джерела, що «Фінанси →
+ * Собівартість → Партії» (етап 6, docs/stage6-design.md §6.7): ціль кожного руху надходження (batchReceiptTargets —
+ * batchCostSummary().lines[].producedValue, поділена між надходженнями позиції за кількістю якісні + брак), у валюті
+ * партії. Тож після зміни ціни чи додаткових витрат (updateBatchCosts) і закриття партії з недовиготовленим залишком
+ * статистика збігається зі сторінкою собівартості; unit_cost руху (планова собівартість НА МОМЕНТ надходження, не
+ * перераховується — calc.ts) тут не використовується. Без цілі (немає ціни чи валюти, немає руху) — одиниці «без
+ * собівартості», ніколи не 0. Гроші — BigInt (lib/money), окремо за валютами. Без даних покупців — лише кількості,
+ * моделі й кольори.
  */
 import { and, asc, count, eq, gte, inArray, lte } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
@@ -18,7 +24,10 @@ import {
   productionReceipts,
   productVariants,
 } from "~/db/schema";
-import { fromMinor, toMinor } from "~/lib/money";
+import type { Actor } from "~/domain/permissions";
+import { fromMinor } from "~/lib/money";
+import { batchReceiptTargets } from "~/modules/costing/revalue.server";
+import { canFinance } from "~/modules/finance/core/access.server";
 import { inventoryKeys } from "~/modules/inventory/keys";
 import { businessDate, businessDayEnd, businessDayStart } from "~/modules/warehouse/dates";
 import { defectRatePercent, divideMinorHalfUp } from "./calc";
@@ -44,7 +53,7 @@ const KEY_CHUNK = 1000;
 
 export interface ProductionStatsCostTotal {
   currency: string;
-  /** Собівартість отриманих одиниць (якісні + брак) за збереженою собівартістю одиниці. */
+  /** Поточна вартість отриманих одиниць (якісні + брак) — частка вартості партії (як «Собівартість → Партії»). */
   amount: string;
   goodUnits: number;
   /** amount / якісні (округлення до копійки); null — якісних немає. */
@@ -67,14 +76,16 @@ export interface ProductionStats {
   timeliness: TimelinessSummary;
   /** Ще не отримано повністю, а планова дата вже минула (зараз, незалежно від періоду). */
   overdueOpen: number;
-  /** Лише з includeCosts (finance.view); інакше null. */
+  /** Лише для власника з finance.view (canFinance(actor, "view")); інакше null. */
   costs: { totals: ProductionStatsCostTotal[]; unitsWithoutCost: number } | null;
 }
 
 export async function loadProductionStats(
   db: DbOrTx,
-  opts: { today: string; period: StatsPeriodKey; includeCosts?: boolean },
+  opts: { today: string; period: StatsPeriodKey; actor: Actor },
 ): Promise<ProductionStats> {
+  // Собівартість — рішення сервісу (R3-07), не прапорець викликача: підроблений працівник з finance.view — без сум.
+  const includeCosts = canFinance(opts.actor, "view");
   const period = statsPeriod(opts.period, opts.today);
   const inPeriod = and(
     gte(productionReceipts.receivedAt, businessDayStart(period.from)),
@@ -104,7 +115,7 @@ export async function loadProductionStats(
   const batchIds = [...new Set(lines.map((l) => l.batchId))];
   const [timeliness, costs] = await Promise.all([
     loadTimeliness(db, batchIds, period),
-    opts.includeCosts ? loadReceiptCosts(db, lines) : Promise.resolve(null),
+    includeCosts ? loadReceiptCosts(db, lines) : Promise.resolve(null),
   ]);
   return {
     period,
@@ -178,43 +189,50 @@ async function loadTimeliness(db: DbOrTx, candidateIds: readonly string[], perio
   return summarizeTimeliness(values);
 }
 
-/** Собівартість отриманого: рухи receipt_production рядків надходжень періоду (за ключем ідемпотентності). */
+/**
+ * Собівартість отриманого: поточні цілі рухів надходження (batchReceiptTargets — те саме, що переоцінка партії й
+ * сторінка «Собівартість → Партії») для рядків надходжень періоду. Рядок без цілі — одиниці без собівартості.
+ */
 async function loadReceiptCosts(
   db: DbOrTx,
-  lines: ReadonlyArray<{ receiptLineId: string; good: number; defective: number }>,
+  lines: ReadonlyArray<{ receiptLineId: string; batchId: string; good: number; defective: number }>,
 ): Promise<{ totals: ProductionStatsCostTotal[]; unitsWithoutCost: number }> {
+  // Рух надходження кожного рядка (ключ ідемпотентності — за id рядка надходження).
   const keys = lines.map((l) => inventoryKeys.productionReceipt(l.receiptLineId));
-  const movements: Array<{ unitCost: string | null; currency: string | null; good: number; defective: number }> = [];
+  const movementByKey = new Map<string, string>();
   for (let i = 0; i < keys.length; i += KEY_CHUNK) {
-    movements.push(
-      ...(await db
-        .select({
-          unitCost: inventoryMovements.unitCost,
-          currency: inventoryMovements.costCurrency,
-          good: inventoryMovements.onHandDelta,
-          defective: inventoryMovements.defectiveDelta,
-        })
-        .from(inventoryMovements)
-        .where(and(eq(inventoryMovements.type, "receipt_production"), inArray(inventoryMovements.idempotencyKey, keys.slice(i, i + KEY_CHUNK))))),
-    );
+    const rows = await db
+      .select({ id: inventoryMovements.id, key: inventoryMovements.idempotencyKey })
+      .from(inventoryMovements)
+      .where(and(eq(inventoryMovements.type, "receipt_production"), inArray(inventoryMovements.idempotencyKey, keys.slice(i, i + KEY_CHUNK))));
+    for (const r of rows) movementByKey.set(r.key, r.id);
+  }
+  // Поточні цілі рухів надходження партій періоду (у валюті партії).
+  const batchIds = [...new Set(lines.map((l) => l.batchId))].sort();
+  const targetByMovement = new Map<string, { currency: string; minor: bigint }>();
+  for (let i = 0; i < batchIds.length; i += KEY_CHUNK) {
+    const batches = await db.select().from(productionBatches).where(inArray(productionBatches.id, batchIds.slice(i, i + KEY_CHUNK)));
+    for (const batch of batches.sort((a, b) => a.id.localeCompare(b.id))) {
+      const { currency, targets } = await batchReceiptTargets(db, batch);
+      if (!currency) continue;
+      for (const t of targets) targetByMovement.set(t.movementId, { currency, minor: t.target });
+    }
   }
   const byCurrency = new Map<string, { minor: bigint; goodUnits: number }>();
   let unitsWithoutCost = 0;
-  for (const m of movements) {
-    const units = Math.max(0, m.good) + Math.max(0, m.defective);
-    if (!m.unitCost || !m.currency) {
-      unitsWithoutCost += units;
+  for (const l of lines) {
+    const movementId = movementByKey.get(inventoryKeys.productionReceipt(l.receiptLineId));
+    const target = movementId ? targetByMovement.get(movementId) : undefined;
+    if (!target) {
+      // Немає ціни/валюти партії або руху (не мало б бути) — без собівартості, не 0.
+      unitsWithoutCost += l.good + l.defective;
       continue;
     }
-    const acc = byCurrency.get(m.currency) ?? { minor: 0n, goodUnits: 0 };
-    acc.minor += toMinor(m.unitCost) * BigInt(units);
-    acc.goodUnits += Math.max(0, m.good);
-    byCurrency.set(m.currency, acc);
+    const acc = byCurrency.get(target.currency) ?? { minor: 0n, goodUnits: 0 };
+    acc.minor += target.minor;
+    acc.goodUnits += l.good;
+    byCurrency.set(target.currency, acc);
   }
-  // Рядки надходжень без руху (не мало б бути) — без собівартості.
-  const covered = movements.reduce((s, m) => s + Math.max(0, m.good) + Math.max(0, m.defective), 0);
-  const all = lines.reduce((s, l) => s + l.good + l.defective, 0);
-  unitsWithoutCost += Math.max(0, all - covered);
   return {
     totals: [...byCurrency]
       .sort(([a], [b]) => a.localeCompare(b))

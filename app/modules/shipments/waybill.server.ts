@@ -48,6 +48,7 @@ import {
 import { isParcelWeightOwnerVerified, planParcelBox } from "~/modules/packaging/parcel.server";
 import { closePackingOnOrderCancel, openCancelledAfterPackingIssue } from "~/modules/packing/lifecycle.server";
 import { enqueueOrderResync, shopifyLinesPending, type ResyncQueueResult } from "~/modules/shopify-sync/pending-lines.server";
+import { recordCarrierEstimate } from "~/modules/shipping-costs/estimates.server";
 
 function streetParts(address1: string | null | undefined): { street: string | null; building: string | null } {
   const parts = splitStreetAndBuilding(address1);
@@ -596,6 +597,19 @@ async function markCreated(
       })
       .where(and(eq(shipments.id, shipmentId), inArray(shipments.status, ["creating", "unknown"])))
       .returning();
+    // Етап 6 (WP5, docs/stage6-design.md §7.1): «Розрахунок перевізника» з відповіді СТВОРЕННЯ — у тій самій
+    // транзакції, у savepoint (будь-яка помилка оцінки не робить накладну помилкою чи дублікатом). Відновленим за
+    // reference оцінка не записується.
+    if (eventType === "created" && created.reportedCost && row) {
+      await recordCarrierEstimate(tx, {
+        shipmentId,
+        carrierCode: current.carrierCode,
+        reportedCost: created.reportedCost,
+        chargeableWeightGrams: row.chargeableWeightGrams,
+        mode: ctx.mode === "demo" ? "demo" : "production",
+        capturedAt: ctx.now(),
+      });
+    }
     if (order.status === "awaiting_review") await setOrderStatus(tx, order, "waybill_created");
     await addEvent(tx, shipmentId, eventType, null, { waybillNumber: created.waybillNumber });
     await resolveCarrierIssues(tx, current.orderId, ctx.actor.id, eventType);

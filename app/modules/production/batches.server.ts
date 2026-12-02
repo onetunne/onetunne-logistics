@@ -29,8 +29,11 @@ import {
   type ProductionBatchStatus,
 } from "~/db/schema";
 import { can, ForbiddenError, requirePermission, type Actor } from "~/domain/permissions";
+import { canFinance } from "~/modules/finance/core/access.server";
 import { ConflictError, DomainError, NotFoundError } from "~/lib/errors";
 import { writeAudit } from "~/modules/audit/audit.server";
+import { revalueBatchLines, revalueBatchLinesInternal } from "~/modules/costing/revalue.server";
+import { writeFinanceChange } from "~/modules/finance/core/change-log.server";
 import { inventoryKeys } from "~/modules/inventory/keys";
 import { applyMovements, ensureStockItemsForVariants, movementOptionsFor, type MovementInput } from "~/modules/inventory/ledger.server";
 import { getDefaultWarehouse } from "~/modules/inventory/warehouse.server";
@@ -211,7 +214,7 @@ function normalizeBatchInput(input: BatchInput): NormalizedBatchInput {
 /** Поля собівартості — лише finance.view (навіть якщо значення порожнє: очищення — теж зміна). */
 function assertCostPermission(actor: Actor, input: Pick<BatchInput, "extraCost" | "costCurrency" | "lines">): void {
   const touches = input.extraCost !== undefined || input.costCurrency !== undefined || input.lines.some((l) => l.unitCost !== undefined);
-  if (touches && !can(actor, "finance.view")) throw new ForbiddenError("finance.view");
+  if (touches && !canFinance(actor, "view")) throw new ForbiddenError("finance.view");
 }
 
 // ---------------------------------------------------------------------------
@@ -365,7 +368,7 @@ export async function updateBatch(ctx: ServiceContext, batchId: string, expected
   requirePermission(ctx.actor, "production.manage");
   assertCostPermission(ctx.actor, input);
   const n = normalizeBatchInput(input);
-  const touchesCosts = can(ctx.actor, "finance.view") && (n.extraCost !== undefined || n.costCurrency !== undefined || n.lines.some((l) => l.unitCost !== undefined));
+  const touchesCosts = canFinance(ctx.actor, "view") && (n.extraCost !== undefined || n.costCurrency !== undefined || n.lines.some((l) => l.unitCost !== undefined));
 
   return ctx.db.transaction(async (tx) => {
     const batch = await lockBatch(tx, batchId);
@@ -443,7 +446,7 @@ export async function updateBatch(ctx: ServiceContext, batchId: string, expected
 /** Собівартість партії (будь-який стан, крім «Скасовано»): лише власник (production.manage + finance.view). */
 export async function updateBatchCosts(ctx: ServiceContext, batchId: string, expectedVersion: number, input: BatchCostsInput): Promise<{ version: number }> {
   requirePermission(ctx.actor, "production.manage");
-  requirePermission(ctx.actor, "finance.view");
+  if (!canFinance(ctx.actor, "view")) throw new ForbiddenError("finance.view");
   const errors: Record<string, string> = {};
   const extraCost = normalizeMoney(input.extraCost, "extraCost", errors) ?? null;
   const currency = normalizeCurrency(input.costCurrency, errors) ?? null;
@@ -470,8 +473,27 @@ export async function updateBatchCosts(ctx: ServiceContext, batchId: string, exp
       const costCurrency = unitCost === null ? null : currency;
       if (unitCost === l.unitCost && costCurrency === l.costCurrency) continue;
       await tx.update(productionBatchLines).set({ unitCost, costCurrency }).where(eq(productionBatchLines.id, l.id));
+      // Етап 6 (§6.7, §14.4): історія змін собівартості — значення до → після (не лише кількість).
+      await writeFinanceChange(tx, ctx.actor, {
+        entityType: "batch_cost",
+        entityId: batch.id,
+        action: "update",
+        before: { batchId: batch.id, batchLineId: l.id, unitCost: l.unitCost, currency: l.costCurrency, version: batch.version },
+        after: { batchId: batch.id, batchLineId: l.id, unitCost, currency: costCurrency, version: batch.version + 1 },
+      });
+    }
+    if (extraCost !== batch.extraCost || currency !== batch.costCurrency) {
+      await writeFinanceChange(tx, ctx.actor, {
+        entityType: "batch_cost",
+        entityId: batch.id,
+        action: "update",
+        before: { batchId: batch.id, batchLineId: null, extraCost: batch.extraCost, currency: batch.costCurrency, version: batch.version },
+        after: { batchId: batch.id, batchLineId: null, extraCost, currency, version: batch.version + 1 },
+      });
     }
     const updated = await bumpBatch(tx, batch, { extraCost, costCurrency: currency }, ctx.now());
+    // Етап 6 (§6.7): переоцінка вже отриманих одиниць (до залишку / до продажів / до втрат), датою зміни.
+    await revalueBatchLinesInternal(tx, ctx.actor, batch.id, { changeActor: ctx.actor, now: ctx.now() });
     await writeAudit(tx, ctx.actor, "production.costs_updated", { type: "production_batch", id: batch.id }, { lines: lineCosts.size });
     return { version: updated.version };
   });
@@ -544,6 +566,9 @@ export async function closeBatch(ctx: ServiceContext, batchId: string, expectedV
       );
     }
     await bumpBatch(tx, batch, { status: "closed" }, ctx.now());
+    // Етап 6 (§6.7): після закриття оплачується лише виготовлене — ціль рядків змінюється (внутрішня функція, без
+    // перевірки фінансового доступу: закриття — делегований production.manage).
+    await revalueBatchLines(tx, ctx.actor, batch.id);
     const closedUnits = open.reduce((s, l) => s + lineRemaining(q(l)), 0);
     await writeAudit(tx, ctx.actor, "production.batch_closed", { type: "production_batch", id: batch.id }, { lines: open.length, closedUnits });
     return { lines: open.length, closedUnits };
@@ -588,6 +613,7 @@ export async function cancelBatch(ctx: ServiceContext, batchId: string, expected
       releasedUnits = open.reduce((s, l) => s + lineRemaining(q(l)), 0);
     }
     await bumpBatch(tx, batch, { status: "cancelled" }, ctx.now());
+    await revalueBatchLines(tx, ctx.actor, batch.id);
     await writeAudit(tx, ctx.actor, "production.batch_cancelled", { type: "production_batch", id: batch.id }, {
       from: batch.status,
       releasedUnits,

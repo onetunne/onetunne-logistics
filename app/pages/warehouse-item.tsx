@@ -4,6 +4,7 @@ import { ActionBanner, type ActionResult } from "~/components/action-banner";
 import { useCan, useHref } from "~/components/shell";
 import { OrderStatusBadge } from "~/components/status-badge";
 import { can, requirePermission, type Permission } from "~/domain/permissions";
+import { canFinance } from "~/modules/finance/core/access.server";
 import { hasKey, useLocale, useT, type Locale, type TFunction } from "~/i18n";
 import { formatDateTime, formatMoney, formatNumber } from "~/lib/format";
 import type { StockLevelStatus } from "~/modules/inventory/alerts";
@@ -126,7 +127,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   if (!UUID_RE.test(id)) throw new Response("Not Found", { status: 404 });
   const card = await getStockItemCard(ctx.db, id);
   if (!card) throw new Response("Not Found", { status: 404 });
-  const includeCosts = can(ctx.actor, "finance.view");
+  const includeCosts = canFinance(ctx.actor, "view");
   const warehouse = await getDefaultWarehouse(ctx.db);
   const settings = await getSetting(ctx.db, "warehouse");
   const sid = card.stockItemId;

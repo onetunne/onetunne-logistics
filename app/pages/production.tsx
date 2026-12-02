@@ -12,6 +12,7 @@ import { ActionBanner, type ActionResult } from "~/components/action-banner";
 import { useHref } from "~/components/shell";
 import type { ProductionBatchStatus } from "~/db/schema";
 import { can, ForbiddenError, requirePermission } from "~/domain/permissions";
+import { canFinance } from "~/modules/finance/core/access.server";
 import { useLocale, useT } from "~/i18n";
 import { DomainError } from "~/lib/errors";
 import { formatDate, formatIsoDate, formatNumber } from "~/lib/format";
@@ -124,7 +125,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const ctx = await getRequestContext(request);
   if (!can(ctx.actor, "warehouse.view")) throw new Response("Forbidden", { status: 403 });
   const filters = parseFilters(new URL(request.url).searchParams);
-  const includeCosts = can(ctx.actor, "finance.view");
+  const includeCosts = canFinance(ctx.actor, "view");
   const today = kyivDate(ctx.now());
   const query = {
     statuses: statusesOf(filters.tab),
@@ -144,7 +145,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const [options, activeBatches, stats] = await Promise.all([
     listBatchFilterOptions(ctx.db),
     countActiveBatches(ctx.db),
-    loadProductionStats(ctx.db, { today, period: filters.stats, includeCosts }),
+    loadProductionStats(ctx.db, { today, period: filters.stats, actor: ctx.actor }),
   ]);
   const counts = list.statusCounts;
   return {
@@ -585,7 +586,8 @@ export default function ProductionPage() {
 
 /**
  * Статистика виробництва за період: отримано якісних і браку, частка браку за моделями й кольорами, вчасність
- * партій; собівартість — лише з finance.view (costs від сервера, інакше null).
+ * партій; собівартість — лише з finance.view (costs від сервера, інакше null): поточна вартість партій, як «Фінанси →
+ * Собівартість → Партії» (stats.server.ts); без жодної суми — «Немає даних».
  */
 function ProductionStatsCard({ stats, periodHref }: { stats: ProductionStats; periodHref: (key: StatsPeriodKey) => string }) {
   const t = useT();
@@ -666,8 +668,9 @@ function ProductionStatsCard({ stats, periodHref }: { stats: ProductionStats; pe
               {t("production.stats.cost")}
             </Text>
             {stats.costs.totals.length === 0 ? (
+              // Відсутня собівартість — «Немає даних», ніколи не 0.
               <Text variant="body-sm" tone="subdued">
-                —
+                {t("common.noData")}
               </Text>
             ) : (
               stats.costs.totals.map((c) => (
@@ -682,6 +685,9 @@ function ProductionStatsCard({ stats, periodHref }: { stats: ProductionStats; pe
                 {t("production.stats.costMissing", { units: n(stats.costs.unitsWithoutCost) })}
               </Text>
             ) : null}
+            <Text variant="caption" tone="subdued">
+              {t("production.stats.costSource")}
+            </Text>
           </Stack>
         ) : null}
         {totals.produced === 0 ? (

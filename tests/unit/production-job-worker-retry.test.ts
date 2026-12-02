@@ -1,0 +1,188 @@
+/**
+ * Етап 6, крок S4b (F1): фоновий обробник черги, якщо база недоступна під час старту сервера.
+ * Раніше ensureJobWorker викликався один раз (entry.server): збій → обробник не запускався до перезапуску сервера,
+ * хоча після відновлення бази запити й /healthz уже успішні (webhooks накопичувалися в jobs без обробки).
+ * Тепер — повтор із затримкою (5 с, удвічі більша, до 5 хв); цикл обробника запускається рівно один раз.
+ * Мережевих запитів немає: база, Shopify і всі планувальники підмінено.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => ({ openFailures: 0, enqueueFailures: 0 }));
+const close = vi.fn(async () => {});
+const openPostgres = vi.fn(async () => {
+  if (h.openFailures > 0) {
+    h.openFailures -= 1;
+    throw Object.assign(new Error("connect ECONNREFUSED 10.0.0.9:5432 (test)"), { code: "ECONNREFUSED" });
+  }
+  return { db: {} as never, driver: "pg" as const, close };
+});
+const startJobWorker = vi.fn(() => ({ stop() {} }));
+const enqueueWebhookSubscriptionCheck = vi.fn(async () => {
+  if (h.enqueueFailures > 0) {
+    h.enqueueFailures -= 1;
+    throw new Error("Failed query: insert into jobs ... params: secret-ish (test)");
+  }
+});
+const schedules = {
+  scheduleTrackingPoll: vi.fn(async () => {}),
+  ensureInventoryPushSweep: vi.fn(async () => {}),
+  scheduleFullReconcileCheck: vi.fn(async () => {}),
+  scheduleCollectionsSyncCheck: vi.fn(async () => {}),
+  scheduleFulfillmentRefreshCheck: vi.fn(async () => {}),
+  ensureFinanceSchedules: vi.fn(async () => {}),
+};
+
+vi.mock("~/db/client.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/db/client.server")>()),
+  openPostgres,
+}));
+vi.mock("~/db/seed/seed.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/db/seed/seed.server")>()),
+  seedReferenceData: vi.fn(async () => {}),
+}));
+vi.mock("~/lib/env.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/lib/env.server")>()),
+  getEnv: () => ({ DATABASE_URL: "postgres://ot:not-a-secret@db.example.invalid/ot", AUTO_MIGRATE: "false", SHOPIFY_APP_URL: "https://logistics.example.com" }),
+}));
+vi.mock("~/modules/jobs/worker.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/jobs/worker.server")>()),
+  startJobWorker,
+}));
+vi.mock("~/modules/shopify-sync/handlers.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/shopify-sync/handlers.server")>()),
+  createSyncHandlers: vi.fn(() => ({})),
+}));
+vi.mock("~/modules/shopify-sync/webhook-subscriptions.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/shopify-sync/webhook-subscriptions.server")>()),
+  enqueueWebhookSubscriptionCheck,
+}));
+vi.mock("~/modules/tracking/tracking.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/tracking/tracking.server")>()),
+  scheduleTrackingPoll: schedules.scheduleTrackingPoll,
+}));
+vi.mock("~/modules/inventory-sync/schedule.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/inventory-sync/schedule.server")>()),
+  ensureInventoryPushSweep: schedules.ensureInventoryPushSweep,
+  scheduleFullReconcileCheck: schedules.scheduleFullReconcileCheck,
+}));
+vi.mock("~/modules/shopify-sync/collections.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/shopify-sync/collections.server")>()),
+  scheduleCollectionsSyncCheck: schedules.scheduleCollectionsSyncCheck,
+}));
+vi.mock("~/modules/shopify-sync/fulfillment-refresh.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/shopify-sync/fulfillment-refresh.server")>()),
+  scheduleFulfillmentRefreshCheck: schedules.scheduleFulfillmentRefreshCheck,
+}));
+vi.mock("~/modules/finance/jobs.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/finance/jobs.server")>()),
+  ensureFinanceSchedules: schedules.ensureFinanceSchedules,
+}));
+
+const g = globalThis as unknown as { __otProdRuntimeInit?: unknown };
+const T0 = new Date("2026-12-02T10:00:00Z").getTime();
+
+/** Дочекатися ланцюжків промісів після спрацювання таймера (setImmediate не підмінено). */
+async function settle() {
+  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+}
+
+describe("ensureJobWorker: start-up failure", () => {
+  let lines: string[];
+  const logged = (event: string) =>
+    lines.map((l) => JSON.parse(l) as { message: string; data?: Record<string, unknown> }).filter((l) => l.message === event);
+
+  beforeEach(() => {
+    vi.resetModules(); // стан ensureJobWorker (модуль) — новий для кожного тесту
+    g.__otProdRuntimeInit = undefined;
+    h.openFailures = 0;
+    h.enqueueFailures = 0;
+    for (const fn of [openPostgres, close, startJobWorker, enqueueWebhookSubscriptionCheck, ...Object.values(schedules)]) fn.mockClear();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(T0);
+    lines = [];
+    vi.spyOn(console, "error").mockImplementation((line: unknown) => {
+      lines.push(String(line));
+    });
+  });
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    g.__otProdRuntimeInit = undefined;
+  });
+
+  it("database down at boot: retries with backoff and starts the worker once the database is back", async () => {
+    h.openFailures = 2;
+    const { ensureJobWorker } = await import("~/server/production-runtime.server");
+    await ensureJobWorker();
+    expect(startJobWorker).not.toHaveBeenCalled();
+    expect(openPostgres).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    await settle();
+    expect(openPostgres).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(openPostgres).toHaveBeenCalledTimes(2); // друга спроба — через 5 с
+    expect(startJobWorker).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    await settle();
+    expect(openPostgres).toHaveBeenCalledTimes(3); // третя — ще через 10 с, база відновилася
+    expect(startJobWorker).toHaveBeenCalledTimes(1);
+    for (const fn of Object.values(schedules)) expect(fn).toHaveBeenCalledTimes(1);
+
+    // Після успіху повторів немає.
+    await vi.advanceTimersByTimeAsync(600_000);
+    await settle();
+    expect(openPostgres).toHaveBeenCalledTimes(3);
+    expect(startJobWorker).toHaveBeenCalledTimes(1);
+
+    expect(logged("job.worker_start_failed").map((l) => l.data)).toEqual([
+      { errorType: "Error", errorCode: "ECONNREFUSED", attempt: 1, retryInMs: 5_000 },
+      { errorType: "Error", errorCode: "ECONNREFUSED", attempt: 2, retryInMs: 10_000 },
+    ]);
+    expect(lines.join("\n")).not.toContain("10.0.0.9");
+  });
+
+  it("a later start-up step fails: retried, but the worker loop is started exactly once", async () => {
+    h.enqueueFailures = 1;
+    const { ensureJobWorker } = await import("~/server/production-runtime.server");
+    await ensureJobWorker();
+    expect(startJobWorker).toHaveBeenCalledTimes(1);
+    expect(schedules.ensureFinanceSchedules).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await settle();
+    expect(enqueueWebhookSubscriptionCheck).toHaveBeenCalledTimes(2);
+    expect(schedules.ensureFinanceSchedules).toHaveBeenCalledTimes(1);
+    expect(startJobWorker).toHaveBeenCalledTimes(1);
+    expect(openPostgres).toHaveBeenCalledTimes(1);
+    expect(lines.join("\n")).not.toContain("secret-ish");
+  });
+
+  it("an extra call while a retry is pending replaces it: one retry chain, not two", async () => {
+    h.openFailures = 10;
+    const { ensureJobWorker } = await import("~/server/production-runtime.server");
+    await ensureJobWorker(); // спроба 1 (t0) → повтор через 5 с
+    await vi.advanceTimersByTimeAsync(1_000);
+    await ensureJobWorker(); // позачергово (t0+1 с): база у вікні затримки → спроба 2, повтор через 10 с (t0+11 с)
+    expect(openPostgres).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(9_999); // t0+10,999 с: скасований повтор (t0+5 с) не спрацював
+    await settle();
+    expect(openPostgres).toHaveBeenCalledTimes(1);
+    expect(logged("job.worker_start_failed")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(openPostgres).toHaveBeenCalledTimes(2);
+    expect(logged("job.worker_start_failed").map((l) => l.data?.attempt)).toEqual([1, 2, 3]);
+  });
+
+  it("concurrent calls while starting do not start a second worker", async () => {
+    const { ensureJobWorker } = await import("~/server/production-runtime.server");
+    await Promise.all([ensureJobWorker(), ensureJobWorker(), ensureJobWorker()]);
+    await ensureJobWorker();
+    expect(startJobWorker).toHaveBeenCalledTimes(1);
+    expect(logged("job.worker_start_failed")).toHaveLength(0);
+  });
+});

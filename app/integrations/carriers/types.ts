@@ -144,6 +144,25 @@ export interface CreatedShipment {
   waybillNumber: string;
   trackingNumber: string | null;
   createdAt: Date;
+  /**
+   * Етап 6 (WP5, docs/stage6-design.md §7.1): «Розрахунок перевізника, не рахунок» — вартість, яку перевізник повернув
+   * у відповіді на СТВОРЕННЯ (додаткових запитів немає). Необов'язкове: відсутнє / null — оцінки немає. Пошкоджене чи
+   * невідоме значення адаптер не передає (накладна від цього не стає помилкою).
+   */
+  reportedCost?: CarrierReportedCost | null;
+}
+
+/** Етап 6 (WP5): розрахунок вартості перевізника при створенні накладної (прогноз №1, не факт). */
+export interface CarrierReportedCost {
+  /** Десятковий рядок ≥ 0 (2 знаки), напр. "410.00". */
+  amount: string;
+  currency: string;
+  /** Валюти у відповіді немає — взято з налаштувань (напр. novaPost.tariffCurrency), §7.1. */
+  currencyAssumed: boolean;
+  /** Тариф / тип доставки, з яким створено накладну (shipments.service_code), якщо відомий. */
+  serviceCode?: string | null;
+  /** Платник доставки, переданий перевізнику (Sender | Recipient | ThirdPerson), якщо відомий. */
+  payer?: string | null;
 }
 
 export type LookupResult =

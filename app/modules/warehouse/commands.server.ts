@@ -50,6 +50,7 @@ import { can, ForbiddenError, requirePermission, type Actor, type Permission } f
 import { hasKey, makeT, type Locale } from "~/i18n";
 import { formatDecimal, formatIsoDate, formatNumber } from "~/lib/format";
 import { DomainError, NotFoundError } from "~/lib/errors";
+import { sequential } from "~/lib/sequential";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { STOCK_LEVEL_STATUSES, type StockLevelStatus } from "~/modules/inventory/alerts";
 import { inventoryKeys } from "~/modules/inventory/keys";
@@ -472,13 +473,15 @@ async function operationIdOwners(ctx: ServiceContext, operationId: string): Prom
   const manualKey = inventoryKeys.manual(operationId);
   const returnDefectKey = inventoryKeys.manual(operationId, RETURN_DEFECT_KEY_SUFFIX);
   const prefix = `${manualKey}:`;
-  const [movements, receipts] = await Promise.all([
-    ctx.db
-      .select({ key: inventoryMovements.idempotencyKey })
-      .from(inventoryMovements)
-      .where(sql`(${inventoryMovements.idempotencyKey} = ${manualKey} or left(${inventoryMovements.idempotencyKey}, ${prefix.length}) = ${prefix})`)
-      .limit(5),
-    ctx.db.select({ id: productionReceipts.id }).from(productionReceipts).where(eq(productionReceipts.idempotencyKey, operationId)).limit(1),
+  // ctx.db тут — транзакція withOperationLock (один клієнт pg): запити по черзі (sequential), не Promise.all (S5, R8-31).
+  const [movements, receipts] = await sequential([
+    () =>
+      ctx.db
+        .select({ key: inventoryMovements.idempotencyKey })
+        .from(inventoryMovements)
+        .where(sql`(${inventoryMovements.idempotencyKey} = ${manualKey} or left(${inventoryMovements.idempotencyKey}, ${prefix.length}) = ${prefix})`)
+        .limit(5),
+    () => ctx.db.select({ id: productionReceipts.id }).from(productionReceipts).where(eq(productionReceipts.idempotencyKey, operationId)).limit(1),
   ]);
   const out = new Set<"manual" | "material" | "production">();
   for (const m of movements) out.add(m.key === manualKey || m.key === returnDefectKey ? "manual" : "material");
