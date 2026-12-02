@@ -19,6 +19,7 @@
     "test:e2e:stage5": "node scripts/e2e-stage5.mjs",
     "test:e2e:stage6": "node scripts/e2e-stage6.mjs",
     "test:e2e:stage7": "node scripts/e2e-stage7.mjs",
+    "test:e2e:stage8": "node scripts/e2e-stage8.mjs",
     "check": "npm run typecheck && npm run test && npm run build",
     "db:generate": "drizzle-kit generate",
     "sidekick:tools": "node scripts/gen-sidekick-tools.mjs",

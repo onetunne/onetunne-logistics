@@ -50,7 +50,7 @@ describe("stage 5 permissions", () => {
     expect(sectionByPath("picking")).toMatchObject({ implemented: true, permission: "packing.perform" });
     expect(sectionByPath("warehouse")).toMatchObject({ implemented: true, permission: "warehouse.view" });
     expect(sectionByPath("production")).toMatchObject({ implemented: true, permission: "warehouse.view" });
-    expect(SECTIONS).toHaveLength(18);
+    expect(SECTIONS).toHaveLength(19); // етап 8: «Telegram»
   });
 });
 

@@ -2357,13 +2357,18 @@ function IntegrationsSection({ data }: { data: LoaderData }) {
       ),
     },
     {
+      // Етап 8 (S8-3B): бот, прив'язка й сповіщення — на сторінці «Telegram».
       key: "telegram",
       label: t("settings.integrations.telegram"),
       value: (
-        <Status
-          badges={<Badge tone="outline">{t("common.plannedStage", { stage: 8 })}</Badge>}
-          text={t("settings.integrations.telegram.planned")}
-        />
+        <Stack gap={2}>
+          <Status badges={null} text={t("telegramPage.settingsLink.text")} />
+          <div>
+            <Button to={data.mode === "demo" ? "/demo/telegram" : "/app/telegram"} size="sm">
+              {t("telegramPage.settingsLink.open")}
+            </Button>
+          </div>
+        </Stack>
       ),
     },
   ];

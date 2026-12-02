@@ -65,6 +65,10 @@ const pages = (prefix: "demo" | "app") => [
   route("bulk/:kind", "pages/bulk-operation.tsx", { id: `${prefix}-bulk` }),
   route("operations/:operationId", "pages/operation-status.tsx", { id: `${prefix}-operation-status` }),
   ...(prefix === "app" ? [route("sidekick/shipment/:shipmentId", "pages/sidekick-shipment.tsx", { id: "app-sidekick-shipment" })] : []),
+  // Етап 8 (S8-3B, docs/stage8-design.md §11–§12): «Telegram» — підключення бота, прив'язка, облікові записи, сповіщення;
+  // симулятор чату — ЛИШЕ демо (у /app маршруту немає → 404).
+  route("telegram", "pages/telegram.tsx", { id: `${prefix}-telegram` }),
+  ...(prefix === "demo" ? [route("telegram/simulator", "pages/telegram-simulator.tsx", { id: "demo-telegram-simulator" })] : []),
   route(":section", "pages/planned.tsx", { id: `${prefix}-planned` }),
 ];
 
