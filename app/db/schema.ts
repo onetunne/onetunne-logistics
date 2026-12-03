@@ -107,6 +107,24 @@ import {
   type BulkKind,
   type BulkStatus,
 } from "../modules/commands/types";
+import { LOCALES } from "../i18n/types";
+import {
+  ACTION_NAME_SQL,
+  ADDRESS_SQL,
+  CONFIRMATION_STATUSES,
+  CONFIRMATION_TERMINAL_STATUSES,
+  DAILY_REPORT_DAYS,
+  JOURNAL_KINDS,
+  JOURNAL_TARGET_TYPES,
+  LINK_ACTOR_ID_SQL,
+  LINK_STATUSES,
+  MESSENGER_CHANNELS,
+  MESSENGER_OUTCOMES,
+  NOTIFICATION_SOURCES,
+  OUTBOX_KINDS,
+  OUTBOX_STATUSES,
+  REPORT_TIME_SQL,
+} from "../modules/messenger/constants";
 
 const money = (name: string) => numeric(name, { precision: 14, scale: 2 });
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
@@ -2923,5 +2941,294 @@ export const bulkOperationItems = pgTable(
     check("bulk_operation_items_seq_chk", sql`${t.seq} between 1 and ${sql.raw(String(BULK_MAX_ITEMS))}`),
     check("bulk_operation_items_result_chk", sql`(${t.status} = 'pending') = (${t.resultCode} is null)`),
     resultCodeChk("bulk_operation_items_result_code_chk", t.resultCode),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Етап 8: месенджер-бот (Telegram; WhatsApp — у майбутньому), docs/stage8-design.md §4.
+// Без тексту повідомлень і персональних даних у журналі: лише коди, uuid, SHA-256 адреси чату. Адресу чату (Telegram
+// chat id) зберігає лише прив'язка; токен бота — лише змінна середовища TELEGRAM_BOT_TOKEN (у базі його немає).
+// Переліки — app/modules/messenger/constants.ts (зміна переліку = нова міграція).
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * Прив'язка облікового запису месенджера до користувача застосунку (одноразовий код, §5.2). Роль і дозволи НЕ
+ * зберігаються як джерело істини: кожне оновлення відновлює актора за actor_id (resolveStoredActor) з поточними правами.
+ * Одна активна прив'язка на чат і на користувача (часткові унікальні індекси).
+ */
+export const messengerLinks = pgTable(
+  "messenger_links",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    channel: text("channel", { enum: MESSENGER_CHANNELS }).notNull(),
+    /** actor.id: "shopify:<sub>" (робочий режим) або "demo-owner" / "demo-staff" (демо). */
+    actorId: text("actor_id").notNull(),
+    /** Роль на момент прив'язки (довідково; поточну визначає resolveStoredActor). */
+    actorRole: text("actor_role", { enum: ACTOR_ROLES }).notNull(),
+    /** Адреса особистого чату каналу (Telegram chat id) або "sim-…" симулятора. НІКОЛИ не пишеться в журнали. */
+    address: text("address").notNull(),
+    /** "@username" або ім'я співробітника в каналі (≤ 64) — лише для списку прив'язок у застосунку. */
+    label: text("label"),
+    locale: text("locale", { enum: LOCALES }).notNull().default("uk"),
+    status: text("status", { enum: LINK_STATUSES }).notNull().default("active"),
+    /** Тип сповіщення → увімкнено (відсутній ключ — типове значення для ролі). */
+    notificationPrefs: jsonb("notification_prefs").$type<Record<string, boolean>>().notNull().default({}),
+    dailyReportTime: text("daily_report_time").notNull().default("21:00"),
+    dailyReportDay: text("daily_report_day", { enum: DAILY_REPORT_DAYS }).notNull().default("today"),
+    /** Бізнес-дата (Київ) останнього надісланого щоденного звіту — щоб не надіслати двічі. */
+    lastDailyReportOn: date("last_daily_report_on"),
+    /** Стан покрокового введення ({ns, step, data}) або null. */
+    state: jsonb("state").$type<Record<string, unknown> | null>(),
+    stateExpiresAt: timestamp("state_expires_at", { withTimezone: true }),
+    version: integer("version").notNull().default(1),
+    linkedAt: timestamp("linked_at", { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    disabledAt: timestamp("disabled_at", { withTimezone: true }),
+    /** actor.id того, хто вимкнув (власник / сам користувач). */
+    disabledBy: text("disabled_by"),
+    unlinkedAt: timestamp("unlinked_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("messenger_links_active_address_uq")
+      .on(t.channel, t.address)
+      .where(sql`${t.status} = 'active'`),
+    uniqueIndex("messenger_links_active_actor_uq")
+      .on(t.channel, t.actorId)
+      .where(sql`${t.status} = 'active'`),
+    index("messenger_links_status_idx").on(t.status),
+    check("messenger_links_channel_chk", sql`${t.channel} in ${inList(MESSENGER_CHANNELS)}`),
+    check("messenger_links_actor_role_chk", sql`${t.actorRole} in ${inList(ACTOR_ROLES)}`),
+    check("messenger_links_actor_id_chk", sql`${t.actorId} ~ ${sql.raw(`'${LINK_ACTOR_ID_SQL}'`)}`),
+    check("messenger_links_address_chk", sql`${t.address} ~ ${sql.raw(`'${ADDRESS_SQL}'`)}`),
+    check("messenger_links_label_chk", sql`${t.label} is null or char_length(${t.label}) between 1 and 64`),
+    check("messenger_links_locale_chk", sql`${t.locale} in ${inList(LOCALES)}`),
+    check("messenger_links_status_chk", sql`${t.status} in ${inList(LINK_STATUSES)}`),
+    check("messenger_links_report_time_chk", sql`${t.dailyReportTime} ~ ${sql.raw(`'${REPORT_TIME_SQL}'`)}`),
+    check("messenger_links_report_day_chk", sql`${t.dailyReportDay} in ${inList(DAILY_REPORT_DAYS)}`),
+    check("messenger_links_disabled_chk", sql`(${t.status} = 'disabled') = (${t.disabledAt} is not null)`),
+    check("messenger_links_unlinked_chk", sql`(${t.status} = 'unlinked') = (${t.unlinkedAt} is not null)`),
+    check("messenger_links_state_chk", sql`(${t.state} is null) = (${t.stateExpiresAt} is null)`),
+    check("messenger_links_version_chk", sql`${t.version} >= 1`),
+  ],
+);
+
+/**
+ * Одноразовий код прив'язки (§5.2): створює сам користувач у застосунку; у базі — лише SHA-256 коду; строк 10 хв;
+ * використати можна один раз; новий код відкликає попередній (не більше одного чинного коду на користувача).
+ */
+export const messengerLinkCodes = pgTable(
+  "messenger_link_codes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    channel: text("channel", { enum: MESSENGER_CHANNELS }).notNull(),
+    actorId: text("actor_id").notNull(),
+    actorRole: text("actor_role", { enum: ACTOR_ROLES }).notNull(),
+    codeSha256: char("code_sha256", { length: 64 }).notNull(),
+    createdAt: createdAt(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    linkId: uuid("link_id").references(() => messengerLinks.id, { onDelete: "set null" }),
+  },
+  (t) => [
+    uniqueIndex("messenger_link_codes_sha_uq").on(t.codeSha256),
+    uniqueIndex("messenger_link_codes_one_open_uq")
+      .on(t.channel, t.actorId)
+      .where(sql`${t.usedAt} is null and ${t.revokedAt} is null`),
+    check("messenger_link_codes_channel_chk", sql`${t.channel} in ${inList(MESSENGER_CHANNELS)}`),
+    check("messenger_link_codes_actor_role_chk", sql`${t.actorRole} in ${inList(ACTOR_ROLES)}`),
+    check("messenger_link_codes_actor_id_chk", sql`${t.actorId} ~ ${sql.raw(`'${LINK_ACTOR_ID_SQL}'`)}`),
+    sha256Chk("messenger_link_codes_sha_chk", t.codeSha256),
+    check("messenger_link_codes_expires_chk", sql`${t.expiresAt} > ${t.createdAt}`),
+    check("messenger_link_codes_used_chk", sql`not (${t.usedAt} is not null and ${t.revokedAt} is not null)`),
+    check("messenger_link_codes_link_chk", sql`(${t.usedAt} is null) or (${t.linkId} is not null)`),
+  ],
+);
+
+/**
+ * Серверне підтвердження дії (§5.4): id — у кнопці; прив'язане до чату (link_id), актора, дії й SHA-256 payload;
+ * строк 10 хв; один перехід pending → executing (CAS за version) — подвійне натискання нічого не повторює.
+ * payload (id + нові значення, напр. індекс) очищується через 24 год після завершення.
+ */
+export const messengerConfirmations = pgTable(
+  "messenger_confirmations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    linkId: uuid("link_id")
+      .notNull()
+      .references(() => messengerLinks.id, { onDelete: "cascade" }),
+    actorId: text("actor_id").notNull(),
+    action: text("action").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+    payloadSha256: char("payload_sha256", { length: 64 }).notNull(),
+    status: text("status", { enum: CONFIRMATION_STATUSES }).notNull().default("pending"),
+    /** Повідомлення з кнопками підтвердження (результат редагує саме його). */
+    messageId: integer("message_id"),
+    resultCode: text("result_code"),
+    version: integer("version").notNull().default(1),
+    createdAt: createdAt(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("messenger_confirmations_link_idx").on(t.linkId, t.status),
+    index("messenger_confirmations_expires_idx").on(t.status, t.expiresAt),
+    check("messenger_confirmations_action_chk", sql`${t.action} ~ ${sql.raw(`'${ACTION_NAME_SQL}'`)}`),
+    check("messenger_confirmations_status_chk", sql`${t.status} in ${inList(CONFIRMATION_STATUSES)}`),
+    sha256Chk("messenger_confirmations_sha_chk", t.payloadSha256),
+    check("messenger_confirmations_expires_chk", sql`${t.expiresAt} > ${t.createdAt}`),
+    check(
+      "messenger_confirmations_finished_chk",
+      sql`(${t.status} in ${inList(CONFIRMATION_TERMINAL_STATUSES)}) = (${t.finishedAt} is not null)`,
+    ),
+    resultCodeChk("messenger_confirmations_result_chk", t.resultCode),
+    check("messenger_confirmations_version_chk", sql`${t.version} >= 1`),
+  ],
+);
+
+/**
+ * Журнал бота (§5.5): рядок на кожне вхідне оновлення, фонову дію й надіслане сповіщення. Без тексту повідомлень,
+ * персональних даних і сум; адреса чату — лише SHA-256 (сторонні чати не зберігаються відкрито). update_id —
+ * дедуплікація оновлень каналу (повтор доставки Telegram не обробляється вдруге). Зберігання — 180 днів.
+ */
+export const messengerJournal = pgTable(
+  "messenger_journal",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+    channel: text("channel", { enum: MESSENGER_CHANNELS }).notNull(),
+    updateId: bigint("update_id", { mode: "number" }),
+    addressSha256: char("address_sha256", { length: 64 }),
+    linkId: uuid("link_id").references(() => messengerLinks.id, { onDelete: "set null" }),
+    actorId: text("actor_id"),
+    actorRole: text("actor_role", { enum: ACTOR_ROLES }),
+    kind: text("kind", { enum: JOURNAL_KINDS }).notNull(),
+    action: text("action").notNull().default("none"),
+    outcome: text("outcome", { enum: MESSENGER_OUTCOMES }).notNull(),
+    targetType: text("target_type", { enum: JOURNAL_TARGET_TYPES }),
+    targetId: uuid("target_id"),
+    durationMs: integer("duration_ms").notNull().default(0),
+  },
+  (t) => [
+    uniqueIndex("messenger_journal_update_uq")
+      .on(t.channel, t.updateId)
+      .where(sql`${t.updateId} is not null`),
+    index("messenger_journal_at_idx").on(t.at),
+    index("messenger_journal_address_idx").on(t.addressSha256, t.at),
+    index("messenger_journal_link_idx").on(t.linkId, t.at),
+    check("messenger_journal_channel_chk", sql`${t.channel} in ${inList(MESSENGER_CHANNELS)}`),
+    sha256Chk("messenger_journal_address_chk", t.addressSha256),
+    check("messenger_journal_actor_role_chk", sql`${t.actorRole} is null or ${t.actorRole} in ${inList(ACTOR_ROLES)}`),
+    check("messenger_journal_actor_chk", sql`(${t.actorId} is null) = (${t.actorRole} is null)`),
+    check("messenger_journal_kind_chk", sql`${t.kind} in ${inList(JOURNAL_KINDS)}`),
+    check("messenger_journal_action_chk", sql`${t.action} ~ ${sql.raw(`'${ACTION_NAME_SQL}'`)}`),
+    check("messenger_journal_outcome_chk", sql`${t.outcome} in ${inList(MESSENGER_OUTCOMES)}`),
+    check(
+      "messenger_journal_target_chk",
+      sql`(${t.targetType} is null) = (${t.targetId} is null) and (${t.targetType} is null or ${t.targetType} in ${inList(JOURNAL_TARGET_TYPES)})`,
+    ),
+    check("messenger_journal_duration_chk", sql`${t.durationMs} >= 0`),
+  ],
+);
+
+/**
+ * Черга вихідних повідомлень (§10): сповіщення й результати фонових дій. payload — структуровані дані без персональних
+ * даних (номери замовлень, коди, лічильники; суми — лише в типах власника). Текст будується під час надсилання мовою
+ * прив'язки. Ключ ідемпотентності (link_id, dedupe_key) — одна подія = одне повідомлення одержувачу.
+ */
+export const messengerOutbox = pgTable(
+  "messenger_outbox",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    channel: text("channel", { enum: MESSENGER_CHANNELS }).notNull(),
+    linkId: uuid("link_id")
+      .notNull()
+      .references(() => messengerLinks.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: OUTBOX_KINDS }).notNull(),
+    dedupeKey: text("dedupe_key").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+    status: text("status", { enum: OUTBOX_STATUSES }).notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: createdAt(),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    errorCode: text("error_code"),
+  },
+  (t) => [
+    uniqueIndex("messenger_outbox_dedupe_uq").on(t.linkId, t.dedupeKey),
+    index("messenger_outbox_pending_idx").on(t.status, t.nextAttemptAt),
+    index("messenger_outbox_created_idx").on(t.createdAt),
+    check("messenger_outbox_channel_chk", sql`${t.channel} in ${inList(MESSENGER_CHANNELS)}`),
+    check("messenger_outbox_kind_chk", sql`${t.kind} in ${inList(OUTBOX_KINDS)}`),
+    check("messenger_outbox_dedupe_chk", sql`char_length(${t.dedupeKey}) between 1 and 200`),
+    check("messenger_outbox_status_chk", sql`${t.status} in ${inList(OUTBOX_STATUSES)}`),
+    check("messenger_outbox_attempts_chk", sql`${t.attempts} >= 0`),
+    check("messenger_outbox_sent_chk", sql`(${t.status} = 'sent') = (${t.sentAt} is not null)`),
+    resultCodeChk("messenger_outbox_error_chk", t.errorCode),
+  ],
+);
+
+/**
+ * Курсори джерел подій для сповіщень (§10.3): час, до якого джерело переглянуто. Кожен прохід перечитує вікно
+ * перекриття (запізнілі коміти), тож подія не губиться; повтор відсікає ключ ідемпотентності черги.
+ */
+export const messengerCursors = pgTable(
+  "messenger_cursors",
+  {
+    source: text("source", { enum: NOTIFICATION_SOURCES }).primaryKey(),
+    cursorAt: timestamp("cursor_at", { withTimezone: true }).notNull(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [check("messenger_cursors_source_chk", sql`${t.source} in ${inList(NOTIFICATION_SOURCES)}`)],
+);
+
+/**
+ * Стан підключення бота каналу (§6.4): ім'я бота з getMe (для посилання прив'язки), адреса вебхука, хто й коли
+ * підключив, останній код помилки. Токен тут НЕ зберігається.
+ */
+export const messengerChannelState = pgTable(
+  "messenger_channel_state",
+  {
+    channel: text("channel", { enum: MESSENGER_CHANNELS }).primaryKey(),
+    botUsername: text("bot_username"),
+    webhookUrl: text("webhook_url"),
+    connectedAt: timestamp("connected_at", { withTimezone: true }),
+    connectedBy: text("connected_by"),
+    lastCheckAt: timestamp("last_check_at", { withTimezone: true }),
+    lastErrorCode: text("last_error_code"),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    check("messenger_channel_state_channel_chk", sql`${t.channel} in ${inList(MESSENGER_CHANNELS)}`),
+    check("messenger_channel_state_username_chk", sql`${t.botUsername} is null or ${t.botUsername} ~ '^[A-Za-z0-9_]{5,64}$'`),
+    resultCodeChk("messenger_channel_state_error_chk", t.lastErrorCode),
+  ],
+);
+
+/**
+ * Демо-симулятор чату (§11): повідомлення вигаданого чату "sim-…" — вхідні й вихідні, у форматі ядра (HTML, кнопки,
+ * опис документа). Лише демо; скидання демо очищає таблицю. У робочому режимі рядків немає.
+ */
+export const messengerSimMessages = pgTable(
+  "messenger_sim_messages",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    address: text("address").notNull(),
+    direction: text("direction").notNull(),
+    /** Номер повідомлення в межах чату (як message_id Telegram) — для редагування й видалення. */
+    messageId: integer("message_id").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    createdAt: createdAt(),
+    editedAt: timestamp("edited_at", { withTimezone: true }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("messenger_sim_messages_msg_uq").on(t.address, t.messageId),
+    index("messenger_sim_messages_address_idx").on(t.address, t.id),
+    check("messenger_sim_messages_address_chk", sql`${t.address} ~ '^sim-[a-z0-9-]{1,40}$'`),
+    check("messenger_sim_messages_direction_chk", sql`${t.direction} in ('in', 'out')`),
+    check("messenger_sim_messages_msg_chk", sql`${t.messageId} >= 1`),
   ],
 );

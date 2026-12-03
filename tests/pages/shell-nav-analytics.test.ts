@@ -93,7 +93,7 @@ describe("navTarget", () => {
     for (const s of SECTIONS.filter((x) => x.key !== "analytics")) {
       expect(navTarget(s, () => true), s.key).toEqual({ path: s.path, planned: !s.implemented });
     }
-    expect(SECTIONS).toHaveLength(18);
+    expect(SECTIONS).toHaveLength(19); // етап 8: «Telegram»
   });
 
   it("navLink: the same rule with basePath for the shell data (Shopify Admin menu) and the layout", () => {

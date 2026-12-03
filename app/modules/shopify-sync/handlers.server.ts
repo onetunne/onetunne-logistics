@@ -8,6 +8,11 @@ import { runTrackingPollJob } from "~/modules/tracking/tracking.server";
 import { createInventorySyncHandlers } from "~/modules/inventory-sync/handlers.server";
 import { createFinanceJobHandlers } from "~/modules/finance/jobs.server";
 import { createBulkJobHandlers } from "~/modules/bulk-operations/jobs.server";
+import { createMessengerJobHandlers } from "~/modules/messenger/jobs.server";
+import type { MessengerTransport } from "~/modules/messenger/types";
+import { createTelegramClient } from "~/integrations/telegram/client.server";
+import { telegramBotToken } from "~/modules/telegram/setup.server";
+import { TelegramTransport } from "~/modules/telegram/transport.server";
 import { logger } from "~/lib/logger.server";
 import {
   markCollectionDeleted,
@@ -209,7 +214,19 @@ export function createSyncHandlers(deps: SyncDeps): JobHandlers {
     ...createFinanceJobHandlers({ db: deps.db, serviceContext: deps.serviceContext, admin: deps.admin }),
     // Етап 7: масові операції (bulk.operation — від імені збереженого актора) і щоденне очищення (commands.purge).
     ...createBulkJobHandlers({ db: deps.db, serviceContext: deps.serviceContext }),
+    // Етап 8: дії Telegram-бота після підтвердження (messenger.action — від імені прив'язаного користувача) і щоденне
+    // очищення таблиць бота (messenger.purge).
+    ...createMessengerJobHandlers({ db: deps.db, baseCtx: deps.serviceContext, transport: telegramJobTransport }),
   };
+}
+
+/**
+ * Етап 8: транспорт Telegram для фонових дій бота — лише з токеном (telegramBotToken: TELEGRAM_BOT_TOKEN без пробілів,
+ * порожній → null; тоді дія завершується «transport_unavailable»). Токен читається під час виконання завдання.
+ */
+function telegramJobTransport(): MessengerTransport | null {
+  const token = telegramBotToken();
+  return token ? new TelegramTransport(createTelegramClient(token)) : null;
 }
 
 export const defaultAdmin = adminClientFor;

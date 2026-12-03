@@ -80,7 +80,7 @@ export type ReissueResult =
 
 export interface ReissueOptions {
   /** Звідки запущено (для журналу; вільного тексту немає — журнал без персональних даних). */
-  trigger?: "order_page" | "shopify_changed";
+  trigger?: "order_page" | "shopify_changed" | "telegram";
 }
 
 /** Чи можна запропонувати «Переоформити» для відправлення (без перевірки дозволів і перевізника). */

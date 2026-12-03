@@ -25,6 +25,8 @@ const PERMISSION_FOR_KEY: Record<SettingsKey, Permission> = {
   tracking: "settings.manage",
   // Етап 5: пороги, передача в Shopify, політика розбіжностей — критичні налаштування власника.
   warehouse: "settings.manage",
+  // Етап 8: політика Telegram-бота (персональні дані, працівники) — лише власник.
+  telegram: "settings.manage",
   // Етап 6: фінанси — лише власник (finance.manage + роль owner; docs/stage6-design.md §5.2, §14.1).
   finance: "finance.manage",
 };

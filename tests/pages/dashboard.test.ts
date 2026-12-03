@@ -58,6 +58,14 @@ describe("dashboard loader", () => {
     expect(data.automation).toEqual({ mode: "semi", globalPause: false });
     expect(data.carrier).toEqual({ displayName: expect.any(String), mode: "test", canCreateShipment: true });
   });
+
+  // Етап 8: фактичний стан Telegram-бота (без токена й підключення — «не підключено»), без адреси вебхука й імені бота.
+  it("shows the actual Telegram bot state, never the webhook address or bot name", async () => {
+    for (const role of ["owner", "staff"] as const) {
+      const data = await load(role);
+      expect(data.telegram).toEqual({ tokenConfigured: false, connected: false });
+    }
+  });
 });
 
 describe("dashboard actions", () => {

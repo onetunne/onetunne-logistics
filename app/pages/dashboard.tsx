@@ -39,6 +39,7 @@ import { loadHomeFinanceWidget, type HomeFinanceWidget } from "~/modules/finance
 import { financeFieldOrNull } from "~/modules/finance/core/access.server";
 import { financeLabelKeys } from "~/modules/finance/core/labels";
 import { formatDateRange } from "~/components/finance/format-ui";
+import { telegramStatus } from "~/modules/telegram/setup.server";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
 import type { RequestContext } from "~/server/types";
@@ -98,10 +99,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
     financeFieldOrNull(ctx, () => loadHomeFinanceWidget(ctx)),
   ]);
   const carrier = ctx.carriers.getDefault();
+  // Етап 8: фактичний стан бота (один запит; без адреси вебхука, імені бота й кодів помилок — їх бачить лише власник на
+  // сторінці «Telegram»).
+  const telegram = await telegramStatus(ctx);
 
   return {
     mode: ctx.mode,
     finance,
+    telegram: { tokenConfigured: telegram.tokenConfigured, connected: telegram.connected },
     kpi:
       counts && canViewOrders
         ? (Object.fromEntries(KPI_STATUSES.map((s) => [s, counts[s]])) as Record<KpiStatus, number>)
@@ -885,8 +890,24 @@ export default function DashboardPage() {
                 label: t("dashboard.integrations.telegram"),
                 value: (
                   <IntegrationStatus
-                    badge={<Badge tone="outline">{t("common.plannedStage", { stage: 8 })}</Badge>}
-                    text={t("dashboard.integrations.telegram.planned")}
+                    badge={
+                      data.telegram.connected ? (
+                        <Badge tone="success">{t("dashboard.integrations.status.connected")}</Badge>
+                      ) : data.telegram.tokenConfigured ? (
+                        <Badge tone="warning">{t("dashboard.integrations.status.waiting")}</Badge>
+                      ) : (
+                        <Badge tone="outline">{t("dashboard.integrations.status.notConnected")}</Badge>
+                      )
+                    }
+                    text={t(
+                      data.telegram.connected
+                        ? "dashboard.integrations.telegram.connected"
+                        : data.telegram.tokenConfigured
+                          ? "dashboard.integrations.telegram.tokenOnly"
+                          : data.mode === "demo"
+                            ? "dashboard.integrations.telegram.demo"
+                            : "dashboard.integrations.telegram.notConnected",
+                    )}
                   />
                 ),
               },

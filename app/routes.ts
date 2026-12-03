@@ -65,6 +65,10 @@ const pages = (prefix: "demo" | "app") => [
   route("bulk/:kind", "pages/bulk-operation.tsx", { id: `${prefix}-bulk` }),
   route("operations/:operationId", "pages/operation-status.tsx", { id: `${prefix}-operation-status` }),
   ...(prefix === "app" ? [route("sidekick/shipment/:shipmentId", "pages/sidekick-shipment.tsx", { id: "app-sidekick-shipment" })] : []),
+  // Етап 8 (S8-3B, docs/stage8-design.md §11–§12): «Telegram» — підключення бота, прив'язка, облікові записи, сповіщення;
+  // симулятор чату — ЛИШЕ демо (у /app маршруту немає → 404).
+  route("telegram", "pages/telegram.tsx", { id: `${prefix}-telegram` }),
+  ...(prefix === "demo" ? [route("telegram/simulator", "pages/telegram-simulator.tsx", { id: "demo-telegram-simulator" })] : []),
   route(":section", "pages/planned.tsx", { id: `${prefix}-planned` }),
 ];
 
@@ -82,6 +86,8 @@ export default [
   // Етап 7: інструменти даних Sidekick (POST/OPTIONS з https://extensions.shopifycdn.com, токен сесії Shopify) — поза
   // макетами /app і /demo; демо-аналога немає (docs/stage7-design.md §4.1).
   route("api/sidekick/tools/:tool", "routes/sidekick-tool.tsx"),
+  // Етап 8 (S8-1B): вебхук Telegram-бота (POST від Telegram, секретний заголовок; docs/stage8-design.md §5.1, §6).
+  route("telegram/webhook", "routes/telegram-webhook.tsx"),
   route("preferences", "routes/preferences.tsx"),
   route("healthz", "routes/healthz.tsx"),
 ] satisfies RouteConfig;

@@ -44,10 +44,13 @@ app/
     finance/ fx/ costing/ finance-sync/ order-finance/ shipping-costs/ finance-import/ expenses/ partners/ returns/
     finance-analytics/ finance-reports/  етап 6 (карта й правила — «Етап 6»)
     commands/ bulk-operations/ knowledge-base/  етап 7: командний шар Sidekick/Telegram, масові операції, довідка («Етап 7»)
+    messenger/    етап 8: ядро бота (канал-незалежне: прив'язка, права, підтвердження, журнал, екрани, сповіщення, розбір фраз)
+    telegram/     етап 8: вебхук і транспорт Telegram, підключення бота («Етап 8»)
   integrations/   адаптери зовнішніх API за інтерфейсами
     carriers/     CarrierAdapter + тестовий перевізник (sandbox) + заглушка Nova Global
     shopify/      ShopifyGateway (демо-шлюз нічого не надсилає; робочий — етап 2)
     llm/ notifications/ messaging/ directories/  — лише інтерфейси (етапи 4–10)
+    telegram/     етап 8: клієнт Bot API (таймаути, 429, маскування токена), secret_token вебхука, межі
   db/             схема Drizzle, клієнти (pg/PGlite), міграції, демо-дані
   server/         контекст запиту, середовища demo/production, cookie, shell
   pages/          сторінки (монтуються двічі: /demo/* і /app/*)
@@ -283,6 +286,55 @@ tests/            unit + інтеграційні тести (PGlite)
   PostgreSQL; `bulk/pg-concurrency`, `commands/budget-pg` — лише PostgreSQL). Новий інструмент → каталог → генератор →
   рядок `docs/sidekick-readiness.md` (тест) і вимір бюджету (`budget-pg`).
 - Нічого з етапу 7 не перевірено на реальному Shopify / Sidekick / App Bridge / Nova Post чи основному магазині.
+
+## Етап 8 (Telegram-бот) — РЕАЛІЗОВАНО локально (S8-0…S8-3, інтеграційний раунд I, фінальний огляд); PR #8 без об'єднання — очікує перевірки власником
+- ПЕРШИМ прочитай `DEVELOPMENT_CHECKPOINT.md`. Гілка `claude/stage-8-telegram-bot` (на гілці етапу 7). Проєкт —
+  `docs/stage8-design.md` (§5 безпека МАЄ/НІКОЛИ, §7 інтерфейс і маршрути, §10 сповіщення, §14 пам'ять і Render, §16 власність
+  файлів, §17 НЕВІДОМО, §18 відхилення й інтеграція); звіти пакетів — `docs/stage8-handoffs/packages/`; дослідження Bot API /
+  Render (факти T…/R…) — `docs/stage8-handoffs/research/`; інструкція власника BotFather → Render —
+  `docs/telegram-bot-setup.md`; перевірка — `docs/stage8-testing.md`; можливості (реалізовано / демо / підготовлено) —
+  `docs/telegram-readiness.md` (нова дія / команда / тип сповіщення → рядок там, тест `tests/stage8/pages/readiness-docs`).
+  Етап 9 — лише з дозволу власника.
+- Де що: `modules/messenger/` — `constants.ts`, `types.ts` (контракт: InboundEnvelope → BotReply / OutAction; ChannelCapabilities —
+  готовність до WhatsApp), `callbacks.ts` (маршрути `ns:verb:args` ≤ 64 байти; лише `NS` / `VERBS`), `core.server.ts`
+  (`processInbound`), `confirm.server.ts`, `links.server.ts`, `policy.server.ts`, `access.server.ts`, `journal.server.ts`,
+  `pump.server.ts` (демо), `screens/*` (реєстри `{orders,warehouse,notify}-registry`), `orders/*`, `documents/invoice-pdf`,
+  `stock/*`, `finance/*`, `interpreter/*` (розбір фраз без ШІ; `speech.ts` / `llm.ts` — лише інтерфейси), `notifications/*`,
+  `simulator/*`; `modules/telegram/` — `webhook.server.ts`, `transport.server.ts`, `setup.server.ts`; `integrations/telegram/`;
+  `routes/telegram-webhook.tsx` (поза /app і /demo); сторінки `pages/telegram.tsx`, `pages/telegram-simulator.tsx` (лише демо).
+- Токен — ЛИШЕ змінна середовища `TELEGRAM_BOT_TOKEN` (ніколи на сторінці, в журналах, у базі, в GitHub); без токена
+  `/telegram/webhook` → 404. Вебхук: 405 → розмір → `X-Telegram-Bot-Api-Secret-Token` ДО читання тіла (401) → JSON → ядро →
+  завжди 200; вимкнений власником бот (`telegram.enabled = false`) — НЕ 404, вирішує ядро.
+- Ядро: дедуплікація `update_id` (журнал) → лише особисті чати → 30 вхідних/хв на чат → політика → прив'язка (одноразовий код
+  16 байт, SHA-256, 10 хв, 5 невдач/год) → актор `resolveStoredActor` з ПОТОЧНИМИ правами (вимкнений працівник —
+  відмова) → екран → журнал `messenger_journal` (без ПД, тексту й сум; 180 днів) → доставка. Права перевіряє СЕРВЕР на кожну
+  дію (`requirePermission` у сервісах); фінанси — лише власник (`ownerOnly` + `requireFinance` першим).
+- НІКОЛИ зміни без підтвердження: створення / переоформлення / скасування накладних, редагування даних, повторна
+  синхронізація, нова партія, приймання — лише через `messenger_confirmations` (CAS pending → executing, 10 хв, повторна
+  перевірка прав і стану); `cf` не будує розбір фраз (`INTERPRETER_ROUTES`), `confirm: false` — лише читання / документи.
+  Довгі дії — завдання `messenger.action` (у демо — одразу). Нова дія — через наявні ідемпотентні сервіси етапів 2–7
+  (без дублювання логіки Shopify, Nova Post, складу й фінансів).
+- Персональні дані (`telegram.personalData`: `on_request` / `off`): лише на явний запит кнопкою в особистому чаті, з
+  `protect_content` і «🙈 Приховати» (і під документами — `OutDocument.buttons`); НІКОЛИ в сповіщеннях, списках, журналах,
+  payload черги (суворі zod-схеми `notifications/payloads.ts`, тест `pii`).
+- Сповіщення: джерела за курсором `messenger_cursors` (перший прохід — без історії) → `messenger_outbox` (ключ дедуплікації на
+  прив'язку) → відправник (SKIP LOCKED, 429, темп Telegram); завдання `messenger.notify` (2 хв) / `messenger.outbox` (30 с) /
+  `messenger.purge` — у `ensureJobWorker`; щоденний фінансовий звіт — лише власнику, `buildLiveReport` + `formatFinanceReportText`.
+- Демо: симулятор (`sim-…`, таблиця `messenger_sim_messages`), «насос» на запитах симулятора; справжнього Telegram у тестах і
+  E2E немає (`fetch` підмінено). Команди: E2E — `npm run test:e2e:stage8` (лише демо, скидає демо-дані; ≤ 24 повідомлень за
+  61 с у чат). Тести — `tests/stage8/{core,telegram,orders,warehouse,finance,interpreter,notifications,pages,integration}`,
+  `migration`, `callbacks` (PGlite і PostgreSQL; `*pg-concurrency` — лише PostgreSQL). Міграція `0015` (таблиці `messenger_*`).
+- Правила фінального огляду (звіти — `docs/stage8-handoffs/review/`, виправлення — `review/fixes/`, §18 «Фінальний огляд»;
+  незначні — `docs/stage8-minor-findings.md`): `w:inv` / `w:lbl` без номера частини — лише перегляд (документи черги — тільки
+  на явний запит); неперевірені оплачені → `w:all:chk` → дія `bulk.revalidate`; перевізник без створення накладних → його
+  пояснення, не «перевірте оплачені»; крок-«запит» стану (`Screen.stateInputKind`) поступається фразі іншого розділу;
+  `/cancel` скасовує й підтвердження; доставність Telegram = токен І підключений бот; тихі години 22:00–08:00 (Київ) — без
+  звуку; нові повідомлення з сумами / розділу «Фінанси» — `protect` (`finance/protect.ts`); дані `order.update_field`
+  очищаються в кінцевому стані підтвердження; `app/uninstalled` → `disableBotOnUninstall`; вебхук демо — `RENDER_EXTERNAL_URL`,
+  демо з токеном без `DEMO_PASSWORD` — керування ботом 403.
+- Пам'ять (демо, `--max-old-space-size=192`): +≈ 15 МіБ на старті проти етапу 7; після E2E — як етап 7 (≈ 394–419 МіБ);
+  `server.mjs` і `render.yaml` не змінювались.
+- Нічого з етапу 8 не перевірено на справжньому Telegram, Render, Shopify, Nova Post чи основному магазині.
 
 ## Нотатки для наступних етапів
 - Етап 2: Dev Dashboard → Custom Distribution, `shopify app config link`, мінімальні scopes (план у `shopify.app.toml`),

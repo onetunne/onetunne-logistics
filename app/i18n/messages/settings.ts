@@ -178,7 +178,6 @@ const messages: MessageModule = {
     "settings.integrations.capability.findByReference": "звірка за reference",
     "settings.integrations.assistant.planned": "Заплановано на етап 7. Ключ не налаштовано, запити до ШІ не надсилаються.",
     "settings.integrations.telegram": "Telegram",
-    "settings.integrations.telegram.planned": "Сповіщення в Telegram — етап 8. Нічого не надсилається.",
 
     // 6. Особисті
     "settings.personal.title": "Особисті налаштування",
@@ -358,7 +357,6 @@ const messages: MessageModule = {
     "settings.integrations.capability.findByReference": "reconciliation by reference",
     "settings.integrations.assistant.planned": "Planned for stage 7. No key is configured; nothing is sent to AI.",
     "settings.integrations.telegram": "Telegram",
-    "settings.integrations.telegram.planned": "Telegram notifications — stage 8. Nothing is sent.",
 
     "settings.personal.title": "Personal settings",
     "settings.personal.body":

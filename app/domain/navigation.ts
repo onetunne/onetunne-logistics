@@ -1,6 +1,6 @@
 import type { Permission } from "./permissions";
 
-/** 18 розділів інтерфейсу. implemented=false → сторінка «Заплановано» без складної логіки. */
+/** 19 розділів інтерфейсу. implemented=false → сторінка «Заплановано» без складної логіки. */
 export interface SectionDef {
   key: string;
   /** Шлях відносно basePath ("" — головна). */
@@ -64,6 +64,9 @@ export const SECTIONS: readonly SectionDef[] = [
   { key: "development", path: "development", implemented: false, stage: 9 },
   { key: "countryRules", path: "country-rules", implemented: true, stage: 4, permission: "orders.view" },
   { key: "staff", path: "staff", implemented: true, stage: 2 },
+  // Етап 8: «Telegram» — кожен користувач прив'язує свій Telegram і налаштовує сповіщення; керування ботом — лише власник
+  // (сервер сторінки app/pages/telegram.tsx).
+  { key: "telegram", path: "telegram", implemented: true, stage: 8 },
   { key: "settings", path: "settings", implemented: true, stage: 1, permission: "settings.view" },
 ];
 

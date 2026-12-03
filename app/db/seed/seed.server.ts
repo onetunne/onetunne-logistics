@@ -4,6 +4,14 @@ import {
   bulkOperationItems,
   bulkOperations,
   commandJournal,
+  messengerChannelState,
+  messengerConfirmations,
+  messengerCursors,
+  messengerJournal,
+  messengerLinkCodes,
+  messengerLinks,
+  messengerOutbox,
+  messengerSimMessages,
   auditLog,
   carrierImportProfiles,
   carrierInvoiceLines,
@@ -431,6 +439,15 @@ export const FINANCE_DEMO_RESET_TABLES = [
 
 /** Таблиці етапів 1–5 для скидання демо (спершу — ті, що посилаються на замовлення, товари й матеріали). */
 export const DEMO_RESET_TABLES = [
+  // Етап 8: бот (прив'язки демо-акторів, підтвердження, черга, журнал, симулятор) — спершу дочірні таблиці.
+  messengerSimMessages,
+  messengerOutbox,
+  messengerConfirmations,
+  messengerJournal,
+  messengerLinkCodes,
+  messengerCursors,
+  messengerChannelState,
+  messengerLinks,
   // Етап 7: елементи посилаються на замовлення й відправлення — спершу вони.
   bulkOperationItems,
   bulkOperations,
