@@ -287,7 +287,7 @@ tests/            unit + інтеграційні тести (PGlite)
   рядок `docs/sidekick-readiness.md` (тест) і вимір бюджету (`budget-pg`).
 - Нічого з етапу 7 не перевірено на реальному Shopify / Sidekick / App Bridge / Nova Post чи основному магазині.
 
-## Етап 8 (Telegram-бот) — РЕАЛІЗОВАНО локально (S8-0…S8-3, інтеграційний раунд I); фінальний огляд і PR #8 — див. DEVELOPMENT_CHECKPOINT.md
+## Етап 8 (Telegram-бот) — РЕАЛІЗОВАНО локально (S8-0…S8-3, інтеграційний раунд I, фінальний огляд); PR #8 без об'єднання — очікує перевірки власником
 - ПЕРШИМ прочитай `DEVELOPMENT_CHECKPOINT.md`. Гілка `claude/stage-8-telegram-bot` (на гілці етапу 7). Проєкт —
   `docs/stage8-design.md` (§5 безпека МАЄ/НІКОЛИ, §7 інтерфейс і маршрути, §10 сповіщення, §14 пам'ять і Render, §16 власність
   файлів, §17 НЕВІДОМО, §18 відхилення й інтеграція); звіти пакетів — `docs/stage8-handoffs/packages/`; дослідження Bot API /
@@ -324,6 +324,14 @@ tests/            unit + інтеграційні тести (PGlite)
   E2E немає (`fetch` підмінено). Команди: E2E — `npm run test:e2e:stage8` (лише демо, скидає демо-дані; ≤ 24 повідомлень за
   61 с у чат). Тести — `tests/stage8/{core,telegram,orders,warehouse,finance,interpreter,notifications,pages,integration}`,
   `migration`, `callbacks` (PGlite і PostgreSQL; `*pg-concurrency` — лише PostgreSQL). Міграція `0015` (таблиці `messenger_*`).
+- Правила фінального огляду (звіти — `docs/stage8-handoffs/review/`, виправлення — `review/fixes/`, §18 «Фінальний огляд»;
+  незначні — `docs/stage8-minor-findings.md`): `w:inv` / `w:lbl` без номера частини — лише перегляд (документи черги — тільки
+  на явний запит); неперевірені оплачені → `w:all:chk` → дія `bulk.revalidate`; перевізник без створення накладних → його
+  пояснення, не «перевірте оплачені»; крок-«запит» стану (`Screen.stateInputKind`) поступається фразі іншого розділу;
+  `/cancel` скасовує й підтвердження; доставність Telegram = токен І підключений бот; тихі години 22:00–08:00 (Київ) — без
+  звуку; нові повідомлення з сумами / розділу «Фінанси» — `protect` (`finance/protect.ts`); дані `order.update_field`
+  очищаються в кінцевому стані підтвердження; `app/uninstalled` → `disableBotOnUninstall`; вебхук демо — `RENDER_EXTERNAL_URL`,
+  демо з токеном без `DEMO_PASSWORD` — керування ботом 403.
 - Пам'ять (демо, `--max-old-space-size=192`): +≈ 15 МіБ на старті проти етапу 7; після E2E — як етап 7 (≈ 394–419 МіБ);
   `server.mjs` і `render.yaml` не змінювались.
 - Нічого з етапу 8 не перевірено на справжньому Telegram, Render, Shopify, Nova Post чи основному магазині.
