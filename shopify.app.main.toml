@@ -1,0 +1,24 @@
+# Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
+
+client_id = "3df36a3d3f36b84b2c5428ae57338667"
+name = "ONE TUNNE Logistics"
+application_url = "https://onetunne-logistics-shopify-test.onrender.com/"
+embedded = true
+
+[webhooks]
+api_version = "2026-10"
+
+[access_scopes]
+# Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
+scopes = "write_orders,read_products,read_inventory"
+optional_scopes = [ ]
+use_legacy_install_flow = false
+
+[auth]
+redirect_urls = [
+  "https://onetunne-logistics-shopify-test.onrender.com/auth/callback"
+]
+
+# Етап 7: розширення Sidekick (extensions/ot-sidekick-*); той самий рядок, що в shopify.app.toml.
+[sidekick]
+extensions_summary = "Search and check ONE TUNNE Logistics orders, waybills, shipment tracking, order problems, delays, packing queue, stock, packaging materials, production batches and restock advice; finance figures for the store owner; how-to help. Open pages to create waybills in bulk, edit one waybill and print packing slips or customs invoices, where the merchant confirms."
