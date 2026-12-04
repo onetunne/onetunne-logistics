@@ -9,6 +9,7 @@ api_version = "2026-10"
 [[extensions]]
 name = "ONE TUNNE Logistics data"
 handle = "ot-sidekick-data"
+uid = "2e5a5bf4-7c69-aa29-af60-aeefeb09f1251feaa558"
 type = "ui_extension"
 description = "Read-only ONE TUNNE Logistics data for the store's order operations: orders by status, country, problem or delay; one order's status, problems and waybill state; open order problems; shipment and tracking overview; dry runs and progress of bulk waybill, re-check, re-sync and print operations; packing queue; stock, materials and production batches; restock advice; finance figures for the store owner; how-to help articles. No customer personal data."
 

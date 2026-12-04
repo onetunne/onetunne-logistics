@@ -7,12 +7,9 @@
       "type": "object",
       "properties": {
         "status": {
-          "description": "Order status codes (any of).",
-          "minItems": 1,
-          "maxItems": 5,
+          "description": "Any of.",
           "type": "array",
           "items": {
-            "type": "string",
             "enum": [
               "paid",
               "awaiting_review",
@@ -32,38 +29,21 @@
         },
         "country": {
           "type": "string",
-          "pattern": "^[A-Za-z]{2}$",
-          "description": "Destination country, ISO 3166-1 alpha-2, e.g. DE."
-        },
-        "problemCategory": {
-          "type": "string",
-          "enum": [
-            "address",
-            "phone",
-            "contact",
-            "customs",
-            "carrier",
-            "shopify",
-            "delivery",
-            "warehouse",
-            "other"
-          ]
+          "description": "ISO alpha-2, e.g. DE."
         },
         "problemCode": {
           "description": "Open problem code, e.g. POSTAL_CODE_MISSING.",
-          "type": "string",
-          "pattern": "^[A-Z][A-Z0-9_]{2,63}$"
+          "type": "string"
         },
         "hasProblems": {
-          "description": "true - only with open problems; false - only without.",
+          "description": "Has open problems.",
           "type": "boolean"
         },
         "noWaybill": {
-          "description": "true - only orders that still need a waybill: not yet handed to the carrier (paid, awaiting_review, needs_correction, waybill_created, awaiting_picking, packed) and without an active waybill; shipped, delivered and cancelled orders are excluded. false - only orders with an active waybill.",
+          "description": "true: still needs a waybill (not handed to the carrier, no active waybill); false: has an active waybill.",
           "type": "boolean"
         },
         "delay": {
-          "type": "string",
           "enum": [
             "waiting_waybill",
             "waiting_handover",
@@ -73,28 +53,17 @@
         },
         "placedFrom": {
           "type": "string",
-          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          "description": "Date YYYY-MM-DD."
         },
         "placedTo": {
           "type": "string",
-          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-        },
-        "priority": {
-          "type": "string",
-          "enum": [
-            "normal",
-            "high",
-            "urgent"
-          ]
+          "description": "Date YYYY-MM-DD."
         },
         "limit": {
-          "description": "How many orders to list (default and max 20); the app link shows all.",
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 20
+          "description": "The app link shows all.",
+          "type": "integer"
         }
-      },
-      "additionalProperties": false
+      }
     }
   },
   {
@@ -109,7 +78,7 @@
           "minLength": 1,
           "maxLength": 32,
           "pattern": "^#?[A-Za-z0-9-]+$",
-          "description": "Order number as the shop shows it, e.g. \"#1850\" (a bare \"1850\" is accepted)."
+          "description": "Order number, e.g. \"#1850\"."
         }
       },
       "required": [
@@ -159,7 +128,7 @@
         "country": {
           "type": "string",
           "pattern": "^[A-Za-z]{2}$",
-          "description": "Destination country, ISO 3166-1 alpha-2, e.g. DE."
+          "description": "ISO alpha-2, e.g. DE."
         },
         "limit": {
           "description": "How many groups to list (default and max 20).",
@@ -179,7 +148,6 @@
       "type": "object",
       "properties": {
         "kind": {
-          "type": "string",
           "enum": [
             "waybills.create",
             "orders.revalidate",
@@ -192,12 +160,9 @@
           "type": "object",
           "properties": {
             "status": {
-              "description": "Order status codes (any of). For waybills for paid orders or orders waiting for a waybill, omit status: the default scope (paid, awaiting_review, needs_correction) keeps re-checked orders.",
-              "minItems": 1,
-              "maxItems": 5,
+              "description": "Any of. Omit for waybills of paid orders (default scope).",
               "type": "array",
               "items": {
-                "type": "string",
                 "enum": [
                   "paid",
                   "awaiting_review",
@@ -217,75 +182,29 @@
             },
             "country": {
               "type": "string",
-              "pattern": "^[A-Za-z]{2}$",
-              "description": "Destination country, ISO 3166-1 alpha-2, e.g. DE."
+              "description": "ISO alpha-2, e.g. DE."
             },
             "orderNumbers": {
-              "description": "Explicit order numbers (at most 20); for larger sets use the other filters.",
-              "minItems": 1,
-              "maxItems": 20,
+              "description": "Max 20.",
               "type": "array",
               "items": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 32,
-                "pattern": "^#?[A-Za-z0-9-]+$",
-                "description": "Order number as the shop shows it, e.g. \"#1850\" (a bare \"1850\" is accepted)."
+                "type": "string"
               }
             },
-            "problemCategory": {
-              "description": "Only orders with an open problem of this category.",
-              "type": "string",
-              "enum": [
-                "address",
-                "phone",
-                "contact",
-                "customs",
-                "carrier",
-                "shopify",
-                "delivery",
-                "warehouse",
-                "other"
-              ]
-            },
             "placedFrom": {
-              "description": "Placed on or after this Kyiv date (YYYY-MM-DD).",
-              "type": "string",
-              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              "description": "YYYY-MM-DD (Kyiv).",
+              "type": "string"
             },
             "placedTo": {
-              "description": "Placed on or before this Kyiv date (YYYY-MM-DD).",
-              "type": "string",
-              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-            },
-            "priority": {
-              "type": "string",
-              "enum": [
-                "normal",
-                "high",
-                "urgent"
-              ]
-            },
-            "delay": {
-              "description": "Only delayed orders of this kind.",
-              "type": "string",
-              "enum": [
-                "waiting_waybill",
-                "waiting_handover",
-                "tracking_stale",
-                "delivery_problem"
-              ]
+              "description": "YYYY-MM-DD (Kyiv).",
+              "type": "string"
             }
-          },
-          "additionalProperties": false
+          }
         },
         "docs": {
-          "description": "documents.print only: which documents.",
-          "minItems": 1,
-          "maxItems": 3,
+          "description": "documents.print only.",
           "type": "array",
           "items": {
-            "type": "string",
             "enum": [
               "packing",
               "invoice",
@@ -296,8 +215,7 @@
       },
       "required": [
         "kind"
-      ],
-      "additionalProperties": false
+      ]
     }
   },
   {
@@ -310,7 +228,7 @@
         "country": {
           "type": "string",
           "pattern": "^[A-Za-z]{2}$",
-          "description": "Destination country, ISO 3166-1 alpha-2, e.g. DE."
+          "description": "ISO alpha-2, e.g. DE."
         },
         "carrierCode": {
           "description": "Carrier code, e.g. nova_post.",
@@ -356,7 +274,7 @@
         "country": {
           "type": "string",
           "pattern": "^[A-Za-z]{2}$",
-          "description": "Destination country, ISO 3166-1 alpha-2, e.g. DE."
+          "description": "ISO alpha-2, e.g. DE."
         }
       },
       "additionalProperties": false
@@ -588,7 +506,7 @@
           "minLength": 1,
           "maxLength": 32,
           "pattern": "^#?[A-Za-z0-9-]+$",
-          "description": "Order number as the shop shows it, e.g. \"#1850\" (a bare \"1850\" is accepted)."
+          "description": "Order number, e.g. \"#1850\"."
         },
         "currency": {
           "description": "Display currency (one of the owner's display currencies); default is the reporting currency.",

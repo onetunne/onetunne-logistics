@@ -20,3 +20,5 @@ screenshots/
 extensions/*/shopify.d.ts
 extensions/*/node_modules/
 extensions/*/dist/
+# Результат збірки Shopify CLI (shopify app build / deploy)
+extensions/*/manifest.json

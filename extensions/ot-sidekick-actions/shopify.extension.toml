@@ -6,6 +6,7 @@
 [[extensions]]
 name = "ONE TUNNE bulk waybills"
 handle = "ot-sidekick-actions"
+uid = "35938cd2-de0c-df5f-1d27-eaacc2d2ee513dac5a7d"
 type = "admin_link"
 description = "Create waybills in bulk for ONE TUNNE Logistics orders that match a filter (status, country, order numbers, dates). Opens the bulk page with a check of ready and problem orders; the merchant confirms with one button."
 

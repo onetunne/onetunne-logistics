@@ -121,7 +121,7 @@ export const orderNumberInput = z
   .min(1)
   .max(32)
   .regex(/^#?[A-Za-z0-9-]+$/, "invalid order number")
-  .describe('Order number as the shop shows it, e.g. "#1850" (a bare "1850" is accepted).');
+  .describe('Order number, e.g. "#1850".');
 const orderNumberOut = z.string().regex(/^#?[A-Za-z0-9-]{1,32}$/);
 
 /** "1850" → "#1850"; інші форми без змін (те саме правило, що в modules/assistant і finance-reports). */
@@ -135,7 +135,7 @@ const countryInput = z
   .trim()
   .regex(/^[A-Za-z]{2}$/, "ISO 3166-1 alpha-2")
   .toUpperCase()
-  .describe("Destination country, ISO 3166-1 alpha-2, e.g. DE.");
+  .describe("ISO alpha-2, e.g. DE.");
 const countryOut = z.string().regex(/^[A-Z]{2}$/);
 const skuInput = z.string().trim().min(1).max(100).describe("Exact SKU.");
 const barcodeInput = z.string().trim().min(1).max(64).describe("Exact barcode (EAN/UPC or internal).");
@@ -207,22 +207,20 @@ const STATUS_FILTER_FIELD = z.array(z.enum(ORDER_STATUSES)).min(1).max(5).option
 /** Поля фільтра (без .strict(): наміри Shopify можуть додавати поля канонічного типу — сторінка їх ігнорує). */
 const BULK_FILTER_SHAPE = {
   // Підказка Sidekick (фінальний огляд): «накладні для оплачених» — без статусу (типовий набір виду; див. waybillScopeFilter).
-  status: STATUS_FILTER_FIELD.describe(
-    "Order status codes (any of). For waybills for paid orders or orders waiting for a waybill, omit status: the " +
-      "default scope (paid, awaiting_review, needs_correction) keeps re-checked orders.",
-  ),
+  // Коротко: Shopify обмежує inputSchema 1 KB (advertised-schema.ts).
+  status: STATUS_FILTER_FIELD.describe("Any of. Omit for waybills of paid orders (default scope)."),
   country: countryInput.optional(),
   orderNumbers: z
     .array(orderNumberInput)
     .min(1)
     .max(BULK_FILTER_MAX_ORDER_NUMBERS)
     .optional()
-    .describe(`Explicit order numbers (at most ${BULK_FILTER_MAX_ORDER_NUMBERS}); for larger sets use the other filters.`),
-  problemCategory: z.enum(PROBLEM_CATEGORY_CODES).optional().describe("Only orders with an open problem of this category."),
-  placedFrom: isoDate.optional().describe("Placed on or after this Kyiv date (YYYY-MM-DD)."),
-  placedTo: isoDate.optional().describe("Placed on or before this Kyiv date (YYYY-MM-DD)."),
+    .describe(`Max ${BULK_FILTER_MAX_ORDER_NUMBERS}.`),
+  problemCategory: z.enum(PROBLEM_CATEGORY_CODES).optional().describe("Open problem category."),
+  placedFrom: isoDate.optional().describe("YYYY-MM-DD (Kyiv)."),
+  placedTo: isoDate.optional().describe("YYYY-MM-DD (Kyiv)."),
   priority: z.enum(PRIORITY_CODES).optional(),
-  delay: z.enum(DELAY_KINDS).optional().describe("Only delayed orders of this kind."),
+  delay: z.enum(DELAY_KINDS).optional(),
 } as const;
 
 export const bulkFilterSchema = z.object(BULK_FILTER_SHAPE).strict();
@@ -521,6 +519,12 @@ export interface CommandTool<N extends string = string, I extends z.ZodType = z.
   appPage: string;
   /** Лише для kind "action": сторінка наміру, де інструмент реєструє shopify.tools.register. */
   stagingPage?: string;
+  /**
+   * Необов'язкові поля входу (шлях через «.», напр. "filter.priority"), які можна НЕ оголошувати Sidekick, — у цьому
+   * порядку й лише поки схема не вміщується в ліміт Shopify (advertised-schema.ts). Сервер їх і далі приймає; сторінка
+   * застосунку за посиланням показує повний фільтр.
+   */
+  sidekickOmittable?: readonly string[];
 }
 
 function tool<const N extends string, I extends z.ZodType, O extends z.ZodType>(t: CommandTool<N, I, O>): CommandTool<N, I, O> {
@@ -564,26 +568,23 @@ const otOrdersFind = tool({
   permission: "orders.view",
   ownerOnly: false,
   risk: "read",
+  sidekickOmittable: ["priority", "problemCategory"],
   input: z
     .object({
-      status: z.array(z.enum(ORDER_STATUSES)).min(1).max(5).optional().describe("Order status codes (any of)."),
+      status: z.array(z.enum(ORDER_STATUSES)).min(1).max(5).optional().describe("Any of."),
       country: countryInput.optional(),
       problemCategory: z.enum(PROBLEM_CATEGORY_CODES).optional(),
       problemCode: problemCode.optional().describe("Open problem code, e.g. POSTAL_CODE_MISSING."),
-      hasProblems: z.boolean().optional().describe("true - only with open problems; false - only without."),
+      hasProblems: z.boolean().optional().describe("Has open problems."),
       noWaybill: z
         .boolean()
         .optional()
-        .describe(
-          "true - only orders that still need a waybill: not yet handed to the carrier (paid, awaiting_review, " +
-            "needs_correction, waybill_created, awaiting_picking, packed) and without an active waybill; shipped, " +
-            "delivered and cancelled orders are excluded. false - only orders with an active waybill.",
-        ),
+        .describe("true: still needs a waybill (not handed to the carrier, no active waybill); false: has an active waybill."),
       delay: z.enum(DELAY_KINDS).optional(),
       placedFrom: isoDate.optional(),
       placedTo: isoDate.optional(),
       priority: z.enum(PRIORITY_CODES).optional(),
-      limit: z.number().int().min(1).max(L.orders).optional().describe(`How many orders to list (default and max ${L.orders}); the app link shows all.`),
+      limit: z.number().int().min(1).max(L.orders).optional().describe("The app link shows all."),
     })
     .strict(),
   output: z
@@ -745,11 +746,12 @@ const otBulkCandidates = tool({
   permission: "orders.view",
   ownerOnly: false,
   risk: "read",
+  sidekickOmittable: ["filter.priority", "filter.delay", "filter.problemCategory"],
   input: z
     .object({
       kind: z.enum(BULK_PAGE_KINDS),
       filter: bulkFilterSchema.optional(),
-      docs: z.array(z.enum(BULK_DOCUMENTS)).min(1).max(BULK_DOCUMENTS.length).optional().describe("documents.print only: which documents."),
+      docs: z.array(z.enum(BULK_DOCUMENTS)).min(1).max(BULK_DOCUMENTS.length).optional().describe("documents.print only."),
     })
     .strict(),
   output: z
@@ -1341,11 +1343,12 @@ const otBulkStageFilter = tool({
   permission: "orders.view",
   ownerOnly: false,
   risk: "stage",
+  sidekickOmittable: ["delay", "problemCategory", "priority"],
   input: z
     .object({
       ...BULK_FILTER_SHAPE,
-      excludeOrderNumbers: z.array(orderNumberInput).min(1).max(BULK_MAX_EXCLUDED).optional().describe("Order numbers to leave out."),
-      clear: z.boolean().optional().describe("true - reset the filter before applying the given fields."),
+      excludeOrderNumbers: z.array(orderNumberInput).min(1).max(BULK_MAX_EXCLUDED).optional().describe("Leave these out."),
+      clear: z.boolean().optional().describe("Reset the filter first."),
     })
     .strict(),
   output: z
@@ -1443,6 +1446,8 @@ export function toolJsonSchema(schema: z.ZodType, io: "input" | "output"): Recor
   return rest;
 }
 
+export { advertisedToolInputSchema, compactJsonFile, compactSchemaToFit, jsonBytes, SIDEKICK_SCHEMA_LIMITS } from "./advertised-schema";
+
 // ---------------------------------------------------------------------------------------------------------------
 // Наміри (intents) — розширення ot-sidekick-actions, ціль admin.app.intent.link (≤ 5 на застосунок)
 // ---------------------------------------------------------------------------------------------------------------
@@ -1465,7 +1470,7 @@ export interface IntentDefinition {
 
 const filterValue = z.object(BULK_FILTER_SHAPE);
 /** Наміри друку: той самий фільтр, статус — без підказки про накладні (вона стосується лише waybills.create). */
-const printFilterValue = z.object({ ...BULK_FILTER_SHAPE, status: STATUS_FILTER_FIELD.describe("Order status codes (any of).") });
+const printFilterValue = z.object({ ...BULK_FILTER_SHAPE, status: STATUS_FILTER_FIELD.describe("Any of.") });
 
 export const INTENTS: readonly IntentDefinition[] = [
   {

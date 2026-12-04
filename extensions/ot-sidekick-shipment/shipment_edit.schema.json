@@ -1,16 +1,1 @@
-{
-  "$schema": "https://extensions.shopifycdn.com/shopifycloud/schemas/v1/intent.json",
-  "value": {
-    "type": "string",
-    "maxLength": 200,
-    "description": "GID of the ONE TUNNE resource, e.g. gid://onetunne/Shipment/<uuid> from ot_order_status; its last segment is put into the page address.",
-    "mapTo": "param",
-    "fieldName": "id"
-  },
-  "inputSchema": {
-    "$ref": "https://extensions.shopifycdn.com/shopifycloud/schemas/v1/application/shipment.json",
-    "type": "object",
-    "description": "Open one order's waybill to cancel, reissue, reconcile or refresh tracking; the person confirms on the page.",
-    "properties": {}
-  }
-}
+{"$schema":"https://extensions.shopifycdn.com/shopifycloud/schemas/v1/intent.json","value":{"type":"string","maxLength":200,"description":"GID of the ONE TUNNE resource, e.g. gid://onetunne/Shipment/<uuid> from ot_order_status; its last segment is put into the page address.","mapTo":"param","fieldName":"id"},"inputSchema":{"$ref":"https://extensions.shopifycdn.com/shopifycloud/schemas/v1/application/shipment.json","type":"object","description":"Open one order's waybill to cancel, reissue, reconcile or refresh tracking; the person confirms on the page.","properties":{}}}

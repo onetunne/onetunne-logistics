@@ -91,16 +91,24 @@ function intentSchema(catalog, intent) {
     properties[key] = { ...prop, mapTo: "query_param", fieldName };
   }
   for (const p of placeholders) if (!value || value.fieldName !== p) throw new Error(`intent ${intent.id}: placeholder {${p}} is not mapped`);
-  return {
+  const build = (props) => ({
     $schema: INTENT_SCHEMA_URL,
     ...(value ? { value } : {}),
     inputSchema: {
       $ref: intentTypeSchemaUrl(intent.type),
       type: "object",
       description: intent.description,
-      properties,
+      properties: props,
     },
-  };
+  });
+  // Shopify: файл схеми наміру ≤ 2 KB — стискаються лише поля фільтра (app/modules/commands/advertised-schema.ts).
+  const compacted = catalog.compactSchemaToFit(
+    properties,
+    (p) => Buffer.byteLength(catalog.compactJsonFile(build(p))),
+    catalog.SIDEKICK_SCHEMA_LIMITS.intentSchemaFileMaxBytes,
+    `intent ${intent.id}`,
+  );
+  return build(compacted);
 }
 
 function toolEntry(catalog, tool) {
@@ -108,7 +116,8 @@ function toolEntry(catalog, tool) {
     $schema: TOOL_SCHEMA_URL,
     name: tool.name,
     description: tool.description,
-    inputSchema: catalog.toolJsonSchema(tool.input, "input"),
+    // Shopify: inputSchema ≤ 1 KB — оголошення стискається; сервер перевіряє повною zod-схемою каталогу.
+    inputSchema: catalog.advertisedToolInputSchema(catalog.toolJsonSchema(tool.input, "input"), tool.name, tool.sidekickOmittable ?? []),
   };
 }
 
@@ -143,7 +152,8 @@ export function buildSidekickFiles(catalog) {
   for (const [dir, intents] of groups) {
     const tools = [];
     for (const intent of intents) {
-      files.set(`extensions/${dir}/${intent.id}.schema.json`, json(intentSchema(catalog, intent)));
+      // Мінімізовано: Shopify обмежує розмір файлу схеми наміру (2 KB).
+      files.set(`extensions/${dir}/${intent.id}.schema.json`, catalog.compactJsonFile(intentSchema(catalog, intent)));
       for (const name of intent.stagingTools) {
         if (declared.has(name)) continue;
         const tool = catalog.commandToolByName(name);

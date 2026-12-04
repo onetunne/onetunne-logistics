@@ -6,6 +6,7 @@
 [[extensions]]
 name = "ONE TUNNE shipment"
 handle = "ot-sidekick-shipment"
+uid = "75d165e5-657e-d7ea-d646-61e9ed351876382136a6"
 type = "admin_link"
 description = "Open one ONE TUNNE Logistics order's waybill to cancel, reissue, reconcile an unknown result or refresh tracking. The merchant confirms the action on the page."
 

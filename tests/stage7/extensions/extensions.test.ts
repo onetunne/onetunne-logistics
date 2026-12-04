@@ -26,10 +26,14 @@ import {
   bulkFilterFromQuery,
   COMMAND_TOOLS,
   INTENTS,
+  advertisedToolInputSchema,
+  jsonBytes,
   normalizeOrderNumber,
+  SIDEKICK_SCHEMA_LIMITS,
   toolJsonSchema,
   toolsForChannel,
   type BulkFilter,
+  type CommandTool,
 } from "~/modules/commands/catalog";
 import { BULK_FILTER_MAX_ORDER_NUMBERS, SIDEKICK_BUDGETS, SIDEKICK_LIMITS, TOOL_NAME_RE } from "~/modules/commands/limits";
 import { SIDEKICK_EXTENSIONS } from "~/modules/commands/types";
@@ -41,6 +45,8 @@ const EXT_ROOT = path.join(ROOT, "extensions");
 const GENERATOR = path.join(ROOT, "scripts/gen-sidekick-tools.mjs");
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 const readJson = <T = unknown>(abs: string): T => JSON.parse(fs.readFileSync(abs, "utf8")) as T;
+/** Оголошена Sidekick схема входу (стиснута під ліміт Shopify; сервер перевіряє повною). */
+const advertised = (c: CommandTool) => advertisedToolInputSchema(toolJsonSchema(c.input, "input"), c.name, c.sidekickOmittable ?? []);
 
 const TOOL_SCHEMA_URL = "https://extensions.shopifycdn.com/shopifycloud/schemas/v1/tool.json";
 const INTENT_SCHEMA_URL = "https://extensions.shopifycdn.com/shopifycloud/schemas/v1/intent.json";
@@ -252,7 +258,7 @@ describe(`data extension ${SIDEKICK_EXTENSIONS.data} (admin.app.tools.data)`, ()
       expect(Object.keys(t).sort(), t.name).toEqual(["$schema", "description", "inputSchema", "name"]);
       expect(t.$schema).toBe(TOOL_SCHEMA_URL);
       expect(t.description).toBe(c.description);
-      expect(t.inputSchema).toEqual(toolJsonSchema(c.input, "input"));
+      expect(t.inputSchema).toEqual(advertised(c));
       expect(t.inputSchema.type, t.name).toBe("object");
       expect(t.name.length).toBeLessThanOrEqual(SIDEKICK_LIMITS.toolNameMaxChars);
       expect(t.name).toMatch(TOOL_NAME_RE);
@@ -522,7 +528,7 @@ describe("action extensions (admin_link, admin.app.intent.link)", () => {
       const c0 = catalog.find((t) => t.name === tool.name)!;
       expect(tool.$schema).toBe(TOOL_SCHEMA_URL);
       expect(tool.description).toBe(c0.description);
-      expect(tool.inputSchema).toEqual(toolJsonSchema(c0.input, "input"));
+      expect(tool.inputSchema).toEqual(advertised(c0));
       expect(toRegex(`/app${c0.stagingPage!}`).test(url.replace("{id}", SAMPLE_UUID)), `${tool.name} @ ${dir}`).toBe(true);
       expect(INTENTS.some((i) => i.url === url && i.stagingTools.includes(c0.name)), `${tool.name} @ ${dir}`).toBe(true);
     }
@@ -540,6 +546,47 @@ describe("action extensions (admin_link, admin.app.intent.link)", () => {
 // ---------------------------------------------------------------------------------------------------------------
 // shopify.app.toml
 // ---------------------------------------------------------------------------------------------------------------
+
+describe("Shopify deploy size limits (found by `shopify app deploy`, not in the Sidekick docs)", () => {
+  const allTools = () => ACTION_EXTS.concat(DATA_EXT).flatMap((e) => toolsOf(e));
+
+  it("every tool inputSchema is ≤ 1000 bytes as minified JSON (Shopify: 1 KB per tool)", () => {
+    const tools = allTools();
+    expect(tools.length).toBeGreaterThan(0);
+    for (const t of tools) expect(jsonBytes(t.inputSchema), t.name).toBeLessThanOrEqual(SIDEKICK_SCHEMA_LIMITS.toolInputSchemaMaxBytes);
+    expect(SIDEKICK_SCHEMA_LIMITS.toolInputSchemaMaxBytes).toBeLessThanOrEqual(1000);
+  });
+
+  it("every intent schema file is ≤ 2000 bytes as written (Shopify: 2 KB per file)", () => {
+    for (const e of ACTION_EXTS) {
+      for (const i of intentsOf(e)) {
+        const size = fs.statSync(path.join(e.abs, str(i.schema))).size;
+        expect(size, `${e.dir}/${String(i.schema)}`).toBeLessThanOrEqual(SIDEKICK_SCHEMA_LIMITS.intentSchemaFileMaxBytes);
+      }
+    }
+    expect(SIDEKICK_SCHEMA_LIMITS.intentSchemaFileMaxBytes).toBeLessThanOrEqual(2000);
+  });
+
+  it("the advertised schema only narrows the catalog: same required fields, no new properties, omits only sidekickOmittable fields", () => {
+    for (const c of [...toolsForChannel("sidekick", "data"), ...toolsForChannel("sidekick", "action")]) {
+      const full = toolJsonSchema(c.input, "input") as { properties?: Record<string, any>; required?: string[] };
+      const adv = advertised(c) as { properties?: Record<string, any>; required?: string[] };
+      expect(adv.required ?? [], c.name).toEqual(full.required ?? []);
+      const omitted: string[] = [];
+      const walk = (f: Record<string, any> | undefined, a: Record<string, any> | undefined, prefix: string) => {
+        for (const key of Object.keys(a ?? {})) expect(Object.keys(f ?? {}), `${c.name} ${prefix}${key}`).toContain(key);
+        for (const [key, value] of Object.entries(f ?? {})) {
+          if (!a || !(key in a)) omitted.push(`${prefix}${key}`);
+          else if (value?.properties) walk(value.properties, a[key]?.properties, `${prefix}${key}.`);
+        }
+      };
+      walk(full.properties, adv.properties, "");
+      for (const o of omitted) expect(c.sidekickOmittable ?? [], `${c.name}: ${o} omitted`).toContain(o);
+      // Опущене поле сервер і далі приймає (повна zod-схема каталогу).
+      for (const o of omitted) expect(o.split(".").reduce<any>((p, k) => p?.properties?.[k], full), `${c.name} ${o}`).toBeDefined();
+    }
+  });
+});
 
 describe("shopify.app.toml [sidekick]", () => {
   const app = parseToml(read("shopify.app.toml"));

@@ -4,8 +4,17 @@
 `extensions/**`, розділ `[sidekick]` у `shopify.app.toml`, генератор `scripts/gen-sidekick-tools.mjs`. Сервер, що
 відповідає інструментам, — `POST /api/sidekick/tools/:tool` (S7-2), командний шар — `app/modules/commands` (S7-0, S7-1),
 масові операції — `app/modules/bulk-operations` (S7-3), сторінки намірів і кнопка «Запитати Sidekick» — S7-4.
-**Нічого з етапу 7 не перевірено на справжньому Shopify, Sidekick, Nova Post чи основному магазині**: розширення ще не
-розгорталися (`shopify app deploy` не запускався), Sidekick їх не викликав. Перевірка — `docs/stage7-testing.md`, розділ 2.
+**Нічого з етапу 7 не перевірено на справжньому Sidekick, Nova Post чи основному магазині.** 2026-12-04: Shopify прийняв
+версію тестового застосунку з чотирма розширеннями (`shopify app deploy --config test --no-release`, валідація Shopify
+пройдена); версію **не випущено**, Sidekick інструменти ще не викликав. Перевірка — `docs/stage7-testing.md`, розділ 2.
+
+**Ліміти розміру (знайдено при deploy, у документації Sidekick їх немає):** `inputSchema` інструмента ≤ 1 KB
+(мінімізований JSON), файл схеми наміру ≤ 2 KB. Тому оголошена Sidekick схема — стиснута копія схеми каталогу
+(`app/modules/commands/advertised-schema.ts`: без шуму й шаблонів, лише поки не вміщується; останній крок — не
+оголошувати поля з `sidekickOmittable`). Сервер і далі перевіряє вхід повною zod-схемою каталогу. Зараз не оголошуються:
+`ot_orders_find` — `priority`, `problemCategory`; `ot_bulk_candidates` — `filter.priority`, `filter.delay`,
+`filter.problemCategory`; `ot_bulk_stage_filter` — `delay` (усе це є у фільтрі сторінки за посиланням і в намірах).
+Файли схем намірів генератор пише мінімізованими.
 
 Джерело правил — `docs/stage7-design.md` (§2 ліміти, §5 інструменти, §6 наміри, §8 персональні дані, §12 Telegram).
 Єдине джерело назв, описів і схем — каталог `app/modules/commands/catalog.ts`; `tools.json` і схеми намірів
@@ -121,5 +130,7 @@ links» і «Data output with embedded app links»; інтеграційний �
 2. `npm run sidekick:tools` — оновить `tools.json`, `src/tool-names.ts` і схеми намірів; `npm run sidekick:tools -- --check`
    лише порівнює.
 3. Додати / змінити рядок у таблицях цього документа.
-4. Тести: `npx vitest run tests/stage7` (зокрема `tests/stage7/extensions`).
+4. Тести: `npx vitest run tests/stage7` (зокрема `tests/stage7/extensions`; ліміти 1 KB / 2 KB перевіряє
+   `extensions.test.ts`, «Shopify deploy size limits»). Генератор падає, якщо схема не вміщується навіть стиснутою, —
+   скоротіть описи полів у каталозі або додайте необов'язкове поле в `sidekickOmittable`.
 5. Розгорнути на **тестовому** застосунку з `--no-release` (`docs/stage7-testing.md`, розділ 2).
