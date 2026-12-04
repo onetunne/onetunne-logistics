@@ -1,6 +1,24 @@
 import { sql } from "drizzle-orm";
 import { getEnv } from "~/lib/env.server";
 
+/** Час запуску цього процесу (до секунди): відрізняє новий екземпляр від попереднього під час розгортання Render. */
+const STARTED_AT = new Date(Math.floor((Date.now() - process.uptime() * 1000) / 1000) * 1000).toISOString();
+
+/**
+ * Позначка екземпляра для діагностики розгортання (без секретів і внутрішніх деталей): коміт (RENDER_GIT_COMMIT, 7 знаків),
+ * час запуску процесу й чи бачить САМЕ ЦЕЙ процес TELEGRAM_BOT_TOKEN (так / ні, значення — ніколи). Поки нове розгортання
+ * Render не стало Live, на /healthz відповідає попередній екземпляр — за startedAt і telegramToken це видно одразу.
+ * На стан (200 / 503) не впливає.
+ */
+export function instanceInfo(env: { RENDER_GIT_COMMIT?: string | undefined; TELEGRAM_BOT_TOKEN?: string | undefined }) {
+  const commit = env.RENDER_GIT_COMMIT?.trim().toLowerCase() ?? "";
+  return {
+    commit: /^[0-9a-f]{7,40}$/.test(commit) ? commit.slice(0, 7) : null,
+    startedAt: STARTED_AT,
+    telegramToken: Boolean(env.TELEGRAM_BOT_TOKEN?.trim()),
+  };
+}
+
 /** Контроль стану застосунку (для хостингу/моніторингу). Без внутрішніх деталей. */
 export async function loader() {
   const env = getEnv();
@@ -24,5 +42,5 @@ export async function loader() {
     checks.db = "error";
   }
   const ok = !Object.values(checks).includes("error");
-  return Response.json({ status: ok ? "ok" : "degraded", checks }, { status: ok ? 200 : 503 });
+  return Response.json({ status: ok ? "ok" : "degraded", checks, instance: instanceInfo(env) }, { status: ok ? 200 : 503 });
 }

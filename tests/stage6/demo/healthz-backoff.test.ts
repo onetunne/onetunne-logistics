@@ -43,9 +43,11 @@ import { loader } from "~/routes/healthz";
 const g = globalThis as unknown as { __otDemoRuntimeInit?: unknown; __otProdRuntimeInit?: unknown };
 const T0 = new Date("2026-12-02T10:00:00Z").getTime();
 
+/** Відповідь без позначки екземпляра (етап 8: `instance` — окремий тест нижче). */
 async function poll(): Promise<{ status: number; body: unknown }> {
   const res = await loader();
-  return { status: res.status, body: await res.json() };
+  const { instance: _instance, ...body } = (await res.json()) as Record<string, unknown>;
+  return { status: res.status, body };
 }
 
 describe("/healthz during a failed start", () => {
@@ -112,5 +114,37 @@ describe("/healthz during a failed start", () => {
     h.openFails = false;
     expect(await poll()).toEqual({ status: 200, body: { status: "ok", checks: { demoDb: "disabled", db: "ok" } } });
     expect(openPostgres).toHaveBeenCalledTimes(2);
+  });
+
+  it("instance marker (stage 8): which process answers, whether it sees TELEGRAM_BOT_TOKEN — never the value; also on 503", async () => {
+    const token = "123456789:AAExampleTokenValueNotReal_abcdefghij";
+    h.env = { DATABASE_URL: "postgres://ot_user:not-a-secret@db.example.invalid/ot", AUTO_MIGRATE: "false", TELEGRAM_BOT_TOKEN: token, RENDER_GIT_COMMIT: "0DFA11F0123456789abcdef0123456789abcdef0" };
+    h.openFails = false;
+    const ok = await loader();
+    const text = await ok.text();
+    expect(ok.status).toBe(200);
+    expect(text).not.toContain(token);
+    expect(text).not.toContain("AAExample");
+    const body = JSON.parse(text) as { instance: { commit: string | null; startedAt: string; telegramToken: boolean } };
+    expect(body.instance).toEqual({ commit: "0dfa11f", startedAt: expect.any(String), telegramToken: true });
+    expect(new Date(body.instance.startedAt).toISOString()).toBe(body.instance.startedAt);
+    // Стала протягом життя процесу (не час запиту): наступна відповідь — той самий startedAt.
+    vi.setSystemTime(T0 + 60_000);
+    expect(((await (await loader()).json()) as { instance: { startedAt: string } }).instance.startedAt).toBe(body.instance.startedAt);
+
+    // Порожній / з пробілів токен = не задано (як telegramBotToken); нешістнадцятковий коміт не показується.
+    for (const t of [undefined, "", "   "]) {
+      h.env = { ...h.env, TELEGRAM_BOT_TOKEN: t, RENDER_GIT_COMMIT: "main; rm -rf" };
+      const b = (await (await loader()).json()) as { instance: { commit: string | null; telegramToken: boolean } };
+      expect(b.instance.telegramToken).toBe(false);
+      expect(b.instance.commit).toBeNull();
+    }
+
+    // Збій бази: позначка є й у 503 (видно, що відповідає саме цей екземпляр).
+    g.__otProdRuntimeInit = undefined;
+    h.openFails = true;
+    const bad = await loader();
+    expect(bad.status).toBe(503);
+    expect(((await bad.json()) as { instance: { startedAt: string } }).instance.startedAt).toBe(body.instance.startedAt);
   });
 });

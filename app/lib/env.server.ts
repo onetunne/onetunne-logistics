@@ -43,6 +43,8 @@ const EnvSchema = z.object({
    * Робочий режим її не використовує (там SHOPIFY_APP_URL).
    */
   RENDER_EXTERNAL_URL: z.string().optional(),
+  /** Коміт розгортання — Render задає сам (лише для позначки екземпляра в /healthz). */
+  RENDER_GIT_COMMIT: z.string().optional(),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema> & {
