@@ -9,6 +9,12 @@ const bool = z
   .optional()
   .transform((v) => v === "true" || v === "1");
 
+/** Рядок без пробілів по краях; порожній → undefined. */
+const trimmed = z
+  .string()
+  .optional()
+  .transform((v) => v?.trim() || undefined);
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   DEMO_MODE: bool,
@@ -17,10 +23,12 @@ const EnvSchema = z.object({
   SESSION_SECRET: z.string().optional(),
   DATABASE_URL: z.string().optional(),
   AUTO_MIGRATE: z.enum(["true", "false"]).optional(),
-  SHOPIFY_API_KEY: z.string().optional(),
-  SHOPIFY_API_SECRET: z.string().optional(),
-  SHOPIFY_APP_URL: z.string().optional(),
-  SCOPES: z.string().optional(),
+  // Ключі Shopify, вставлені з телефона, часто мають пробіл / перенесення рядка в кінці: з ним підпис Session Token
+  // не сходиться (401). Обрізаємо пробіли; порожнє значення = не задано. APP_URL — без `/` у кінці.
+  SHOPIFY_API_KEY: trimmed,
+  SHOPIFY_API_SECRET: trimmed,
+  SHOPIFY_APP_URL: trimmed.transform((v) => v?.replace(/\/+$/, "") || undefined),
+  SCOPES: trimmed,
   SHOP_CUSTOM_DOMAIN: z.string().optional(),
   OWNER_SHOPIFY_USER_IDS: z.string().optional(),
   /** Ключ Nova Post API v1.0 (бізнес-кабінет new.novaposhta.ua → Налаштування → Безпека). */

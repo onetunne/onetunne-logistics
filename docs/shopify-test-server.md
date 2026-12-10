@@ -18,6 +18,12 @@
 > він має збігатися з Client ID застосунку, який ви відкриваєте. Не збігається → виправте змінні на Render
 > (**Save, rebuild and deploy**). Збігається, а 401 лишається → `SHOPIFY_API_SECRET` скопійовано не з того застосунку
 > або з пробілом. Після деплою `<APP_URL>/healthz` → `instance.startedAt` має бути новим.
+>
+> **Точна причина 401 — у журналі Render** (з коміту після 698a354): подія `shopify.auth_rejected`, поле `reason`:
+> `signature_mismatch` — `SHOPIFY_API_SECRET` не від застосунку з Client ID `appKeyPrefix`; `audience_mismatch` — токен
+> іншого застосунку (`appKeyPrefix` ≠ `serverKeyPrefix`); `expired`/`not_yet_valid` — годинник; `token_valid_exchange_rejected`
+> — токен справжній, відмовив Token Exchange (застосунок не встановлено в магазині `shop` або доступ не схвалено).
+> Пробіли й перенесення рядка по краях ключів сервер тепер обрізає сам.
 
 ## 1. Render: новий Web Service (тестовий сервер Shopify)
 Render → **New → Web Service** → репозиторій `onetunne-logistics`:

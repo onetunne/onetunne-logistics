@@ -12,6 +12,7 @@ import { demoAccessCookie, demoAccessToken, demoRoleCookie, isRole, readPreferen
 import { getDemoRuntime } from "./demo-runtime.server";
 import { getProductionRuntime } from "./production-runtime.server";
 import type { RequestContext } from "./types";
+import { authenticateAdminLogged } from "~/server/shopify-auth-diagnostics.server";
 
 export const DEMO_ACTORS = {
   owner: () => makeActor({ id: "demo-owner", displayName: "Demo Owner", role: "owner" }),
@@ -68,7 +69,12 @@ export async function getRequestContext(request: Request): Promise<RequestContex
     }
     const { getShopify } = await import("~/shopify.server");
     const shopify = await getShopify();
-    const { sessionToken } = await shopify.authenticate.admin(request);
+    // 401 — лише запис причини в журнал (shopify.auth_rejected); перевірка та сама, відповідь та сама.
+    const { sessionToken } = await authenticateAdminLogged((r) => shopify.authenticate.admin(r), request, {
+      apiKey: env.SHOPIFY_API_KEY ?? "",
+      apiSecret: env.SHOPIFY_API_SECRET ?? "",
+      route: "app",
+    });
     const runtime = await getProductionRuntime();
     const actor = await resolveShopifyActor(runtime.handle.db, String(sessionToken?.sub ?? ""), env.ownerShopifyUserIds);
     return {
