@@ -6,6 +6,19 @@
 
 Порядок: 1 → 2 → 3 → 4 → 5 → 6 → 7.
 
+> **Перенесення на основний магазин (2026-12).** Тепер сервер обслуговує застосунок **ONE TUNNE Logistics** в організації
+> основного магазину: Client ID `3df36a3d3f36b84b2c5428ae57338667` (конфігурація `shopify.app.main.toml`). На Render
+> `SHOPIFY_API_KEY` = цей Client ID, `SHOPIFY_API_SECRET` = «Секрет» ЦЬОГО ж застосунку (Dev Dashboard акаунта основного
+> магазину → застосунок → Настройки). Старий тестовий ключ `373b834c…` більше не використовується.
+>
+> **Діагностика «401 Unauthorized» у Shopify Admin (і на iPhone).** 401 повертає бібліотека Shopify, коли Session Token
+> застосунку не проходить перевірку: токен підписано секретом того застосунку, що відкритий в адмінці, а сервер перевіряє
+> його своїм `SHOPIFY_API_KEY`/`SHOPIFY_API_SECRET`. Перевірка без секретів: відкрийте
+> `<APP_URL>/auth/session-token?shop=<магазин>.myshopify.com&embedded=1` і подивіться в коді сторінки `data-api-key="…"` —
+> він має збігатися з Client ID застосунку, який ви відкриваєте. Не збігається → виправте змінні на Render
+> (**Save, rebuild and deploy**). Збігається, а 401 лишається → `SHOPIFY_API_SECRET` скопійовано не з того застосунку
+> або з пробілом. Після деплою `<APP_URL>/healthz` → `instance.startedAt` має бути новим.
+
 ## 1. Render: новий Web Service (тестовий сервер Shopify)
 Render → **New → Web Service** → репозиторій `onetunne-logistics`:
 
