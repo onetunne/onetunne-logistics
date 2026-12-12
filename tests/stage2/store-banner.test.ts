@@ -23,7 +23,7 @@ const render = (isOwner: boolean) =>
 describe("store mismatch banner", () => {
   it("owner: a button straight to the store section of Settings", () => {
     const html = render(true);
-    expect(html).toContain('href="/app/settings#shopify-store"');
+    expect(html).toContain('href="/app/settings?tab=store#shopify-store"');
     expect(html).toContain(storeMessages.uk["shopifyStore.mismatch.openSettings"]!);
     expect(html).not.toContain("777001");
   });
@@ -39,8 +39,11 @@ describe("store mismatch banner", () => {
   it("the store section has the anchor the button points to and is always first in Settings for the owner", () => {
     expect(fs.readFileSync("app/components/shopify-store-section.tsx", "utf8")).toContain('id="shopify-store"');
     const settings = fs.readFileSync("app/pages/settings.tsx", "utf8");
-    const first = settings.indexOf("{storeSection}");
+    // Категорія «Магазин Shopify» — перша вкладка й вкладка за замовчуванням.
+    expect(fs.readFileSync("app/modules/settings/overview.server.ts", "utf8")).toMatch(/SETTINGS_TABS = \[\s*"store",/);
+    const first = settings.indexOf('case "store":');
     expect(first).toBeGreaterThan(0);
+    expect(settings.indexOf("storeSection ??", first)).toBeGreaterThan(first);
     expect(first).toBeLessThan(settings.indexOf("<AutomationSection"));
     // Розділ не залежить від прив'язки/синхронізації: лише роль власника.
     expect(settings).toContain('if (ctx.actor.role !== "owner") return null;');

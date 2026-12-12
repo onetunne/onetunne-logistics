@@ -36,6 +36,7 @@ const messages: MessageModule = {
     "shopify.import.help": "Оплачені замовлення з обраної дати. Виконані в Shopify отримують статус «Передано перевізнику», нові — «Оплачено» без автоматичної обробки. Старші за 60 днів — лише з дозволом read_all_orders.",
     "shopify.import.since": "Імпортувати з дати",
     "shopify.import.button": "Почати імпорт",
+    "shopify.import.running": "Імпорт триває…",
     "shopify.import.confirmTitle": "Почати імпорт замовлень?",
     "shopify.import.confirmMessage": "Замовлення буде завантажено у фоновому режимі невеликими сторінками. Дублікати не створюються: наявні замовлення лише оновлюються.",
     "shopify.import.state": "Стан: {status}. З дати {since}. Імпортовано нових: {imported}, пропущено неоплачених: {skipped}.",
@@ -73,6 +74,7 @@ const messages: MessageModule = {
     "shopify.webhooks.pending":
       "Підписки оновить фонове завдання «Перевірка підписок на webhooks» (див. «Фонові завдання»). Якщо стан не змінюється, натисніть кнопку нижче.",
     "shopify.webhooks.button": "Оновити підписки",
+    "shopify.webhooks.upToDate": "Підписки актуальні",
     "shopify.result.webhooksQueued": "Оновлення підписок на webhooks поставлено в чергу.",
     "shopify.updateRejected": "Shopify відхилив оновлення: {message}",
     "shopify.invalidDate": "Некоректна дата.",
@@ -134,6 +136,7 @@ const messages: MessageModule = {
     "shopify.import.help": "Paid orders since the selected date. Orders fulfilled in Shopify get “Handed to carrier”, others “Paid” without automatic processing. Older than 60 days only with read_all_orders.",
     "shopify.import.since": "Import since",
     "shopify.import.button": "Start import",
+    "shopify.import.running": "Import in progress…",
     "shopify.import.confirmTitle": "Start the order import?",
     "shopify.import.confirmMessage": "Orders will be loaded in the background in small pages. No duplicates are created: existing orders are only updated.",
     "shopify.import.state": "Status: {status}. Since {since}. New imported: {imported}, unpaid skipped: {skipped}.",
@@ -171,6 +174,7 @@ const messages: MessageModule = {
     "shopify.webhooks.pending":
       "The background job “Webhook subscription check” will update the subscriptions (see “Background jobs”). If the state does not change, press the button below.",
     "shopify.webhooks.button": "Update subscriptions",
+    "shopify.webhooks.upToDate": "Subscriptions are up to date",
     "shopify.result.webhooksQueued": "Webhook subscription update queued.",
     "shopify.updateRejected": "Shopify rejected the update: {message}",
     "shopify.invalidDate": "Invalid date.",

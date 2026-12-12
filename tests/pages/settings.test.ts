@@ -35,7 +35,7 @@ afterAll(() => {
   resetEnvCache();
 });
 
-const URL_ = "http://localhost/demo/settings";
+const URL_ = "http://localhost/demo/settings?tab=all";
 
 async function headers(role?: "owner" | "staff"): Promise<HeadersInit> {
   return role ? { Cookie: await demoRoleCookie.serialize(role) } : {};

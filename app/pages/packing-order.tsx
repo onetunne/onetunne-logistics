@@ -603,7 +603,7 @@ function ScanCard() {
   return (
     <Card title={t("packing.scan.title")} description={t("packing.scan.help")}>
       <Stack gap={3}>
-        <form ref={formRef} method="post" onSubmit={onSubmit}>
+        <form ref={formRef} method="post" onSubmit={onSubmit} data-ot-allow-repeat="">
           <input type="hidden" name="intent" value="scan" />
           <Stack direction="horizontal" gap={2} align="end" wrap>
             <div className="ot-field" style={{ flex: "1 1 12rem", minWidth: 0 }}>

@@ -81,6 +81,7 @@ import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
 import type { RequestContext } from "~/server/types";
 import {
+  ActionMenu,
   Badge,
   Banner,
   Button,
@@ -930,21 +931,38 @@ export default function OrderDetailPage() {
   const unresolvedWaybill = Boolean(active && active.status !== "created");
   const fieldErrors: FieldErrors = actionData && !actionData.ok ? actionData.fieldErrors : undefined;
 
-  const primaryAction =
-    order.editable && can("orders.edit") ? (
-      <Form method="post">
-        <Hidden intent="validate" />
-        <Button type="submit" variant="primary" loading={busy("validate")}>
-          {t("order.validate.button")}
-        </Button>
-      </Form>
-    ) : null;
+  // Головна дія — наступний крок: «Перевірити дані» → (перевірено, без проблем) «Створити накладну» →
+  // (накладна є) «Переглянути накладну». Повторна перевірка після успіху — другорядна кнопка.
+  const validatedOk = Boolean(order.lastValidatedAt) && order.status === "awaiting_review" && data.openIssues.length === 0;
+  const canValidate = order.editable && can("orders.edit");
+  const validateForm = (variant: "primary" | "secondary" | "plain") => (
+    <Form method="post">
+      <Hidden intent="validate" />
+      <Button type="submit" variant={variant} loading={busy("validate")}>
+        {variant === "primary" ? t("order.validate.button") : t("order.validate.again")}
+      </Button>
+    </Form>
+  );
+  const primaryAction = active ? (
+    <Button variant="primary" to="#waybill">
+      {t("order.next.viewWaybill")}
+    </Button>
+  ) : validatedOk && can("waybills.create") && data.carrier?.canCreate ? (
+    <Button variant="primary" to="#waybill">
+      {t("order.next.createWaybill")}
+    </Button>
+  ) : canValidate ? (
+    validateForm("primary")
+  ) : null;
+  const revalidate = canValidate && (active || validatedOk) ? validateForm("plain") : null;
 
   const canToggle = can("orders.edit") && !shipped && order.status !== "cancelled";
   const canCancelOrder = can("orders.cancel") && !shipped && order.status !== "cancelled";
+  // Повторні й додаткові дії — у компактному меню «⋯».
   const secondaryActions =
-    canToggle || canCancelOrder ? (
-      <Stack direction="horizontal" gap={2}>
+    canToggle || canCancelOrder || revalidate ? (
+      <ActionMenu label={t("common.moreActions")}>
+        {revalidate}
         {canToggle ? (
           <Form method="post">
             <Hidden intent="toggleAutomation" fields={{ paused: order.automationPaused ? "false" : "true" }} />
@@ -983,7 +1001,7 @@ export default function OrderDetailPage() {
             </ConfirmSubmitButton>
           </Form>
         ) : null}
-      </Stack>
+      </ActionMenu>
     ) : null;
 
   return (
@@ -1672,7 +1690,7 @@ function WaybillCard({ data }: { data: Data }) {
   else body = <NoWaybill data={data} />;
 
   return (
-    <Card title={t("order.waybill.title")}>
+    <Card id="waybill" title={t("order.waybill.title")}>
       <Stack gap={4}>
         {data.order.shopifyLinesPending ? <ShopifyLinesPendingBanner data={data} hasActive={Boolean(active)} /> : null}
         {body}

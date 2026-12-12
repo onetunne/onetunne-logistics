@@ -68,6 +68,7 @@ const messages: MessageModule = {
     "language.en": "English",
 
     "common.save": "Зберегти",
+    "common.moreActions": "Інші дії",
     "common.saving": "Збереження…",
     "common.cancel": "Скасувати",
     "common.confirm": "Підтвердити",
@@ -179,6 +180,7 @@ const messages: MessageModule = {
     "language.uk": "Українська",
     "language.en": "English",
 
+    "common.moreActions": "More actions",
     "common.save": "Save",
     "common.saving": "Saving…",
     "common.cancel": "Cancel",

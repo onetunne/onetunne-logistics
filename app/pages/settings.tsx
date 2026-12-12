@@ -6,7 +6,7 @@ import {
 } from "~/modules/rates/nova-post-setup.server";
 import type { NovaPostConnectionCheck } from "~/integrations/carriers/nova-post/connection-check.server";
 import { isTariffConfirmed, WAREHOUSE_EXTERNAL_CHANGE_MODES, WAREHOUSE_SHOPIFY_PUSH_MODES } from "~/modules/settings/schema";
-import { Suspense, useRef, useState, type ReactNode } from "react";
+import { Fragment, Suspense, useRef, useState, type ReactNode } from "react";
 import type { ZodType } from "zod";
 import {
   Await,
@@ -59,6 +59,23 @@ import { STORE_INTENTS, runStoreIntent, type StoreIntent } from "~/modules/shopi
 import { storeStatus, type CountComparison, type StoreStatus } from "~/modules/shopify-sync/store-binding.server";
 import type { DimensionDefinitionView } from "~/modules/shopify-sync/dimensions.server";
 import { ShopifyStoreSection, ShopifyStoreUnavailable } from "~/components/shopify-store-section";
+import { BoxesCard, DimensionsCard, HistoryCard, LinkCard, SettingsTabs, TransferCards } from "~/components/settings-tabs";
+import {
+  loadBoxOverview,
+  loadHistory,
+  parseHistoryFilter,
+  parseSettingsTab,
+  SETTINGS_TABS,
+  type SettingsTab,
+  type SettingsView,
+} from "~/modules/settings/overview.server";
+import {
+  exportSettingsFile,
+  importSettingsFile,
+  SETTINGS_FILE_MAX_BYTES,
+  type TransferImportResult,
+} from "~/modules/settings/transfer.server";
+import { dimensionsMappingConfigured } from "~/modules/settings/schema";
 import { currentShop } from "~/modules/shopify-sync/sync.server";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
@@ -112,6 +129,8 @@ const INTENTS = [
   "saveWarehouse",
   "saveTestCarrier",
   "resetDemo",
+  "importSettings",
+  "exportSettings",
   ...STORE_INTENTS,
 ] as const;
 type Intent = (typeof INTENTS)[number];
@@ -147,6 +166,8 @@ export type SettingsActionResult = ActionResult & {
   fxRows?: SubmittedFxRow[];
   compare?: CountComparison;
   definitions?: DimensionDefinitionView[];
+  transfer?: TransferImportResult;
+  exportJson?: string;
 };
 
 type CapabilityFlags = Pick<CarrierCapabilities, "rates" | "documents" | "tracking" | "createShipment" | "cancelShipment">;
@@ -203,9 +224,24 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const novaPostAdapter = ctx.carriers.get(NOVA_POST_CODE);
   // Розділ Nova Post: завжди в робочій версії; у демо — лише якщо такий перевізник зареєстрований.
   const showNovaPost = ctx.mode === "production" || novaPostAdapter !== undefined;
+  const url = new URL(request.url);
+  const isOwner = ctx.actor.role === "owner";
+  // Категорії: «Історія дій» та «Імпорт і копія» — лише власник; інші — усім, хто має settings.view.
+  const tabs = SETTINGS_TABS.filter((k) => isOwner || (k !== "history" && k !== "backup"));
+  const requested = parseSettingsTab(url.searchParams.get("tab"));
+  const tab: SettingsView = requested === "all" || tabs.includes(requested) ? requested : "sender";
+  const historyFilter = parseHistoryFilter(url.searchParams.get("h"));
 
   return {
     mode: ctx.mode,
+    tab,
+    tabs,
+    isOwner,
+    historyFilter,
+    boxes: tab === "packaging" || tab === "all" ? await loadBoxOverview(ctx.db) : [],
+    history: tab === "history" ? (isOwner ? await loadHistory(ctx.db, ctx.actor, historyFilter) : null) : null,
+    dimensionsMapped: dimensionsMappingConfigured(values.warehouse.shopifyDimensions),
+    transferMaxBytes: SETTINGS_FILE_MAX_BYTES,
     can: {
       automation: can(ctx.actor, "automation.manage"),
       manage: canManage,
@@ -353,8 +389,15 @@ function checkoutConnectionState(
 
 // ---------------------------------------------------------------- action
 
+/** Межа тіла запиту «Налаштувань» (файл налаштувань ≤ 64 КБ + поля форми). */
+const SETTINGS_BODY_MAX_BYTES = 256 * 1024;
+
 export async function action({ request }: ActionFunctionArgs): Promise<SettingsActionResult> {
   const ctx = await getRequestContext(request);
+  const length = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(length) && length > SETTINGS_BODY_MAX_BYTES) {
+    return { ok: false, error: "settingsTabs.transfer.tooLarge", intent: "importSettings" };
+  }
   const form = await request.formData();
   const intent = formString(form, "intent");
   try {
@@ -379,11 +422,31 @@ type IntentResult = ActionResult & {
   connectionCheck?: NovaPostConnectionCheck;
   compare?: CountComparison;
   definitions?: DimensionDefinitionView[];
+  transfer?: TransferImportResult;
+  exportJson?: string;
 };
 
 async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): Promise<IntentResult> {
   if (isStoreIntent(intent)) return runStoreIntent(ctx, intent, form);
   switch (intent) {
+    case "importSettings": {
+      const file = form.get("settingsFile");
+      let text = "";
+      if (file && typeof file !== "string" && file.size > 0) {
+        if (file.size > SETTINGS_FILE_MAX_BYTES) return { ok: false, error: "settingsTabs.transfer.tooLarge" };
+        text = await file.text();
+      } else {
+        text = formString(form, "settingsJson").trim();
+      }
+      if (text === "") return { ok: false, error: "settingsTabs.transfer.empty" };
+      const transfer = await importSettingsFile(ctx, text);
+      return transfer.ok
+        ? { ok: true, message: "settingsTabs.transfer.done", transfer }
+        : { ok: false, error: "settingsTabs.transfer.failed", transfer };
+    }
+    case "exportSettings": {
+      return { ok: true, message: "settingsTabs.transfer.export", exportJson: await exportSettingsFile(ctx) };
+    }
     case "saveAutomation": {
       requirePermission(ctx.actor, "automation.manage");
       const version = expectedVersion(form);
@@ -845,49 +908,132 @@ export default function SettingsPage() {
       <ShopifyStoreUnavailable kind={data.store.kind} />
     ) : null;
 
-  return (
-    <Page
-      title={t("nav.settings")}
-      subtitle={t("settings.subtitle")}
-      titleMeta={data.mode === "demo" ? <Badge tone="outline">{t("common.demo")}</Badge> : undefined}
-    >
-      <Stack gap={5}>
-        {storeSection}
-        <AutomationSection data={data} {...sectionProps("saveAutomation")} />
-        <ShipperSection data={data} {...sectionProps("saveShipper")} />
-        <CustomsSection data={data} {...sectionProps("saveCustoms")} />
-        <PackagingSection data={data} {...sectionProps("savePackaging")} />
-        {data.novaPost ? <NovaPostSection data={data} {...sectionProps("saveNovaPost")} /> : null}
-        {data.novaPost ? (
-          <NovaPostCheckSection
+  const intentPending = typeof pendingIntent === "string" ? pendingIntent : null;
+  const missingShipper = data.shipper.missing.length;
+  const tabCounts: Partial<Record<SettingsTab, number>> = missingShipper > 0 ? { sender: missingShipper } : {};
+
+  const renderTab = (tab: SettingsTab): ReactNode => {
+  let content: ReactNode = null;
+  switch (tab) {
+    case "store":
+      // Працівник: замість «Магазину Shopify» — стан інтеграцій (у поданні «Усі» вони й так є нижче).
+      content = storeSection ?? (data.tab === "all" ? null : <IntegrationsSection data={data} />);
+      break;
+    case "sender":
+      content = (
+        <>
+          <ShipperSection data={data} {...sectionProps("saveShipper")} />
+          <CustomsSection data={data} {...sectionProps("saveCustoms")} />
+        </>
+      );
+      break;
+    case "carriers":
+      content = (
+        <>
+          {data.novaPost ? <NovaPostSection data={data} {...sectionProps("saveNovaPost")} /> : null}
+          {data.novaPost ? (
+            <NovaPostCheckSection
+              data={data}
+              check={sectionProps("checkNovaPost")}
+              confirm={sectionProps("confirmTariffs")}
+              revoke={sectionProps("revokeTariffs")}
+            />
+          ) : null}
+          <TrackingSection data={data} {...sectionProps("saveTracking")} />
+          <CheckoutRatesSection
             data={data}
-            check={sectionProps("checkNovaPost")}
-            confirm={sectionProps("confirmTariffs")}
-            revoke={sectionProps("revokeTariffs")}
+            {...sectionProps("saveCheckoutRates")}
+            preview={sectionProps("previewRates")}
+            connection={{
+              result: resultFor("enableCheckout") ?? resultFor("disableCheckout"),
+              pendingEnable: pendingIntent === "enableCheckout",
+              pendingDisable: pendingIntent === "disableCheckout",
+            }}
           />
-        ) : null}
-        <CheckoutRatesSection
-          data={data}
-          {...sectionProps("saveCheckoutRates")}
-          preview={sectionProps("previewRates")}
-          connection={{
-            result: resultFor("enableCheckout") ?? resultFor("disableCheckout"),
-            pendingEnable: pendingIntent === "enableCheckout",
-            pendingDisable: pendingIntent === "disableCheckout",
-          }}
+          {data.testCarrier ? <TestCarrierSection data={data} {...sectionProps("saveTestCarrier")} /> : null}
+        </>
+      );
+      break;
+    case "packaging":
+      content = (
+        <>
+          <BoxesCard boxes={data.boxes} />
+          <PackagingSection data={data} {...sectionProps("savePackaging")} />
+          <WarehouseSection data={data} {...sectionProps("saveWarehouse")} />
+        </>
+      );
+      break;
+    case "dimensions":
+      content = <DimensionsCard mapped={data.dimensionsMapped} />;
+      break;
+    case "automation":
+      content = <AutomationSection data={data} {...sectionProps("saveAutomation")} />;
+      break;
+    case "staff":
+      content = <LinkCard title={t("settingsTabs.staff.title")} body={t("settingsTabs.staff.body")} to="/staff" label={t("settingsTabs.staff.open")} />;
+      break;
+    case "notifications":
+      content = (
+        <LinkCard
+          title={t("settingsTabs.notifications.title")}
+          body={t("settingsTabs.notifications.body")}
+          to="/telegram"
+          label={t("settingsTabs.notifications.open")}
         />
-        <TrackingSection data={data} {...sectionProps("saveTracking")} />
-        <WarehouseSection data={data} {...sectionProps("saveWarehouse")} />
-        {data.testCarrier ? <TestCarrierSection data={data} {...sectionProps("saveTestCarrier")} /> : null}
-        <IntegrationsSection data={data} />
-        <Grid columns={{ xs: 1, lg: data.can.demoReset ? 2 : 1 }} gap={4}>
+      );
+      break;
+    case "integrations":
+      content = (
+        <>
+          <IntegrationsSection data={data} />
           <Card title={t("settings.personal.title")}>
             <Text>{t("settings.personal.body")}</Text>
           </Card>
-          {data.can.demoReset ? (
-            <DemoDataSection result={resultFor("resetDemo")} pending={pendingIntent === "resetDemo"} />
-          ) : null}
-        </Grid>
+        </>
+      );
+      break;
+    case "history":
+      content = <HistoryCard entries={data.history} filter={data.historyFilter} />;
+      break;
+    case "backup":
+      content = (
+        <>
+          <TransferCards
+            importResult={resultFor("importSettings")}
+            exportResult={resultFor("exportSettings")}
+            pendingImport={intentPending === "importSettings"}
+            pendingExport={intentPending === "exportSettings"}
+            maxBytes={data.transferMaxBytes}
+          />
+          {data.can.demoReset ? <DemoDataSection result={resultFor("resetDemo")} pending={pendingIntent === "resetDemo"} /> : null}
+        </>
+      );
+      break;
+  }
+  return content;
+  };
+  // «Усі налаштування»: категорії підряд (без «Історії дій» — вона окремою вкладкою).
+  const content =
+    data.tab === "all" ? (
+      <>
+        {data.tabs
+          .filter((k) => k !== "history")
+          .map((k) => (
+            <Fragment key={k}>{renderTab(k)}</Fragment>
+          ))}
+      </>
+    ) : (
+      renderTab(data.tab)
+    );
+
+  return (
+    <Page
+      title={t("nav.settings")}
+      titleMeta={data.mode === "demo" ? <Badge tone="outline">{t("common.demo")}</Badge> : undefined}
+    >
+      <Stack gap={4}>
+        <SettingsTabs tabs={data.tabs} selected={data.tab} counts={tabCounts} />
+        {content}
       </Stack>
     </Page>
   );

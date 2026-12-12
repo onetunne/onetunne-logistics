@@ -640,6 +640,7 @@ export default function TelegramSimulatorPage() {
           <fetcher.Form
             method="post"
             className="ot-sim-input"
+            data-ot-allow-repeat=""
             onSubmit={(e) => {
               // Поле очищується одразу ПІСЛЯ того, як надсилання прочитало текст (а не по завершенні запиту: інакше
               // очищення стерло б наступне повідомлення, набране, поки бот відповідав).

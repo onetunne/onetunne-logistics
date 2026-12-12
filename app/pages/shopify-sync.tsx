@@ -209,6 +209,7 @@ export default function ShopifySyncPage() {
     skipped?: number;
     failed?: string[];
   } | null;
+  const importRunning = imp?.status === "queued" || imp?.status === "running";
   const hasAllOrders = (data.shop?.scopes ?? "").split(",").includes("read_all_orders");
   const missingScopes = data.stage3Scopes.filter((s) => !s.granted);
   return (
@@ -258,12 +259,16 @@ export default function ShopifySyncPage() {
                 <Banner tone="warning">{t("shopify.webhooks.missing", { topics: data.webhooks.missing.join(", ") })}</Banner>
               ) : null}
               {data.webhooks.state !== "up_to_date" ? <Text variant="body-sm">{t("shopify.webhooks.pending")}</Text> : null}
-              <Form method="post">
-                <input type="hidden" name="intent" value="registerWebhooks" />
-                <Button type="submit" loading={busy}>
-                  {t("shopify.webhooks.button")}
-                </Button>
-              </Form>
+              {data.webhooks.state !== "up_to_date" || data.webhooks.missing.length > 0 ? (
+                <Form method="post">
+                  <input type="hidden" name="intent" value="registerWebhooks" />
+                  <Button type="submit" variant="primary" loading={busy}>
+                    {t("shopify.webhooks.button")}
+                  </Button>
+                </Form>
+              ) : (
+                <Badge tone="success">{t("shopify.webhooks.upToDate")}</Badge>
+              )}
             </Stack>
           </Card>
         ) : null}
@@ -328,9 +333,10 @@ export default function ShopifySyncPage() {
                   message={t("shopify.import.confirmMessage")}
                   confirmLabel={t("shopify.import.button")}
                   cancelLabel={t("common.cancel")}
-                  disabled={!data.shop}
+                  disabled={!data.shop || importRunning}
+                  loading={busy || importRunning}
                 >
-                  {t("shopify.import.button")}
+                  {importRunning ? t("shopify.import.running") : t("shopify.import.button")}
                 </ConfirmSubmitButton>
               </Stack>
             </Form>

@@ -165,7 +165,7 @@ const OURS: GqlCarrierService = {
   supportsServiceDiscovery: true,
 };
 
-const SETTINGS_URL = "http://localhost/app/settings";
+const SETTINGS_URL = "http://localhost/app/settings?tab=all";
 
 async function load() {
   return page.loader({ request: new Request(SETTINGS_URL), params: {}, context: {} } as never);
@@ -198,13 +198,8 @@ function renderAll(element: ReactElement): Promise<string> {
   });
 }
 
-/** Сторінка в дереві root → app-layout → сторінка; streaming: true — чекати на всі дані, false — лише оболонка. */
-async function renderPage(
-  path: string,
-  route: { loader: LoaderFunction; action?: ActionFunction; Component: ComponentType },
-  opts: { streaming?: boolean } = {},
-): Promise<string> {
-  const shell: ShellData = {
+function ownerShell(): ShellData {
+  return {
     mode: "production",
     basePath: "/app",
     actor: { id: "shopify:1", displayName: "Owner", role: "owner", permissions: [...PERMISSIONS] },
@@ -213,6 +208,15 @@ async function renderPage(
     openProblems: 0,
     demo: null,
   };
+}
+
+/** Сторінка в дереві root → app-layout → сторінка; streaming: true — чекати на всі дані, false — лише оболонка. */
+async function renderPage(
+  path: string,
+  route: { loader: LoaderFunction; action?: ActionFunction; Component: ComponentType },
+  opts: { streaming?: boolean } = {},
+): Promise<string> {
+  const shell = ownerShell();
   const routes = [
     {
       id: "root",
@@ -225,7 +229,7 @@ async function renderPage(
           path: "app",
           loader: () => shell,
           Component: Outlet,
-          children: [{ id: "page", path: path.replace(/^\/app\//, ""), ...route }],
+          children: [{ id: "page", path: path.replace(/^\/app\//, "").replace(/\?.*$/, ""), ...route }],
         },
       ],
     },
@@ -270,7 +274,7 @@ describe("production settings: Nova Post and secrets", () => {
       expect(json.includes(secret), secret).toBe(false);
     }
 
-    const html = await renderPage("/app/settings", settingsRoute());
+    const html = await renderPage("/app/settings?tab=all", settingsRoute());
     expect(html).toContain(uk("settings.novaPost.title"));
     expect(html).toContain(uk("settings.novaPost.notRegistered"));
     expect(html).toContain(uk("settings.integrations.novaPost.keyNotRegistered"));
@@ -282,14 +286,14 @@ describe("production settings: Nova Post and secrets", () => {
   it("no key → honest «not configured»; a registered Nova Post with creation enabled is shown as such", async () => {
     delete m.env.NOVA_POSHTA_API_KEY;
     expect((await load()).integrations.novaPost).toMatchObject({ registered: false, apiKeyConfigured: false });
-    expect(await renderPage("/app/settings", settingsRoute())).toContain(uk("settings.integrations.novaPost.noKey"));
+    expect(await renderPage("/app/settings?tab=all", settingsRoute())).toContain(uk("settings.integrations.novaPost.noKey"));
 
     setContext({ carriers: [fakeNovaPost()], defaultCarrier: "nova_post" });
     m.env.NOVA_POSHTA_API_KEY = KEY_SENTINEL;
     const data = await load();
     expect(data.novaPost).toMatchObject({ registered: true, shipmentsEnabled: true });
     expect(data.integrations.novaPost).toMatchObject({ registered: true, isDefault: true, apiKeyConfigured: true });
-    const html = await renderPage("/app/settings", settingsRoute());
+    const html = await renderPage("/app/settings?tab=all", settingsRoute());
     expect(html).toContain(uk("settings.novaPost.creation.enabledHelp"));
     expect(html).toContain(uk("settings.integrations.novaPost.registered"));
   });
@@ -306,7 +310,7 @@ describe("production settings: Checkout connection state", () => {
     const data = await load();
     expect(data.checkoutConnection).toBeInstanceOf(Promise);
     // Оболонка сторінки рендериться одразу (без очікування Shopify), стан — «Перевіряємо…».
-    const shellOnly = await renderPage("/app/settings", settingsRoute(), { streaming: false });
+    const shellOnly = await renderPage("/app/settings?tab=all", settingsRoute(), { streaming: false });
     expect(shellOnly).toContain(uk("settings.checkoutConnection.loading"));
     expect(shellOnly).toContain(uk("settings.customs.title"));
     await vi.waitFor(() => expect(pending.length).toBe(2));
@@ -344,20 +348,20 @@ describe("production settings: Checkout connection state", () => {
     const data = await load();
     expect(data.checkoutConnection).toEqual({ kind: "ownerOnly" });
     expect(m.adminShops).toEqual([]);
-    const html = await renderPage("/app/settings", settingsRoute());
+    const html = await renderPage("/app/settings?tab=all", settingsRoute());
     expect(html).toContain(uk("settings.checkoutConnection.title"));
     expect(html).not.toContain(uk("settings.checkoutConnection.enable.button"));
   });
 
   it("unavailable: not installed, missing write_shipping, not configured — with explanations, no buttons", async () => {
     expect(await (await load()).checkoutConnection).toEqual({ kind: "unavailable", reason: "not_installed", scope: null, shop: null });
-    let html = await renderPage("/app/settings", settingsRoute());
+    let html = await renderPage("/app/settings?tab=all", settingsRoute());
     expect(html).toContain(uk("settings.checkoutConnection.reason.not_installed"));
     expect(html).not.toContain(uk("settings.checkoutConnection.enable.button"));
 
     await install("read_orders,write_merchant_managed_fulfillment_orders");
     expect(await (await load()).checkoutConnection).toEqual({ kind: "unavailable", reason: "missing_scope", scope: "write_shipping", shop: SHOP });
-    html = await renderPage("/app/settings", settingsRoute());
+    html = await renderPage("/app/settings?tab=all", settingsRoute());
     expect(html).toContain(uk("settings.checkoutConnection.reason.missing_scope").replace("{scope}", "write_shipping"));
     expect(html).not.toContain(uk("settings.checkoutConnection.enable.button"));
     expect(m.adminShops).toEqual([]);
@@ -378,14 +382,14 @@ describe("production settings: Checkout connection state", () => {
       // Ця імітація не відповідає на запит shop.features — ознака невідома.
       marketDrivenShipping: null,
     });
-    let html = await renderPage("/app/settings", settingsRoute());
+    let html = await renderPage("/app/settings?tab=all", settingsRoute());
     expect(html).toContain(uk("settings.checkoutConnection.state.notRegistered"));
     expect(html).toContain(uk("settings.checkoutConnection.enable.button"));
     expect(html).not.toContain(uk("settings.checkoutConnection.disable.button"));
     expect(html).not.toContain(uk("settings.checkoutConnection.loading"));
 
     m.admin = fakeAdmin([OURS]).admin;
-    html = await renderPage("/app/settings", settingsRoute());
+    html = await renderPage("/app/settings?tab=all", settingsRoute());
     expect(html).toContain(uk("settings.checkoutConnection.state.active"));
     // Невідомо, чи доставка за ринками: обидві інструкції (зона профілю і ринок).
     expect(html).toContain(uk("settings.checkoutConnection.enable.zone").replace("{name}", "ONE TUNNE Logistics"));
@@ -395,7 +399,7 @@ describe("production settings: Checkout connection state", () => {
     const marketAdmin = fakeAdmin([OURS]).admin;
     m.admin = (async (query: string, variables?: Record<string, unknown>) =>
       query.includes("OtShopShippingFeatures") ? { shop: { features: { marketDrivenShipping: true } } } : marketAdmin(query, variables)) as AdminGraphql;
-    html = await renderPage("/app/settings", settingsRoute());
+    html = await renderPage("/app/settings?tab=all", settingsRoute());
     expect(html).toContain(uk("settings.checkoutConnection.enable.market").replace("{name}", "ONE TUNNE Logistics"));
     expect(html).not.toContain(uk("settings.checkoutConnection.enable.zone").replace("{name}", "ONE TUNNE Logistics"));
     expect(html).toContain(uk("settings.checkoutConnection.badge.active"));
@@ -405,7 +409,7 @@ describe("production settings: Checkout connection state", () => {
     expect(html.includes(carrierServiceToken(SECRET, SHOP))).toBe(false);
 
     m.admin = fakeAdmin([{ ...OURS, callbackUrl: `https://old.example.test/carrier-service/${carrierServiceToken(SECRET, SHOP)}` }]).admin;
-    html = await renderPage("/app/settings", settingsRoute());
+    html = await renderPage("/app/settings?tab=all", settingsRoute());
     expect(html).toContain(uk("settings.checkoutConnection.state.stale"));
   });
 
@@ -415,7 +419,7 @@ describe("production settings: Checkout connection state", () => {
       throw new Error("Shopify is down");
     }) as AdminGraphql;
     expect(await (await load()).checkoutConnection).toEqual({ kind: "error", shop: SHOP });
-    const html = await renderPage("/app/settings", settingsRoute());
+    const html = await renderPage("/app/settings?tab=all", settingsRoute());
     expect(html).toContain(uk("settings.checkoutConnection.state.error"));
     expect(html).toContain(uk("settings.checkoutConnection.enable.button"));
     expect(html).toContain(uk("settings.customs.title"));
@@ -476,7 +480,15 @@ describe("production settings: Checkout connection actions", () => {
         path: "/",
         loader: () => ({ locale: "uk" }),
         Component: Outlet,
-        children: [{ id: "page", path: "app/settings", ...settingsRoute() }],
+        children: [
+          {
+            id: "routes/app-layout",
+            path: "app",
+            loader: () => ownerShell(),
+            Component: Outlet,
+            children: [{ id: "page", path: "settings", ...settingsRoute() }],
+          },
+        ],
       },
     ]);
     const body = new FormData();

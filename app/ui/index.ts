@@ -13,6 +13,7 @@ export {
   type NavItem,
 } from "./AppShell";
 export { Page, type PageProps } from "./Page";
+export { ActionMenu, type ActionMenuProps } from "./ActionMenu";
 export { Card, type CardProps } from "./Card";
 export {
   Stack,

@@ -3710,3 +3710,50 @@ html[data-theme="dark"] {
     break-inside: avoid;
   }
 }
+
+/* Захист від подвійного надсилання (components/submit-guard.tsx): кнопки форми, що надсилається, неактивні. */
+form[data-ot-submitting] button[type="submit"] {
+  pointer-events: none;
+  opacity: 0.6;
+}
+
+/* Меню «⋯» (ActionMenu): повторні й додаткові дії. */
+.ot-action-menu {
+  position: relative;
+  display: inline-block;
+}
+.ot-action-menu > summary {
+  list-style: none;
+  min-width: 44px;
+  justify-content: center;
+}
+.ot-action-menu > summary::-webkit-details-marker {
+  display: none;
+}
+.ot-action-menu > summary::after {
+  content: none;
+}
+.ot-action-menu__panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--ot-space-1, 4px);
+  min-width: 220px;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: var(--ot-space-2, 8px);
+  background: var(--ot-color-surface, #fff);
+  border: 1px solid var(--ot-color-border, #ddd);
+  border-radius: var(--ot-radius-md, 8px);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.16);
+}
+.ot-action-menu__panel form,
+.ot-action-menu__panel .ot-button {
+  width: 100%;
+}
+.ot-action-menu__panel .ot-button {
+  justify-content: flex-start;
+}

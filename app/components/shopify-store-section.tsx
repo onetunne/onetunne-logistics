@@ -281,7 +281,7 @@ export function ShopifyStoreSection({ store, dimensions, warehouseVersion, units
 
         <Divider />
         <Stack gap={3}>
-          <Text variant="heading-sm">{t("shopifyStore.dimensions.title")}</Text>
+          <Text variant="heading-sm" id="shopify-dimensions">{t("shopifyStore.dimensions.title")}</Text>
           <Text variant="body-sm" tone="subdued">
             {t("shopifyStore.dimensions.body")}
           </Text>

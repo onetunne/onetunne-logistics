@@ -91,7 +91,7 @@ export function StoreMismatchBanner({
       title={t("shopifyStore.mismatch.title")}
       action={
         isOwner ? (
-          <Button variant="primary" to={`${basePath}/settings#shopify-store`}>
+          <Button variant="primary" to={`${basePath}/settings?tab=store#shopify-store`}>
             {t("shopifyStore.mismatch.openSettings")}
           </Button>
         ) : (

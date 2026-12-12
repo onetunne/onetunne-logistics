@@ -51,6 +51,7 @@ import botWarehouse from "./messages/bot-warehouse";
 import botNotify from "./messages/bot-notify";
 import telegramPage from "./messages/telegram-page";
 import shopifyStore from "./messages/shopify-store";
+import settingsTabs from "./messages/settings-tabs";
 
 export * from "./types";
 
@@ -103,6 +104,7 @@ export const MESSAGE_MODULES: Record<string, MessageModule> = {
   botNotify,
   telegramPage,
   shopifyStore,
+  settingsTabs,
 };
 
 function merge(locale: Locale): Messages {

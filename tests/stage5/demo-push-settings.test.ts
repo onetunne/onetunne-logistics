@@ -99,7 +99,7 @@ async function render(mode: Mode): Promise<string> {
     },
   ];
   const handler = createStaticHandler(routes);
-  const context = await handler.query(new Request(`http://localhost/${base}/settings`));
+  const context = await handler.query(new Request(`http://localhost/${base}/settings?tab=all`));
   if (context instanceof Response) throw new Error(`unexpected response ${context.status}`);
   expect(context.errors).toBeNull();
   const html = renderToString(h(StaticRouterProvider, { router: createStaticRouter(handler.dataRoutes, context), context }));
@@ -165,7 +165,7 @@ describe("settings → warehouse: Shopify options in the demo (e2e-5)", () => {
 
   it("saving in the demo stores the chosen values as they are (same semantics as production)", async () => {
     setContext("demo");
-    const { version } = (await page.loader({ request: new Request("http://localhost/demo/settings"), params: {}, context: {} } as never)).warehouse;
+    const { version } = (await page.loader({ request: new Request("http://localhost/demo/settings?tab=all"), params: {}, context: {} } as never)).warehouse;
     const r = await save("demo", version, { shopifyPush: "deltas", externalShopifyChanges: "apply" });
     expect(r).toMatchObject({ ok: true, intent: "saveWarehouse" });
     expect(await getSetting(handle.db, "warehouse")).toMatchObject({ shopifyPush: "deltas", externalShopifyChanges: "apply" });

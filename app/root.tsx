@@ -12,6 +12,7 @@ import {
   useRouteLoaderData,
 } from "react-router";
 import stylesHref from "~/ui/styles.css?url";
+import { SubmitGuard } from "~/components/submit-guard";
 import { readPreferences } from "~/server/cookies.server";
 import { makeT, DEFAULT_LOCALE } from "~/i18n";
 
@@ -46,6 +47,7 @@ export default function App() {
   const { locale, theme } = useLoaderData<typeof loader>();
   return (
     <Document locale={locale} theme={theme}>
+      <SubmitGuard />
       <Outlet />
     </Document>
   );

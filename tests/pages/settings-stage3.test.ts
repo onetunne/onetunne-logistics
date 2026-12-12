@@ -42,7 +42,7 @@ afterAll(() => {
   resetEnvCache();
 });
 
-const URL_ = "http://localhost/demo/settings";
+const URL_ = "http://localhost/demo/settings?tab=all";
 type Fields = Record<string, string | string[]>;
 
 async function headers(role?: "owner" | "staff"): Promise<HeadersInit> {
