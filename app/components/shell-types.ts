@@ -9,5 +9,7 @@ export interface ShellData {
   automation: { mode: AutomationMode; globalPause: boolean };
   openProblems: number;
   demo: { passwordProtected: boolean } | null;
+  /** Робочий режим: застосунок відкрито в магазині, якому НЕ належать дані (потрібен перехід у «Налаштуваннях»). */
+  storeMismatch?: { sessionShop: string; boundShop: string | null } | null;
   apiKey?: string;
 }

@@ -47,6 +47,7 @@ import {
   requiredShipperFields,
   ROUNDING_MODES,
   SENDER_TYPES,
+  SHOPIFY_DIMENSION_UNITS,
   shipperSchema,
   TEST_CARRIER_SIMULATIONS,
   type SettingsKey,
@@ -54,6 +55,10 @@ import {
 } from "~/modules/settings/schema";
 import { loadSettings, updateSetting, type UpdateSettingResult } from "~/modules/settings/settings.server";
 import { saveWarehouseSettings } from "~/modules/warehouse/settings.server";
+import { STORE_INTENTS, runStoreIntent, type StoreIntent } from "~/modules/shopify-sync/store-actions.server";
+import { storeStatus, type CountComparison } from "~/modules/shopify-sync/store-binding.server";
+import type { DimensionDefinitionView } from "~/modules/shopify-sync/dimensions.server";
+import { ShopifyStoreSection } from "~/components/shopify-store-section";
 import { currentShop } from "~/modules/shopify-sync/sync.server";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
@@ -107,6 +112,7 @@ const INTENTS = [
   "saveWarehouse",
   "saveTestCarrier",
   "resetDemo",
+  ...STORE_INTENTS,
 ] as const;
 type Intent = (typeof INTENTS)[number];
 
@@ -135,7 +141,13 @@ export interface SubmittedFxRow {
 }
 
 /** Результат дії з позначкою форми, якій він належить (банер показується лише в ній). */
-export type SettingsActionResult = ActionResult & { intent: string; preview?: CheckoutPreviewView; fxRows?: SubmittedFxRow[] };
+export type SettingsActionResult = ActionResult & {
+  intent: string;
+  preview?: CheckoutPreviewView;
+  fxRows?: SubmittedFxRow[];
+  compare?: CountComparison;
+  definitions?: DimensionDefinitionView[];
+};
 
 type CapabilityFlags = Pick<CarrierCapabilities, "rates" | "documents" | "tracking" | "createShipment" | "cancelShipment">;
 
@@ -227,6 +239,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
     checkoutServiceName: DEFAULT_CARRIER_SERVICE_NAME,
     tracking: { value: values.tracking, version: versions.tracking },
     warehouse: { value: values.warehouse, version: versions.warehouse },
+    /** Магазин Shopify: підключений магазин, синхронізація, перехід (лише власник у робочому режимі; без ключів доступу). */
+    store: ctx.mode === "production" && ctx.actor.role === "owner" && canManage ? await storeStatus(ctx.db, ctx.sessionShop) : null,
+    storeOptions: { dimensionUnits: [...SHOPIFY_DIMENSION_UNITS] },
     testCarrier: isDemo ? { value: values.testCarrier, version: versions.testCarrier } : null,
     integrations: {
       // Лише булеві ознаки та публічні назви — жодних значень змінних середовища.
@@ -333,6 +348,10 @@ export async function action({ request }: ActionFunctionArgs): Promise<SettingsA
   }
 }
 
+function isStoreIntent(value: string): value is StoreIntent {
+  return (STORE_INTENTS as readonly string[]).includes(value);
+}
+
 function isIntent(value: string): value is Intent {
   return (INTENTS as readonly string[]).includes(value);
 }
@@ -341,9 +360,12 @@ type IntentResult = ActionResult & {
   preview?: CheckoutPreviewView;
   fxRows?: SubmittedFxRow[];
   connectionCheck?: NovaPostConnectionCheck;
+  compare?: CountComparison;
+  definitions?: DimensionDefinitionView[];
 };
 
 async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): Promise<IntentResult> {
+  if (isStoreIntent(intent)) return runStoreIntent(ctx, intent, form);
   switch (intent) {
     case "saveAutomation": {
       requirePermission(ctx.actor, "automation.manage");
@@ -822,6 +844,16 @@ export default function SettingsPage() {
           }}
         />
         <TrackingSection data={data} {...sectionProps("saveTracking")} />
+        {data.store ? (
+          <ShopifyStoreSection
+            store={data.store}
+            dimensions={data.warehouse.value.shopifyDimensions}
+            warehouseVersion={data.warehouse.version}
+            units={data.storeOptions.dimensionUnits}
+            resultFor={(intent) => resultFor(intent)}
+            pendingIntent={typeof pendingIntent === "string" ? pendingIntent : null}
+          />
+        ) : null}
         <WarehouseSection data={data} {...sectionProps("saveWarehouse")} />
         {data.testCarrier ? <TestCarrierSection data={data} {...sectionProps("saveTestCarrier")} /> : null}
         <IntegrationsSection data={data} />

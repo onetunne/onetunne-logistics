@@ -56,6 +56,8 @@ import {
 import { logger } from "~/lib/logger.server";
 import { JOB, orderSyncDedupeKey } from "./jobs";
 import { startCollectionsSync } from "./collections.server";
+import { startDimensionsSync } from "./dimensions.server";
+import { bindShopIfFirst, boundShop, isShopAllowed } from "./store-binding.server";
 
 export { JOB } from "./jobs";
 
@@ -210,6 +212,8 @@ export async function syncProductsPage(db: Db, admin: AdminGraphql, shop: string
     await db.update(shopInstallations).set({ productsSyncedAt: new Date(), updatedAt: new Date() }).where(eq(shopInstallations.shop, shop));
     // Етап 5: після повної синхронізації товарів — колекції й членство (шаблони комплектації «на колекцію»).
     await startCollectionsSync(db, shop);
+    // Габарити з метаполів Shopify — лише коли власник указав, де вони зберігаються (dimensions.server.ts).
+    await startDimensionsSync(db, shop);
   }
   return data.products.nodes.length;
 }
@@ -1430,6 +1434,10 @@ export async function recordInstallation(db: Db, shop: string, scopes: string | 
     // Час реєстрації підписок записує recordWebhookRegistration (лише після підтвердження Shopify).
     await db.insert(shopInstallations).values({ shop, scopes });
   }
+  // Перше встановлення на чисту базу — прив'язка до цього магазину; інший магазин, коли дані належать прив'язаному, —
+  // без синхронізації (перехід — лише кнопкою власника, store-binding.server.ts).
+  await bindShopIfFirst(db, shop);
+  if (!(await isShopAllowed(db, shop))) return { firstSync: false };
   const firstSync = !existing?.productsSyncedAt;
   if (firstSync) await enqueueJob(db, JOB.productsPage, { shop, after: null }, { dedupeKey: "products:start" });
   return { firstSync };
@@ -1444,6 +1452,15 @@ export async function recordUninstall(db: DbOrTx, shop: string) {
 }
 
 export async function currentShop(db: DbOrTx): Promise<typeof shopInstallations.$inferSelect | null> {
+  // Прив'язаний магазин (store-binding.server.ts) — єдиний, з яким працює застосунок.
+  const bound = await boundShop(db);
+  if (bound !== null) {
+    const [own] = await db
+      .select()
+      .from(shopInstallations)
+      .where(and(eq(shopInstallations.shop, bound), isNull(shopInstallations.uninstalledAt)));
+    return own ?? null;
+  }
   const [row] = await db
     .select()
     .from(shopInstallations)

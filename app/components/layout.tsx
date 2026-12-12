@@ -18,6 +18,14 @@ export function LayoutBody({ embedded }: { embedded: boolean }) {
           {t("demo.banner.body")}
         </Banner>
       ) : null}
+      {shell.storeMismatch ? (
+        <Banner tone="critical" title={t("shopifyStore.mismatch.title")}>
+          {t("shopifyStore.mismatch.body", {
+            session: shell.storeMismatch.sessionShop,
+            bound: shell.storeMismatch.boundShop ?? t("shopifyStore.unknownShop"),
+          })}
+        </Banner>
+      ) : null}
       {shell.automation.globalPause ? (
         <Banner tone="warning" title={t("dashboard.automation.pausedTitle")}>
           {t("dashboard.automation.pausedBody")}

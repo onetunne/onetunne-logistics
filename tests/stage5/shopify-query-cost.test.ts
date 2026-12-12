@@ -33,6 +33,7 @@ import {
   MEMBERSHIP_PRODUCTS_PAGE_SIZE,
   PRODUCT_COLLECTIONS_PAGE_SIZE,
 } from "~/modules/shopify-sync/collections.server";
+import { DIMENSIONS_PAGE_SIZE, METAFIELD_DEFINITIONS_FIRST } from "~/integrations/shopify/store-graphql";
 import { logger } from "~/lib/logger.server";
 import { QUERY_COST_BUDGET, SHOPIFY_SINGLE_QUERY_LIMIT, operationName, parseOperation, requestedQueryCost } from "../helpers/shopify-query-cost";
 
@@ -75,6 +76,10 @@ const SIZES: Record<string, Record<string, unknown>> = {
   OtOrderRefunds: { id: GID },
   OtOrdersUpdatedSince: { query: "updated_at:>='2026-11-01T00:00:00Z'", after: null },
   OtVariantCosts: { after: null },
+  // Перехід на основний магазин: огляд кількостей, визначення метаполів, габарити з метаполів (store-graphql.ts).
+  OtShopOverview: { ordersQuery: "created_at:>=2026-01-01", paidQuery: "created_at:>=2026-01-01 financial_status:paid" },
+  OtMetafieldDefinitions: { first: METAFIELD_DEFINITIONS_FIRST },
+  OtVariantDimensions: { first: DIMENSIONS_PAGE_SIZE, after: null, namespace: "custom", lengthKey: "l", widthKey: "w", heightKey: "h" },
 };
 
 const modules = import.meta.glob("/app/integrations/shopify/*.ts", { eager: true }) as Record<string, Record<string, unknown>>;

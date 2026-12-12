@@ -149,6 +149,10 @@ export function wrapAdminGraphql(raw: RawGraphql): AdminGraphql {
 
 /** Клієнт для конкретного магазину за збереженою офлайн-сесією. */
 export async function adminClientFor(shop: string): Promise<AdminGraphql> {
+  // Застосунок працює лише з прив'язаним магазином (store-binding.server.ts): інший магазин → SHOP_NOT_BOUND без повторів.
+  const { getProductionRuntime } = await import("~/server/production-runtime.server");
+  const { assertShopAllowed } = await import("~/modules/shopify-sync/store-binding.server");
+  await assertShopAllowed((await getProductionRuntime()).handle.db, shop);
   const { getShopify } = await import("~/shopify.server");
   const shopify = await getShopify();
   const { admin } = await shopify.unauthenticated.admin(shop);

@@ -34,6 +34,10 @@ export const JOB = {
   bulkOperation: "bulk.operation",
   /** Етап 7: щоденне очищення журналу команд і старих масових операцій (180 днів). */
   commandsPurge: "commands.purge",
+  /** Габарити варіантів із метаполів Shopify (сторінка; dimensions.server.ts). Лише читання Shopify. */
+  dimensionsPage: "shopify.dimensions_page",
+  /** Щоденна повна повторна синхронізація каталогу (товари, ціни, залишки, габарити) — ланцюжок (store-binding.server.ts). */
+  scheduledCatalogSync: "shopify.catalog_scheduled",
 } as const;
 
 /** dedupeKey завдання синхронізації замовлення (webhooks, імпорт, повторне читання після скасування накладної). */

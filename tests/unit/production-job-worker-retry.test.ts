@@ -37,6 +37,8 @@ const schedules = {
   scheduleMessengerPurge: vi.fn(async () => true),
   // Етап 8 (S8-3A): ланцюжок сповіщень бота (messenger.notify).
   scheduleMessengerNotify: vi.fn(async () => true),
+  // Перехід на основний магазин: щоденна повна синхронізація товарів (shopify.catalog_scheduled).
+  scheduleCatalogSyncCheck: vi.fn(async () => {}),
 };
 
 vi.mock("~/db/client.server", async (importOriginal) => ({
@@ -92,6 +94,11 @@ vi.mock("~/modules/messenger/jobs.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/modules/messenger/jobs.server")>()),
   scheduleMessengerPurge: schedules.scheduleMessengerPurge,
   scheduleMessengerNotify: schedules.scheduleMessengerNotify,
+}));
+
+vi.mock("~/modules/shopify-sync/store-binding.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/shopify-sync/store-binding.server")>()),
+  scheduleCatalogSyncCheck: schedules.scheduleCatalogSyncCheck,
 }));
 
 const g = globalThis as unknown as { __otProdRuntimeInit?: unknown };

@@ -2,6 +2,7 @@
  * Прийом webhooks Shopify: автентичність (HMAC) перевіряє authenticate.webhook у маршруті;
  * тут — дедуплікація за X-Shopify-Webhook-Id і постановка завдання в чергу. Відповідь швидка (<1 с).
  */
+import { logger } from "~/lib/logger.server";
 import type { Db } from "~/db/client.server";
 import { enqueueJob } from "~/modules/jobs/queue.server";
 import { inventoryItemGidFromLevelPayload } from "~/integrations/shopify/inventory-graphql";
@@ -10,6 +11,7 @@ import { enqueueFinanceOrderSync } from "~/modules/finance-sync/schedule.server"
 import { scheduleCollectionSync } from "./collections.server";
 import { gidFromPayload, orderGidFromOrderEditPayload, orderGidFromRefundPayload } from "./mappers";
 import { JOB, orderSyncDedupeKey } from "./jobs";
+import { isShopAllowed } from "./store-binding.server";
 
 /** Теми webhook, на які застосунок підписується (shop-specific, реєструються після встановлення). */
 export const WEBHOOK_TOPICS = [
@@ -46,6 +48,13 @@ export interface IncomingWebhook {
 export async function handleShopifyWebhook(db: Db, event: IncomingWebhook): Promise<"queued" | "duplicate" | "ignored"> {
   const topic = normalizeTopic(event.topic);
   if (!(await claimWebhook(db, { webhookId: event.webhookId, topic, shop: event.shop }))) return "duplicate";
+  // Події магазину, до якого застосунок НЕ прив'язаний, не обробляються (дані належать лише прив'язаному магазину).
+  if (!(await isShopAllowed(db, event.shop))) {
+    // «Оброблено» без помилки: це не збій (напр. застосунок ще встановлено в старому тестовому магазині).
+    await completeWebhook(db, event.webhookId);
+    logger.info("shopify.webhook_foreign_shop", { topic });
+    return "ignored";
+  }
   try {
     let queued = false;
     const shop = event.shop;

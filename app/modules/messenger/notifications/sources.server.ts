@@ -249,6 +249,10 @@ async function scanIssues(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
           eq(issues.severity, "error"),
           inArray(issues.code, [...ADDRESS_PROBLEM_CODES]),
           ne(orders.status, "cancelled"),
+          // Імпорт старих замовлень (повна синхронізація) не надсилає сповіщень: проблеми, знайдені під час імпорту
+          // (до години після нього), видно лише в розділі «Проблеми».
+          sql`not exists (select 1 from ${auditLog} a where a.entity_type = 'order' and a.entity_id = ${orders.id}::text
+            and a.action = 'shopify.order_imported' and a.created_at >= ${issues.createdAt} - interval '1 hour')`,
         ),
       )
       .orderBy(asc(issues.createdAt))

@@ -24,6 +24,8 @@ import {
 } from "./collections.server";
 import { fulfillShipment, reportFulfillmentFailure } from "./fulfillment.server";
 import { runFulfillmentRefresh } from "./fulfillment-refresh.server";
+import { syncDimensionsPage } from "./dimensions.server";
+import { runScheduledCatalogSync } from "./store-binding.server";
 import { openNewVariantsFromShopify } from "./inventory-opening.server";
 import { ensureWebhookSubscriptions, type WebhookRegistrar } from "./webhook-subscriptions.server";
 import {
@@ -168,6 +170,20 @@ export function createSyncHandlers(deps: SyncDeps): JobHandlers {
         const admin = await deps.admin(shop);
         await syncProductsPage(deps.db, admin, shop, str(p.after), await shopCurrency(admin, shop));
         await autoOpenNewVariants(deps.db, admin, null);
+      },
+    },
+    [JOB.dimensionsPage]: {
+      run: async (job) => {
+        const p = job.payload as Record<string, unknown>;
+        const shop = String(p.shop);
+        const outcome = await syncDimensionsPage(deps.db, await deps.admin(shop), shop, str(p.after), p.progress);
+        if (outcome.done) logger.info("shopify.dimensions_synced", { ...outcome });
+      },
+    },
+    [JOB.scheduledCatalogSync]: {
+      run: async () => {
+        const outcome = await runScheduledCatalogSync(deps.db);
+        logger.info("shopify.catalog_scheduled", { outcome });
       },
     },
     [JOB.importOrdersPage]: {

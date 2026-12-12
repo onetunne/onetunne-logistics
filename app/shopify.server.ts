@@ -82,6 +82,9 @@ const g = globalThis as unknown as { __otShopify?: Promise<ShopifyAppInstance> }
  * (unauthenticated.admin сам оновлює прострочений офлайн-токен), без участі власника.
  */
 export async function registerShopWebhooks(shop: string) {
+  const { getProductionRuntime } = await import("~/server/production-runtime.server");
+  const { assertShopAllowed } = await import("~/modules/shopify-sync/store-binding.server");
+  await assertShopAllowed((await getProductionRuntime()).handle.db, shop);
   const shopify = await getShopify();
   const { session } = await shopify.unauthenticated.admin(shop);
   return shopify.registerWebhooks({ session });

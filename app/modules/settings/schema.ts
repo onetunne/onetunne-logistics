@@ -229,6 +229,41 @@ export const telegramSchema = z.object({
   allowStaff: z.boolean().default(true),
 });
 
+/** Одиниці числових метаполів габаритів (тип `dimension` несе одиницю сам). */
+export const SHOPIFY_DIMENSION_UNITS = ["mm", "cm", "m", "in"] as const;
+const metafieldIdent = z
+  .string()
+  .trim()
+  .max(64)
+  .regex(/^[A-Za-z0-9_.\-]*$/, "metafield");
+
+/**
+ * Де в Shopify зберігаються габарити товару. Окремих полів габаритів у Shopify немає (InventoryItemMeasurement — лише
+ * вага), тож лише метаполя: простір імен + ключі довжини/ширини/висоти; спершу метаполе варіанта, далі — товару.
+ * Порожньо — габарити з Shopify не читаються (лише введені в застосунку).
+ */
+export const shopifyDimensionsSchema = z.object({
+  namespace: metafieldIdent.default(""),
+  lengthKey: metafieldIdent.default(""),
+  widthKey: metafieldIdent.default(""),
+  heightKey: metafieldIdent.default(""),
+  unit: z.enum(SHOPIFY_DIMENSION_UNITS).default("cm"),
+});
+export type ShopifyDimensionsMapping = z.infer<typeof shopifyDimensionsSchema>;
+
+export const DEFAULT_SHOPIFY_DIMENSIONS: ShopifyDimensionsMapping = {
+  namespace: "",
+  lengthKey: "",
+  widthKey: "",
+  heightKey: "",
+  unit: "cm",
+};
+
+/** Відповідність налаштована повністю (простір імен і всі три ключі). */
+export function dimensionsMappingConfigured(m: ShopifyDimensionsMapping | null | undefined): m is ShopifyDimensionsMapping {
+  return Boolean(m && m.namespace && m.lengthKey && m.widthKey && m.heightKey);
+}
+
 export const warehouseSchema = z.object({
   /**
    * Відсоток заповнення коробки для автоматичного підбору: сумарний об'єм товарів ≤ цього відсотка внутрішнього
@@ -260,6 +295,8 @@ export const warehouseSchema = z.object({
    * Інші рухи (коригування, брак, витрата матеріалів) ніколи не роблять on_hand від'ємним.
    */
   allowNegativeOnHand: z.boolean().default(true),
+  /** Габарити товарів із метаполів Shopify (shopify-sync/dimensions.server.ts). */
+  shopifyDimensions: shopifyDimensionsSchema.default(DEFAULT_SHOPIFY_DIMENSIONS),
 });
 
 /**
@@ -459,6 +496,7 @@ export const DEFAULT_SETTINGS: AllSettings = {
     shopifyPush: "off",
     externalShopifyChanges: "review",
     allowNegativeOnHand: true,
+    shopifyDimensions: { ...DEFAULT_SHOPIFY_DIMENSIONS },
   },
   telegram: { enabled: true, personalData: "on_request", allowStaff: true },
   finance: financeSchema.parse({}),

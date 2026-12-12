@@ -5,6 +5,7 @@ import { getSetting } from "~/modules/settings/settings.server";
 import { getEnv } from "~/lib/env.server";
 import type { ShellData } from "~/components/shell-types";
 import type { RequestContext } from "./types";
+import { foreignDataShop, storeNeedsSwitch } from "~/modules/shopify-sync/store-binding.server";
 
 export async function buildShellData(ctx: RequestContext): Promise<ShellData> {
   const [automation, problems] = await Promise.all([getSetting(ctx.db, "automation"), countOpenIssues(ctx.db)]);
@@ -29,5 +30,9 @@ export async function buildShellData(ctx: RequestContext): Promise<ShellData> {
     automation,
     openProblems: problems.total,
     demo: ctx.mode === "demo" ? { passwordProtected: Boolean(getEnv().DEMO_PASSWORD) } : null,
+    storeMismatch:
+      ctx.mode === "production" && ctx.sessionShop && (await storeNeedsSwitch(ctx.db, ctx.sessionShop))
+        ? { sessionShop: ctx.sessionShop, boundShop: await foreignDataShop(ctx.db, ctx.sessionShop) }
+        : null,
   };
 }

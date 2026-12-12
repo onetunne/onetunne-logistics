@@ -70,7 +70,7 @@ export async function getRequestContext(request: Request): Promise<RequestContex
     const { getShopify } = await import("~/shopify.server");
     const shopify = await getShopify();
     // 401 — лише запис причини в журнал (shopify.auth_rejected); перевірка та сама, відповідь та сама.
-    const { sessionToken } = await authenticateAdminLogged((r) => shopify.authenticate.admin(r), request, {
+    const { sessionToken, session } = await authenticateAdminLogged((r) => shopify.authenticate.admin(r), request, {
       apiKey: env.SHOPIFY_API_KEY ?? "",
       apiSecret: env.SHOPIFY_API_SECRET ?? "",
       route: "app",
@@ -86,6 +86,7 @@ export async function getRequestContext(request: Request): Promise<RequestContex
       carriers: runtime.carriers,
       shopify: runtime.shopify,
       now: () => new Date(),
+      sessionShop: session.shop,
     };
   }
 

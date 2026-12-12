@@ -19,4 +19,6 @@ export interface ServiceContext {
 export interface RequestContext extends ServiceContext {
   basePath: "/demo" | "/app";
   locale: Locale;
+  /** Робочий режим: магазин сесії Shopify Admin (session.shop), у якому відкрито застосунок. */
+  sessionShop?: string;
 }

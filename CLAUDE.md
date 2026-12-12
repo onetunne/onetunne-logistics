@@ -110,6 +110,11 @@ tests/            unit + інтеграційні тести (PGlite)
 - Обробник черги стартує з сервером (`ensureJobWorker` в entry.server) лише за наявності ключів Shopify і DATABASE_URL.
 - Зміни з Shopify не перезаписують замовлення з накладною або з неперенесеними підтвердженими змінами → проблема SHOPIFY_ORDER_CHANGED.
 - Тести етапу 2 — `tests/stage2` з імітацією Admin API (`fixtures.ts`); реальний API перевіряє власник на тестовому магазині.
+- ОДИН магазин на базу: прив'язаний — `stores.shop_domain` рядка `default` (`shopify-sync/store-binding.server.ts`).
+  Чужий магазин: `adminClientFor`/webhooks → `SHOP_NOT_BOUND` / «оброблено» без дій. Перехід — лише кнопкою власника
+  («Налаштування» → «Магазин Shopify»: архівна схема `ot_archive_*` → TRUNCATE `STORE_DATA_TABLES` → повна синхронізація).
+  Нова таблиця схеми → у `STORE_DATA_TABLES` або `STORE_KEPT_TABLES` (тест `tests/stage2/store-switch.test.ts`).
+  Габарити з Shopify — лише метаполя (`warehouse.shopifyDimensions`, `dimensions.server.ts`); у Shopify полів габаритів немає.
 
 ## Етап 3 (перевізник)
 - Аналіз API: `docs/carrier-api-analysis.md`; архітектура перевізників: `docs/carrier-architecture.md`.
