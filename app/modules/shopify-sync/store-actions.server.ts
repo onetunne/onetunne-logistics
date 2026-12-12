@@ -43,7 +43,7 @@ export async function runStoreIntent(ctx: RequestContext, intent: StoreIntent, f
       // Лише на магазин, у якому власник зараз відкрив застосунок (не довільний рядок із форми).
       const target = ctx.sessionShop;
       if (!target || formString(form, "shop") !== target) throw new DomainError("shopifyStore.error.badShop", 400);
-      const r = await switchToShop(ctx.db, ctx.actor, target, ctx.now());
+      const r = await switchToShop(ctx.db, ctx.actor, target, ctx.now(), { force: form.get("force") === "1" });
       await rescheduleRecurring(ctx);
       const install = await currentShop(ctx.db);
       const { since } = await startFullSync(ctx.db, ctx.actor, target, { since: defaultImportSince(install?.scopes), now: ctx.now() });
@@ -60,7 +60,8 @@ export async function runStoreIntent(ctx: RequestContext, intent: StoreIntent, f
       return { ok: true, message: "shopifyStore.result.fullSyncQueued", params: { since } };
     }
     case "storeCompare": {
-      const shop = await boundShop(ctx.db);
+      // Лише читання з Shopify: прив'язаний магазин, а поки прив'язки немає — магазин поточного входу.
+      const shop = (await boundShop(ctx.db)) ?? ctx.sessionShop;
       if (!shop) throw new DomainError("shopifyStore.error.notBound", 409);
       const install = await currentShop(ctx.db);
       const since = formString(form, "since") || defaultImportSince(install?.scopes, ctx.now());

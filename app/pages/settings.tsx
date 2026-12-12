@@ -28,7 +28,7 @@ import { NOVA_POST_CODE, NOVA_POST_DELIVERY_TYPES } from "~/integrations/carrier
 import { hasKey, useLocale, useT, type TFunction } from "~/i18n";
 import { getEnv } from "~/lib/env.server";
 import { formatDate, formatMoney, formatWeight } from "~/lib/format";
-import { logger } from "~/lib/logger.server";
+import { logger, redact } from "~/lib/logger.server";
 import {
   DEFAULT_CARRIER_SERVICE_NAME,
   disableCarrierService,
@@ -56,9 +56,9 @@ import {
 import { loadSettings, updateSetting, type UpdateSettingResult } from "~/modules/settings/settings.server";
 import { saveWarehouseSettings } from "~/modules/warehouse/settings.server";
 import { STORE_INTENTS, runStoreIntent, type StoreIntent } from "~/modules/shopify-sync/store-actions.server";
-import { storeStatus, type CountComparison } from "~/modules/shopify-sync/store-binding.server";
+import { storeStatus, type CountComparison, type StoreStatus } from "~/modules/shopify-sync/store-binding.server";
 import type { DimensionDefinitionView } from "~/modules/shopify-sync/dimensions.server";
-import { ShopifyStoreSection } from "~/components/shopify-store-section";
+import { ShopifyStoreSection, ShopifyStoreUnavailable } from "~/components/shopify-store-section";
 import { currentShop } from "~/modules/shopify-sync/sync.server";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
@@ -169,6 +169,23 @@ export type CheckoutConnectionState =
 
 // ---------------------------------------------------------------- loader
 
+/**
+ * «Магазин Shopify» — ЗАВЖДИ для власника (незалежно від прив'язки й стану синхронізації): у робочому режимі — стан,
+ * у демо — пояснення (Shopify немає); збій читання стану не ховає розділ (журнал shopify.store_status_failed без тексту).
+ */
+async function loadStoreSection(
+  ctx: Awaited<ReturnType<typeof getRequestContext>>,
+): Promise<{ kind: "status"; status: StoreStatus } | { kind: "demo" } | { kind: "error" } | null> {
+  if (ctx.actor.role !== "owner") return null;
+  if (ctx.mode !== "production") return { kind: "demo" };
+  try {
+    return { kind: "status", status: await storeStatus(ctx.db, ctx.sessionShop) };
+  } catch (e) {
+    logger.error("shopify.store_status_failed", { error: redact(e) });
+    return { kind: "error" };
+  }
+}
+
 export async function loader({ request }: LoaderFunctionArgs) {
   const ctx = await getRequestContext(request);
   try {
@@ -240,7 +257,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     tracking: { value: values.tracking, version: versions.tracking },
     warehouse: { value: values.warehouse, version: versions.warehouse },
     /** Магазин Shopify: підключений магазин, синхронізація, перехід (лише власник у робочому режимі; без ключів доступу). */
-    store: ctx.mode === "production" && ctx.actor.role === "owner" && canManage ? await storeStatus(ctx.db, ctx.sessionShop) : null,
+    store: await loadStoreSection(ctx),
     storeOptions: { dimensionUnits: [...SHOPIFY_DIMENSION_UNITS] },
     testCarrier: isDemo ? { value: values.testCarrier, version: versions.testCarrier } : null,
     integrations: {
@@ -813,18 +830,20 @@ export default function SettingsPage() {
     return { result, pending: pendingIntent === intent, fieldError: fieldErrorFn(t, result) };
   };
 
-  // «Магазин Shopify»: поки потрібен перехід на магазин поточного входу — першим на сторінці (на нього веде кнопка
-  // червоного попередження, #shopify-store), інакше — на звичному місці.
-  const storeSection = data.store ? (
+  // «Магазин Shopify» — завжди першим для власника (на нього веде кнопка червоного попередження, #shopify-store).
+  const storeSection =
+    data.store?.kind === "status" ? (
     <ShopifyStoreSection
-      store={data.store}
+      store={data.store.status}
       dimensions={data.warehouse.value.shopifyDimensions}
       warehouseVersion={data.warehouse.version}
       units={data.storeOptions.dimensionUnits}
       resultFor={(intent) => resultFor(intent)}
       pendingIntent={typeof pendingIntent === "string" ? pendingIntent : null}
     />
-  ) : null;
+    ) : data.store ? (
+      <ShopifyStoreUnavailable kind={data.store.kind} />
+    ) : null;
 
   return (
     <Page
@@ -833,7 +852,7 @@ export default function SettingsPage() {
       titleMeta={data.mode === "demo" ? <Badge tone="outline">{t("common.demo")}</Badge> : undefined}
     >
       <Stack gap={5}>
-        {data.store?.needsSwitch ? storeSection : null}
+        {storeSection}
         <AutomationSection data={data} {...sectionProps("saveAutomation")} />
         <ShipperSection data={data} {...sectionProps("saveShipper")} />
         <CustomsSection data={data} {...sectionProps("saveCustoms")} />
@@ -858,7 +877,6 @@ export default function SettingsPage() {
           }}
         />
         <TrackingSection data={data} {...sectionProps("saveTracking")} />
-        {data.store && !data.store.needsSwitch ? storeSection : null}
         <WarehouseSection data={data} {...sectionProps("saveWarehouse")} />
         {data.testCarrier ? <TestCarrierSection data={data} {...sectionProps("saveTestCarrier")} /> : null}
         <IntegrationsSection data={data} />

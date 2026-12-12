@@ -203,9 +203,25 @@ export async function bindShopIfFirst(db: DbOrTx, shop: string): Promise<boolean
  * на цей магазин ще не було (журнал `shopify.store_switched`). Пізніше встановлений сторонній магазин банера не викликає.
  */
 export async function storeNeedsSwitch(db: DbOrTx, sessionShop: string | null | undefined): Promise<boolean> {
-  if (!sessionShop) return false;
+  return SWITCH_NEEDED_REASONS.has(await storeSwitchReason(db, sessionShop));
+}
+
+/**
+ * Чому потрібен (або не потрібен) перехід — для діагностики в «Налаштування» → «Магазин Shopify»:
+ * - `bound_other` — дані прив'язані до іншого магазину;
+ * - `unbound_other_install` — прив'язки немає, а в записах є інший магазин;
+ * - `older_install` — прив'язано цей магазин, але раніше за нього було встановлено інший, і переходу ще не було;
+ * - `switched` — перехід на цей магазин уже виконано (журнал `shopify.store_switched`);
+ * - `none` — інших магазинів у записах немає (дані інших магазинів за записами не виявлено);
+ * - `no_session` — магазин входу невідомий.
+ */
+export type SwitchReason = "bound_other" | "unbound_other_install" | "older_install" | "switched" | "none" | "no_session";
+const SWITCH_NEEDED_REASONS: ReadonlySet<SwitchReason> = new Set(["bound_other", "unbound_other_install", "older_install"]);
+
+export async function storeSwitchReason(db: DbOrTx, sessionShop: string | null | undefined): Promise<SwitchReason> {
+  if (!sessionShop) return "no_session";
   const bound = await boundShop(db);
-  if (bound !== null && bound !== sessionShop) return true;
+  if (bound !== null && bound !== sessionShop) return "bound_other";
   const [own] = await db.select({ installedAt: shopInstallations.installedAt }).from(shopInstallations).where(eq(shopInstallations.shop, sessionShop));
   const [other] = await db
     .select({ shop: shopInstallations.shop })
@@ -218,13 +234,14 @@ export async function storeNeedsSwitch(db: DbOrTx, sessionShop: string | null | 
       ),
     )
     .limit(1);
-  if (!other) return false;
   const [switched] = await db
     .select({ id: auditLog.id })
     .from(auditLog)
     .where(and(eq(auditLog.action, "shopify.store_switched"), eq(auditLog.entityType, "shop"), eq(auditLog.entityId, sessionShop)))
     .limit(1);
-  return !switched;
+  if (switched) return "switched";
+  if (!other) return "none";
+  return bound === null ? "unbound_other_install" : "older_install";
 }
 
 /** Магазин, чиї дані (можливо) зараз у базі, для тексту банера: прив'язаний інший або попередній встановлений. */
@@ -257,6 +274,8 @@ export interface StoreStatus {
   sessionShop: string | null;
   boundShop: string | null;
   needsSwitch: boolean;
+  /** Чому потрібен / не потрібен перехід (діагностика; storeSwitchReason). */
+  switchReason: SwitchReason;
   /** Чиї дані треба прибрати під час переходу (для тексту); null — невідомо. */
   foreignShop: string | null;
   installations: InstallationView[];
@@ -274,6 +293,7 @@ const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
 export async function storeStatus(db: DbOrTx, sessionShop: string | null | undefined): Promise<StoreStatus> {
   const bound = await boundShop(db);
+  const switchReason = await storeSwitchReason(db, sessionShop);
   const installs = await db.select().from(shopInstallations).orderBy(desc(shopInstallations.installedAt));
   const sessions = await db
     .select({ shop: shopifySessions.shop, expires: shopifySessions.expires, refreshTokenExpires: shopifySessions.refreshTokenExpires })
@@ -324,7 +344,8 @@ export async function storeStatus(db: DbOrTx, sessionShop: string | null | undef
   return {
     sessionShop: sessionShop ?? null,
     boundShop: bound,
-    needsSwitch: await storeNeedsSwitch(db, sessionShop),
+    needsSwitch: SWITCH_NEEDED_REASONS.has(switchReason),
+    switchReason,
     foreignShop: sessionShop ? await foreignDataShop(db, sessionShop) : bound,
     installations: installs.map((i) => {
       const s = sessionOf.get(i.shop);
@@ -400,7 +421,13 @@ export interface SwitchResult {
  * позначки видалення) і є офлайн-сесія (ключ доступу для фонових завдань). Після успіху виклич scheduleRecurring і
  * startFullSync (поза транзакцією).
  */
-export async function switchToShop(db: Db, actor: Actor, shop: string, now: Date = new Date()): Promise<SwitchResult> {
+export async function switchToShop(
+  db: Db,
+  actor: Actor,
+  shop: string,
+  now: Date = new Date(),
+  opts: { force?: boolean } = {},
+): Promise<SwitchResult> {
   requirePermission(actor, "settings.manage");
   if (actor.role !== "owner") throw new DomainError("error.forbidden", 403);
   if (!SHOP_DOMAIN_RE.test(shop)) throw new DomainError("shopifyStore.error.badShop", 400);
@@ -419,13 +446,15 @@ export async function switchToShop(db: Db, actor: Actor, shop: string, now: Date
       .limit(1);
     if (!session) throw new DomainError("shopifyStore.error.noOfflineSession", 409);
     const from = await boundShop(tx);
-    if (from === shop && !(await storeNeedsSwitch(tx, shop))) throw new DomainError("shopifyStore.error.alreadyBound", 409);
+    // force — власник явно підтвердив «Очистити й завантажити заново» (напр. у базі лишилися дані іншого магазину, а записів
+    // про його встановлення немає): та сама резервна копія, очищення й повна синхронізація.
+    if (from === shop && !opts.force && !(await storeNeedsSwitch(tx, shop))) throw new DomainError("shopifyStore.error.alreadyBound", 409);
 
     const [ordersN] = await tx.select({ n: count() }).from(orders);
     const [productsN] = await tx.select({ n: count() }).from(products);
 
     // 1) Резервна копія: усі таблиці схеми public, крім сесій (ключі доступу не копіюються).
-    const oldShop = from ?? (await previousShop(tx, shop));
+    const oldShop = (from !== null && from !== shop ? from : null) ?? (await previousShop(tx, shop)) ?? from;
     const archive = archiveSchemaName(oldShop, now);
     await tx.execute(sql.raw(`create schema "${archive}"`));
     const tablesResult = (await tx.execute(

@@ -46,6 +46,7 @@ import {
   runScheduledCatalogSync,
   startFullSync,
   storeNeedsSwitch,
+  storeSwitchReason,
   storeStatus,
   switchToShop,
 } from "~/modules/shopify-sync/store-binding.server";
@@ -348,7 +349,9 @@ describe("production case: the new store got bound while the old store's data is
     const status = await storeStatus(h2.db, NEW);
     expect(status).toMatchObject({ needsSwitch: true, boundShop: NEW, foreignShop: OLD });
     const r = await switchToShop(h2.db, OWNER, NEW, new Date("2026-12-12T12:00:00Z"));
-    expect(r).toMatchObject({ from: NEW, to: NEW });
+    // Резервна копія — під іменем магазину, чиї дані прибрано (раніше встановлений), а не нового.
+    expect(r).toMatchObject({ from: OLD, to: NEW });
+    expect(r.archive).toContain("old");
     expect(await storeNeedsSwitch(h2.db, NEW)).toBe(false);
     await expect(switchToShop(h2.db, OWNER, NEW)).rejects.toMatchObject({ code: "shopifyStore.error.alreadyBound" });
   });
@@ -357,5 +360,41 @@ describe("production case: the new store got bound while the old store's data is
     await h2.db.insert(shopInstallations).values({ shop: "third.myshopify.com", scopes: "read_orders" });
     expect(await storeNeedsSwitch(h2.db, NEW)).toBe(false);
     expect(await storeNeedsSwitch(h2.db, "third.myshopify.com")).toBe(true);
+  });
+});
+
+describe("switch reason (diagnostics) and forced reload", () => {
+  let h3: DatabaseHandle;
+  beforeAll(async () => {
+    h3 = await openTestDatabase();
+    await seedReferenceData(h3.db, DEMO_SETTINGS);
+    // Як може бути на сервері: прив'язано новий магазин, запису старого немає, а дані (замовлення) в базі лишилися.
+    await h3.db.insert(shopInstallations).values({ shop: NEW, scopes: "write_orders" });
+    await h3.db.insert(shopifySessions).values({ id: `offline_${NEW}`, shop: NEW, state: "s", isOnline: false, accessToken: "t" });
+    await h3.db.update(stores).set({ shopDomain: NEW }).where(eq(stores.id, "default"));
+  });
+  afterAll(async () => {
+    await h3?.close();
+  });
+
+  it("reason codes", async () => {
+    expect(await storeSwitchReason(h3.db, null)).toBe("no_session");
+    expect(await storeSwitchReason(h3.db, NEW)).toBe("none");
+    expect(await storeSwitchReason(h3.db, "other.myshopify.com")).toBe("bound_other");
+    const status = await storeStatus(h3.db, NEW);
+    expect(status).toMatchObject({ needsSwitch: false, switchReason: "none", boundShop: NEW });
+  });
+
+  it("without force the same store is refused; with force — backup, purge and the reason becomes «switched»", async () => {
+    await expect(switchToShop(h3.db, OWNER, NEW)).rejects.toMatchObject({ code: "shopifyStore.error.alreadyBound" });
+    const r = await switchToShop(h3.db, OWNER, NEW, new Date("2026-12-12T13:00:00Z"), { force: true });
+    expect(r).toMatchObject({ from: NEW, to: NEW });
+    expect(r.archive.startsWith("ot_archive_")).toBe(true);
+    expect(await storeSwitchReason(h3.db, NEW)).toBe("switched");
+    expect(await boundShop(h3.db)).toBe(NEW);
+  });
+
+  it("staff cannot force a reload", async () => {
+    await expect(switchToShop(h3.db, STAFF, NEW, new Date(), { force: true })).rejects.toBeTruthy();
   });
 });

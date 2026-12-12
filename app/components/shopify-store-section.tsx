@@ -29,6 +29,8 @@ export function ShopifyStoreSection({ store, dimensions, warehouseVersion, units
   const dt = (v: string | null) => formatDateTime(v, locale);
   const active = store.installations.find((i) => i.shop === (store.sessionShop ?? store.boundShop)) ?? null;
   const syncing = store.jobs.queued + store.jobs.running > 0;
+  // Повна синхронізація — лише прив'язаного магазину, відкритого зараз (інакше спершу перехід / повторне завантаження).
+  const fullSyncReady = !store.needsSwitch && store.boundShop !== null && (store.sessionShop === null || store.sessionShop === store.boundShop);
   const importState = active?.importState ?? null;
   const yes = (ok: boolean) => <Badge tone={ok ? "success" : "critical"}>{ok ? t("shopifyStore.yes") : t("shopifyStore.no")}</Badge>;
 
@@ -68,9 +70,7 @@ export function ShopifyStoreSection({ store, dimensions, warehouseVersion, units
               ) : null}
             </Stack>
           </Banner>
-        ) : (
-          <ActionBanner data={resultFor("storeSwitch")} />
-        )}
+        ) : null}
 
         <KeyValueList
           items={[
@@ -172,6 +172,71 @@ export function ShopifyStoreSection({ store, dimensions, warehouseVersion, units
           ]}
         />
 
+        <Stack gap={2}>
+          <Text variant="heading-sm">{t("shopifyStore.diag.title")}</Text>
+          <Text variant="body-sm">{t(`shopifyStore.diag.reason.${store.switchReason}`)}</Text>
+          {store.installations.length ? (
+            <DataTable
+              rows={store.installations}
+              rowKey={(i) => i.shop}
+              columns={[
+                { key: "shop", header: t("shopifyStore.diag.shop"), primary: true, render: (i) => i.shop },
+                { key: "installed", header: t("shopifyStore.diag.installed"), render: (i) => dt(i.installedAt) },
+                { key: "uninstalled", header: t("shopifyStore.diag.uninstalled"), render: (i) => (i.uninstalledAt ? dt(i.uninstalledAt) : "—") },
+                { key: "token", header: t("shopifyStore.field.token"), render: (i) => (i.offlineSession ? t("shopifyStore.yes") : t("shopifyStore.no")) },
+              ]}
+            />
+          ) : (
+            <Text variant="body-sm" tone="subdued">
+              {t("shopifyStore.diag.noInstallations")}
+            </Text>
+          )}
+          {store.lastSwitch ? (
+            <Text variant="body-sm" tone="subdued">
+              {t("shopifyStore.diag.lastSwitch", {
+                at: dt(store.lastSwitch.at),
+                from: store.lastSwitch.from ?? t("shopifyStore.unknownShop"),
+                to: store.lastSwitch.to,
+                archive: store.lastSwitch.archive,
+              })}
+            </Text>
+          ) : null}
+        </Stack>
+
+        {!store.needsSwitch && store.sessionShop ? (
+          <>
+            <Divider />
+            <Stack gap={3}>
+              <Text variant="heading-sm">{t("shopifyStore.reload.title", { session: store.sessionShop })}</Text>
+              <Text variant="body-sm" tone="subdued">
+                {t("shopifyStore.reload.body")}
+              </Text>
+              <ActionBanner data={resultFor("storeSwitch")} />
+              <Form method="post">
+                <input type="hidden" name="intent" value="storeSwitch" />
+                <input type="hidden" name="shop" value={store.sessionShop} />
+                <input type="hidden" name="force" value="1" />
+                <ConfirmSubmitButton
+                  variant="critical"
+                  loading={pendingIntent === "storeSwitch"}
+                  disabled={!active?.offlineSession}
+                  title={t("shopifyStore.reload.confirmTitle")}
+                  message={t("shopifyStore.reload.confirmMessage", { session: store.sessionShop })}
+                  confirmLabel={t("shopifyStore.reload.confirm")}
+                  cancelLabel={t("common.cancel")}
+                >
+                  {t("shopifyStore.reload.button", { session: store.sessionShop })}
+                </ConfirmSubmitButton>
+              </Form>
+              {!active?.offlineSession ? (
+                <Text variant="body-sm" tone="critical">
+                  {t("shopifyStore.switch.noSession")}
+                </Text>
+              ) : null}
+            </Stack>
+          </>
+        ) : null}
+
         <Divider />
         <Stack gap={3}>
           <Text variant="heading-sm">{t("shopifyStore.fullSync.title")}</Text>
@@ -183,11 +248,16 @@ export function ShopifyStoreSection({ store, dimensions, warehouseVersion, units
             <input type="hidden" name="intent" value="storeFullSync" />
             <Stack gap={3} direction="horizontal" align="end" wrap>
               <TextField label={t("shopifyStore.field.since")} name="since" type="date" helpText={t("shopifyStore.field.sinceHelp")} />
-              <Button type="submit" variant="primary" loading={pendingIntent === "storeFullSync"} disabled={store.needsSwitch || !store.boundShop}>
+              <Button type="submit" variant="primary" loading={pendingIntent === "storeFullSync"} disabled={!fullSyncReady}>
                 {t("shopifyStore.fullSync.button")}
               </Button>
             </Stack>
           </Form>
+          {!fullSyncReady ? (
+            <Text variant="body-sm" tone="subdued">
+              {t("shopifyStore.fullSync.needsSwitch")}
+            </Text>
+          ) : null}
         </Stack>
 
         <Divider />
@@ -201,7 +271,7 @@ export function ShopifyStoreSection({ store, dimensions, warehouseVersion, units
             <input type="hidden" name="intent" value="storeCompare" />
             <Stack gap={3} direction="horizontal" align="end" wrap>
               <TextField label={t("shopifyStore.field.since")} name="since" type="date" />
-              <Button type="submit" loading={pendingIntent === "storeCompare"} disabled={store.needsSwitch || !store.boundShop}>
+              <Button type="submit" loading={pendingIntent === "storeCompare"} disabled={!(store.boundShop ?? store.sessionShop)}>
                 {t("shopifyStore.compare.button")}
               </Button>
             </Stack>
@@ -343,5 +413,15 @@ function CompareTable({ compare }: { compare: CountComparison }) {
         </Text>
       ) : null}
     </Stack>
+  );
+}
+
+/** «Магазин Shopify» без стану: демо (Shopify немає) або стан не вдалося прочитати — розділ однаково видно власнику. */
+export function ShopifyStoreUnavailable({ kind }: { kind: "demo" | "error" }) {
+  const t = useT();
+  return (
+    <Card id="shopify-store" title={t("shopifyStore.title")} description={t("shopifyStore.description")}>
+      <Banner tone={kind === "demo" ? "info" : "critical"}>{t(`shopifyStore.unavailable.${kind}`)}</Banner>
+    </Card>
   );
 }

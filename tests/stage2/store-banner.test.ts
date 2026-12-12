@@ -36,9 +36,13 @@ describe("store mismatch banner", () => {
     expect(html).toContain("OWNER_SHOPIFY_USER_IDS");
   });
 
-  it("the store section has the anchor the button points to, and goes first while a switch is needed", () => {
+  it("the store section has the anchor the button points to and is always first in Settings for the owner", () => {
     expect(fs.readFileSync("app/components/shopify-store-section.tsx", "utf8")).toContain('id="shopify-store"');
     const settings = fs.readFileSync("app/pages/settings.tsx", "utf8");
-    expect(settings.indexOf("{data.store?.needsSwitch ? storeSection : null}")).toBeLessThan(settings.indexOf("<AutomationSection"));
+    const first = settings.indexOf("{storeSection}");
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(settings.indexOf("<AutomationSection"));
+    // Розділ не залежить від прив'язки/синхронізації: лише роль власника.
+    expect(settings).toContain('if (ctx.actor.role !== "owner") return null;');
   });
 });
