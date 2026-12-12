@@ -47,16 +47,16 @@ async function act(fields: Record<string, string>, role?: "owner" | "staff"): Pr
 }
 
 describe("dashboard loader", () => {
-  it("returns counts, problems, shipments, automation and honest carrier info", async () => {
+  it("returns «Needs attention» tiles, shipments, sync strip, automation and honest carrier info", async () => {
     const data = await load();
     expect(data.mode).toBe("demo");
-    expect(data.kpi).not.toBeNull();
-    expect(Object.keys(data.kpi ?? {}).sort()).toEqual(["awaiting_review", "needs_correction", "paid", "waybill_created"]);
-    expect(data.paidCount).toBe(data.kpi?.paid);
-    expect(data.issues?.length ?? 0).toBeLessThanOrEqual(5);
+    expect(data.attention.map((t) => t.key)).toEqual(["newOrders", "problemOrders", "readyForWaybill", "createdNotSent", "delayed", "customs"]);
+    expect(data.paidCount).toBe(data.attention.find((t) => t.key === "newOrders")?.count);
     expect(data.shipments?.length ?? 0).toBeLessThanOrEqual(5);
     expect(data.automation).toEqual({ mode: "semi", globalPause: false });
-    expect(data.carrier).toEqual({ displayName: expect.any(String), mode: "test", canCreateShipment: true });
+    expect(data.carrier).toEqual({ code: expect.any(String), displayName: expect.any(String), mode: "test", canCreateShipment: true });
+    // Демо: без магазину Shopify (запиту синхронізації немає).
+    expect(data.sync.shopify).toEqual({ demo: true, connected: false, lastWebhookAt: null, productsSyncedAt: null });
   });
 
   // Етап 8: фактичний стан Telegram-бота (без токена й підключення — «не підключено»), без адреси вебхука й імені бота.
@@ -78,7 +78,7 @@ describe("dashboard actions", () => {
     } else {
       expect(r).toMatchObject({ ok: true, message: "result.bulk.validated", params: { ok: paid, failed: 0 } });
     }
-    expect((await load()).kpi?.paid).toBe(0);
+    expect((await load()).attention.find((t) => t.key === "newOrders")?.count).toBe(0);
     expect(await act({ intent: "validateAllPaid" })).toMatchObject({ ok: true, message: "dashboard.quick.validateAll.none" });
   });
 

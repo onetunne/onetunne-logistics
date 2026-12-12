@@ -11,20 +11,13 @@ import {
 import type { ActionResult } from "~/components/action-banner";
 import { ActionBanner } from "~/components/action-banner";
 import { useCan, useHref } from "~/components/shell";
-import { SeverityBadge, ShipmentStatusBadge, TestBadge } from "~/components/status-badge";
+import { ShipmentStatusBadge, TestBadge } from "~/components/status-badge";
 import { insertSimulatedOrder } from "~/db/seed/seed.server";
-import type { OrderStatus } from "~/domain/order-status";
 import { can, requirePermission } from "~/domain/permissions";
-import { useLocale, useT } from "~/i18n";
+import { useLocale, useT, type Locale } from "~/i18n";
 import { formatDateTime, formatNumber } from "~/lib/format";
 import { logger } from "~/lib/logger.server";
-import {
-  countOpenIssues,
-  countOrdersByStatus,
-  listIssues,
-  listShipments,
-  loadOrderRow,
-} from "~/modules/orders/repository.server";
+import { countOpenIssues, countOrdersByStatus, listShipments, loadOrderRow } from "~/modules/orders/repository.server";
 import { listOrderIdsByStatus, validateOrders } from "~/modules/orders/workflow.server";
 import { countPackingQueue } from "~/modules/packing/queue.server";
 import { countProductionDue } from "~/modules/production/queries.server";
@@ -40,17 +33,21 @@ import { financeFieldOrNull } from "~/modules/finance/core/access.server";
 import { financeLabelKeys } from "~/modules/finance/core/labels";
 import { formatDateRange } from "~/components/finance/format-ui";
 import { telegramStatus } from "~/modules/telegram/setup.server";
+import {
+  buildAttentionTiles,
+  countShipmentAttention,
+  loadShopifySyncStatus,
+  type AttentionTile,
+} from "~/modules/dashboard/attention.server";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
 import type { RequestContext } from "~/server/types";
 import {
   Badge,
-  Banner,
   Button,
   Card,
   ConfirmSubmitButton,
   DataTable,
-  Divider,
   EmptyState,
   Grid,
   InlineCode,
@@ -60,10 +57,6 @@ import {
   Text,
 } from "~/ui";
 
-/** Статуси, що показуються на головній як показники (посилання на відфільтрований список замовлень). */
-const KPI_STATUSES = ["paid", "needs_correction", "awaiting_review", "waybill_created"] as const satisfies readonly OrderStatus[];
-type KpiStatus = (typeof KPI_STATUSES)[number];
-
 /** Скільки замовлень validateOrders() перевіряє за один запуск (див. slice у workflow.server.ts). */
 const BULK_VALIDATE_LIMIT = 200;
 /** «Готові найближчим часом» — партії з плановою готовністю в найближчі N днів. */
@@ -71,6 +64,10 @@ const PRODUCTION_DUE_SOON_DAYS = 7;
 /** Порядок видів попереджень складу на головній (найважливіші спершу). */
 const ALERT_KIND_ORDER = ["negative_on_hand", "oversold", "out_of_stock", "low_stock"] as const;
 
+/**
+ * Головна (мобільна насамперед): «Потребує уваги» (плитки-лічильники → відфільтровані списки), смуга «Синхронізація»,
+ * далі — останні накладні, склад, фінанси (лише власник), автоматизація одним рядком.
+ */
 export async function loader({ request }: LoaderFunctionArgs) {
   const ctx = await getRequestContext(request);
   const canViewOrders = can(ctx.actor, "orders.view");
@@ -82,22 +79,26 @@ export async function loader({ request }: LoaderFunctionArgs) {
   // Ризики закінчення й рекомендації нових партій — для того, хто планує виробництво (production.manage), з переглядом
   // складу (посилання веде на «Аналітику складу»). Лише кількості позицій і одиниць, без собівартості.
   const canPlanBatches = canViewWarehouse && can(ctx.actor, "production.manage");
-  const today = businessDate(ctx.now());
+  const now = ctx.now();
+  const today = businessDate(now);
 
   // Етап 6, WP8 (§18.3): віджет фінансів — лише власник (finance.view + роль owner); працівнику `finance: null` і жодної
   // фінансової розмітки (сервіс віджета навіть не викликається).
-  const [counts, problemCounts, issueRows, shipmentRows, automation, stockAlerts, production, packingQueue, recommendations, finance] = await Promise.all([
-    canViewOrders || canBulk ? countOrdersByStatus(ctx.db) : null,
-    canViewProblems ? countOpenIssues(ctx.db) : null,
-    canViewProblems ? listIssues(ctx.db, { status: "open", limit: 5 }) : null,
-    canViewOrders ? listShipments(ctx.db, { limit: 5 }) : null,
-    getSetting(ctx.db, "automation"),
-    canViewWarehouse ? loadAlertSummary(ctx.db, 3) : null,
-    canViewWarehouse ? countProductionDue(ctx.db, today, PRODUCTION_DUE_SOON_DAYS) : null,
-    canPack ? countPackingQueue(ctx.db) : null,
-    canPlanBatches ? loadRecommendationSummary(ctx.db, today) : null,
-    financeFieldOrNull(ctx, () => loadHomeFinanceWidget(ctx)),
-  ]);
+  const [counts, problemCounts, shipmentAttention, shipmentRows, automation, stockAlerts, production, packingQueue, recommendations, shopify, finance] =
+    await Promise.all([
+      canViewOrders || canBulk ? countOrdersByStatus(ctx.db) : null,
+      canViewProblems ? countOpenIssues(ctx.db) : null,
+      canViewOrders ? countShipmentAttention(ctx.db, now) : null,
+      canViewOrders ? listShipments(ctx.db, { limit: 5 }) : null,
+      getSetting(ctx.db, "automation"),
+      canViewWarehouse ? loadAlertSummary(ctx.db, 3) : null,
+      canViewWarehouse ? countProductionDue(ctx.db, today, PRODUCTION_DUE_SOON_DAYS) : null,
+      canPack ? countPackingQueue(ctx.db) : null,
+      canPlanBatches ? loadRecommendationSummary(ctx.db, today) : null,
+      // Демо не має магазину Shopify — запиту немає, смуга показує «Демо».
+      ctx.mode === "production" ? loadShopifySyncStatus(ctx.db) : null,
+      financeFieldOrNull(ctx, () => loadHomeFinanceWidget(ctx)),
+    ]);
   const carrier = ctx.carriers.getDefault();
   // Етап 8: фактичний стан бота (один запит; без адреси вебхука, імені бота й кодів помилок — їх бачить лише власник на
   // сторінці «Telegram»).
@@ -105,23 +106,22 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
   return {
     mode: ctx.mode,
+    /** Момент відповіді сервера — основа відносного часу «5 хв тому» (однаково на сервері й у браузері). */
+    now: now.toISOString(),
     finance,
     telegram: { tokenConfigured: telegram.tokenConfigured, connected: telegram.connected },
-    kpi:
-      counts && canViewOrders
-        ? (Object.fromEntries(KPI_STATUSES.map((s) => [s, counts[s]])) as Record<KpiStatus, number>)
-        : null,
+    attention: buildAttentionTiles({
+      orderCounts: counts && canViewOrders ? counts : null,
+      problemOrders: problemCounts ? problemCounts.orders : null,
+      shipments: shipmentAttention,
+    }),
     paidCount: counts && canBulk ? counts.paid : null,
-    problems: problemCounts,
-    issues:
-      issueRows?.map((r) => ({
-        id: r.issue.id,
-        code: r.issue.code,
-        severity: r.issue.severity,
-        createdAt: r.issue.createdAt,
-        orderId: r.orderId,
-        orderNumber: r.orderNumber,
-      })) ?? null,
+    sync: {
+      shopify: shopify
+        ? { demo: false as const, connected: shopify.connected, lastWebhookAt: shopify.lastWebhookAt, productsSyncedAt: shopify.productsSyncedAt }
+        : { demo: ctx.mode === "demo", connected: false, lastWebhookAt: null, productsSyncedAt: null },
+      lastTrackedAt: shipmentAttention?.lastTrackedAt ?? null,
+    },
     shipments:
       shipmentRows?.map((r) => ({
         id: r.shipment.id,
@@ -158,7 +158,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
           }
         : null,
     carrier: carrier
-      ? { displayName: carrier.displayName, mode: carrier.mode, canCreateShipment: carrier.capabilities.createShipment }
+      ? { code: carrier.code, displayName: carrier.displayName, mode: carrier.mode, canCreateShipment: carrier.capabilities.createShipment }
       : null,
   };
 }
@@ -288,6 +288,7 @@ async function setGlobalPause(ctx: RequestContext, value: string): Promise<Actio
     : { ok: true, message: "dashboard.automation.result.resumed", tone: "success" };
 }
 
+
 type LoaderData = Awaited<ReturnType<typeof loader>>;
 type WarehouseData = NonNullable<LoaderData["warehouse"]>;
 
@@ -366,7 +367,6 @@ function WarehouseSignals({ data }: { data: WarehouseData }) {
           <Card
             title={t("dashboard.stage5.packing.title")}
             titleAs="h3"
-            description={t("dashboard.stage5.packing.hint")}
             actions={
               <Button to={href("picking")} variant="plain" size="sm">
                 {t("dashboard.stage5.packing.open")}
@@ -423,7 +423,6 @@ function RecommendationsCard({ data }: { data: NonNullable<WarehouseData["recomm
     <Card
       title={t("dashboard.stage5.recommendations.title")}
       titleAs="h3"
-      description={t("dashboard.stage5.recommendations.hint")}
       actions={
         <Button to={href("warehouse/analytics")} variant="plain" size="sm">
           {t("dashboard.stage5.recommendations.open")}
@@ -507,8 +506,216 @@ function FinanceWidget({ finance }: { finance: HomeFinanceWidget }) {
   );
 }
 
-type IssueItem = NonNullable<LoaderData["issues"]>[number];
+/** Стилі головної: плитки «Потребує уваги» (вся плитка — посилання) і смуга «Синхронізація». */
+const PAGE_CSS = `
+.ot-home-tile{display:flex;flex-direction:column;justify-content:space-between;gap:var(--ot-space-1);min-height:96px;min-width:0;padding:var(--ot-space-3);border:1px solid var(--ot-color-border);border-radius:var(--ot-radius-card);background:var(--ot-color-surface);box-shadow:var(--ot-shadow-card);color:var(--ot-color-text);text-decoration:none}
+.ot-home-tile:hover{background:var(--ot-color-surface-hover)}
+.ot-home-tile:focus-visible{outline:2px solid var(--ot-color-focus);outline-offset:2px}
+.ot-home-tile__label{font-size:var(--ot-font-size-sm);font-weight:600;line-height:1.3;overflow-wrap:anywhere}
+.ot-home-tile__count{font-size:28px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums}
+.ot-home-tile__hint{font-size:var(--ot-font-size-caption);line-height:1.3;color:var(--ot-color-text-subdued);overflow-wrap:anywhere}
+.ot-home-tile--critical{border-color:var(--ot-color-critical-border);background:var(--ot-color-critical-bg)}
+.ot-home-tile--critical .ot-home-tile__count{color:var(--ot-color-critical)}
+.ot-home-tile--warning{border-color:var(--ot-color-warning-border);background:var(--ot-color-warning-bg)}
+.ot-home-tile--warning .ot-home-tile__count{color:var(--ot-color-warning)}
+.ot-home-tile--muted .ot-home-tile__label,.ot-home-tile--muted .ot-home-tile__count{color:var(--ot-color-text-subdued)}
+.ot-home-sync{list-style:none;margin:0;padding:0;display:grid;gap:var(--ot-space-2);grid-template-columns:minmax(0,1fr)}
+@media (min-width:768px){.ot-home-sync{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.ot-home-sync__item{display:flex;flex-direction:column;gap:var(--ot-space-1);min-width:0;min-height:44px;padding:var(--ot-space-2) var(--ot-space-3);border:1px solid var(--ot-color-border);border-radius:8px;color:var(--ot-color-text);text-decoration:none}
+a.ot-home-sync__item:hover{background:var(--ot-color-surface-hover)}
+a.ot-home-sync__item:focus-visible{outline:2px solid var(--ot-color-focus);outline-offset:2px}
+.ot-home-sync__head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--ot-space-2)}
+.ot-home-sync__name{font-weight:600}
+.ot-home-sync__meta{font-size:var(--ot-font-size-caption);color:var(--ot-color-text-subdued);overflow-wrap:anywhere}
+`;
+
+type AttentionItem = LoaderData["attention"][number];
 type ShipmentItem = NonNullable<LoaderData["shipments"]>[number];
+
+/** Відносний час від моменту відповіді сервера («5 хв тому»); від доби — дата й час за Києвом. */
+function relativeTime(iso: string | null, nowIso: string, locale: Locale, t: (key: string) => string): string {
+  if (!iso) return t("dashboard.sync.never");
+  const seconds = Math.round((Date.parse(iso) - Date.parse(nowIso)) / 1000);
+  const abs = Math.abs(seconds);
+  if (abs < 60) return t("dashboard.sync.justNow");
+  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: "auto", style: "short" });
+  if (abs < 3600) return rtf.format(Math.round(seconds / 60), "minute");
+  if (abs < 86_400) return rtf.format(Math.round(seconds / 3600), "hour");
+  return formatDateTime(iso, locale);
+}
+
+function AttentionTileLink({ tile }: { tile: AttentionItem }) {
+  const t = useT();
+  const locale = useLocale();
+  const href = useHref();
+  return (
+    <Link to={href(tile.path)} className={`ot-home-tile ot-home-tile--${tile.tone}`} data-testid={`attention-${tile.key}`}>
+      <span className="ot-home-tile__label">{t(`dashboard.attention.${tile.key}.label`)}</span>
+      <span className="ot-home-tile__count">{formatNumber(tile.count, locale)}</span>
+      <span className="ot-home-tile__hint">{t(`dashboard.attention.${tile.key}.hint`, tile.params)}</span>
+    </Link>
+  );
+}
+
+/** Один пункт смуги «Синхронізація»: посилання на сторінку налаштувань/синхронізації, якщо вона доступна. */
+function SyncItem({ to, name, badge, meta, testId }: { to: string | null; name: string; badge: ReactNode; meta: ReactNode; testId: string }) {
+  const body = (
+    <>
+      <span className="ot-home-sync__head">
+        <span className="ot-home-sync__name">{name}</span>
+        {badge}
+      </span>
+      <span className="ot-home-sync__meta">{meta}</span>
+    </>
+  );
+  return (
+    <li>
+      {to ? (
+        <Link to={to} className="ot-home-sync__item" data-testid={testId}>
+          {body}
+        </Link>
+      ) : (
+        <div className="ot-home-sync__item" data-testid={testId}>
+          {body}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function SyncStrip({ data }: { data: LoaderData }) {
+  const t = useT();
+  const locale = useLocale();
+  const href = useHref();
+  const canDo = useCan();
+  const rel = (iso: string | null) => relativeTime(iso, data.now, locale, t);
+  const { shopify, lastTrackedAt } = data.sync;
+  const carrier = data.carrier;
+  const connected = <Badge tone="success">{t("dashboard.integrations.status.connected")}</Badge>;
+  const notConnected = <Badge tone="outline">{t("dashboard.integrations.status.notConnected")}</Badge>;
+  return (
+    <Stack gap={2} as="section">
+      <Text as="h2" variant="heading-sm">
+        {t("dashboard.sync.title")}
+      </Text>
+      <ul className="ot-home-sync" data-testid="home-sync">
+        <SyncItem
+          testId="sync-shopify"
+          to={canDo("settings.manage") ? href("shopify") : null}
+          name="Shopify"
+          badge={shopify.demo ? <Badge tone="info">{t("dashboard.sync.demo")}</Badge> : shopify.connected ? connected : notConnected}
+          meta={
+            shopify.demo
+              ? t("dashboard.sync.shopify.demoMeta")
+              : t("dashboard.sync.shopify.meta", { webhook: rel(shopify.lastWebhookAt), products: rel(shopify.productsSyncedAt) })
+          }
+        />
+        <SyncItem
+          testId="sync-carrier"
+          to={canDo("settings.view") ? href("settings") : null}
+          name={carrier ? carrier.displayName : t("dashboard.sync.carrier")}
+          badge={
+            !carrier ? (
+              <Badge tone="critical">{t("dashboard.sync.carrier.notConfigured")}</Badge>
+            ) : carrier.mode === "test" ? (
+              <TestBadge />
+            ) : carrier.canCreateShipment ? (
+              connected
+            ) : (
+              <Badge tone="warning">{t("dashboard.sync.carrier.notConfigured")}</Badge>
+            )
+          }
+          meta={
+            carrier
+              ? t("dashboard.sync.carrier.meta", { code: carrier.code, tracking: rel(lastTrackedAt) })
+              : t("dashboard.sync.carrier.none")
+          }
+        />
+        <SyncItem
+          testId="sync-telegram"
+          to={href("telegram")}
+          name="Telegram"
+          badge={
+            data.telegram.connected ? (
+              connected
+            ) : data.telegram.tokenConfigured ? (
+              <Badge tone="warning">{t("dashboard.integrations.status.waiting")}</Badge>
+            ) : data.mode === "demo" ? (
+              <Badge tone="info">{t("dashboard.sync.demo")}</Badge>
+            ) : (
+              notConnected
+            )
+          }
+          meta={t(
+            data.telegram.connected
+              ? "dashboard.sync.telegram.connected"
+              : data.telegram.tokenConfigured
+                ? "dashboard.sync.telegram.tokenOnly"
+                : data.mode === "demo"
+                  ? "dashboard.sync.telegram.demo"
+                  : "dashboard.sync.telegram.notConnected",
+          )}
+        />
+      </ul>
+    </Stack>
+  );
+}
+
+/** Автоматизація одним рядком: режим, пауза, кнопка паузи (власник), посилання на налаштування. */
+function AutomationLine({ automation, pendingIntent }: { automation: LoaderData["automation"]; pendingIntent: FormDataEntryValue | null | undefined }) {
+  const t = useT();
+  const href = useHref();
+  const canDo = useCan();
+  const modeLabel = t(`dashboard.automation.mode.${automation.mode}`);
+  return (
+    <section aria-label={t("dashboard.automation.title")} data-testid="home-automation">
+      <Stack direction="horizontal" gap={2} align="center" wrap>
+        <Text as="span" weight="semibold">
+          {t("dashboard.automation.title")}:
+        </Text>
+        <Badge tone="info">{modeLabel}</Badge>
+        {automation.globalPause ? <Badge tone="warning">{t("dashboard.automation.pausedTitle")}</Badge> : null}
+        {canDo("automation.manage") ? (
+          <Form method="post">
+            <input type="hidden" name="intent" value="toggleGlobalPause" />
+            <input type="hidden" name="globalPause" value={automation.globalPause ? "false" : "true"} />
+            {automation.globalPause ? (
+              <ConfirmSubmitButton
+                variant="primary"
+                size="sm"
+                title={t("dashboard.automation.resumeConfirmTitle")}
+                message={<Text>{t("dashboard.automation.resumeConfirmMessage", { mode: modeLabel })}</Text>}
+                confirmLabel={t("dashboard.automation.resumeConfirm")}
+                cancelLabel={t("common.cancel")}
+                loading={pendingIntent === "toggleGlobalPause"}
+              >
+                {t("dashboard.automation.resumeButton")}
+              </ConfirmSubmitButton>
+            ) : (
+              <ConfirmSubmitButton
+                variant="secondary"
+                size="sm"
+                confirmVariant="critical"
+                title={t("dashboard.automation.pauseConfirmTitle")}
+                message={<Text>{t("dashboard.automation.pauseConfirmMessage", { mode: modeLabel })}</Text>}
+                confirmLabel={t("dashboard.automation.pauseConfirm")}
+                cancelLabel={t("common.cancel")}
+                loading={pendingIntent === "toggleGlobalPause"}
+              >
+                {t("dashboard.automation.pauseButton")}
+              </ConfirmSubmitButton>
+            )}
+          </Form>
+        ) : null}
+        {canDo("settings.view") ? (
+          <Button to={href("settings")} variant="plain" size="sm">
+            {t("dashboard.automation.changeMode")}
+          </Button>
+        ) : null}
+      </Stack>
+    </section>
+  );
+}
 
 export default function DashboardPage() {
   const data = useLoaderData<typeof loader>();
@@ -520,443 +727,138 @@ export default function DashboardPage() {
   const navigation = useNavigation();
   const pendingIntent = navigation.state !== "idle" ? navigation.formData?.get("intent") : null;
 
-  const { automation } = data;
-  const modeLabel = t(`dashboard.automation.mode.${automation.mode}`);
   const canBulk = canDo("orders.bulk") && data.paidCount !== null;
   const canSimulate = data.mode === "demo" && canDo("orders.edit");
-  const canManageAutomation = canDo("automation.manage");
-  const orderHref = (orderId: string | null) => (orderId ? href(`orders/${orderId}`) : null);
+  const allClear = data.attention.length > 0 && data.attention.every((tile) => tile.count === 0);
 
   return (
-    <Page title={t("nav.dashboard")} subtitle={t("dashboard.subtitle")}>
+    <Page title={t("nav.dashboard")}>
+      <style data-ot-home="" dangerouslySetInnerHTML={{ __html: PAGE_CSS }} />
       <Stack gap={5}>
         <ActionBanner data={actionData} />
 
-        {data.finance ? <FinanceWidget finance={data.finance} /> : null}
+        {data.attention.length > 0 ? (
+          <section data-testid="home-attention">
+            <Stack gap={2}>
+              <Stack direction="horizontal" gap={2} align="center" wrap>
+                <Text as="h2" variant="heading-md">
+                  {t("dashboard.attention.title")}
+                </Text>
+                {allClear ? <Badge tone="success">{t("dashboard.attention.allClear")}</Badge> : null}
+              </Stack>
+              <Grid columns={{ xs: 2, lg: 4 }} gap={2}>
+                {data.attention.map((tile) => (
+                  <AttentionTileLink key={tile.key} tile={tile} />
+                ))}
+              </Grid>
+            </Stack>
+          </section>
+        ) : null}
 
-        {data.kpi ? (
-          <Stack gap={3} as="section">
-            <Text as="h2" variant="heading-md">
-              {t("dashboard.kpi.title")}
-            </Text>
-            <Grid columns={{ xs: 2, lg: 4 }} gap={3}>
-              {KPI_STATUSES.map((status) => {
-                const count = data.kpi?.[status] ?? 0;
-                const label = t(`dashboard.kpi.${status}.label`);
-                return (
-                  <Card key={status} title={label} titleAs="h3" description={t(`dashboard.kpi.${status}.hint`)}>
-                    <Stack gap={2} align="start">
-                      <Text as="p" variant="heading-lg" numeric>
-                        {formatNumber(count, locale)}
+        {canBulk || canSimulate ? (
+          <Stack direction="horizontal" gap={2} align="center" wrap>
+            {canBulk && data.paidCount !== null ? (
+              <Form method="post">
+                <input type="hidden" name="intent" value="validateAllPaid" />
+                <ConfirmSubmitButton
+                  variant="secondary"
+                  size="sm"
+                  title={t("dashboard.quick.validateAll.confirmTitle")}
+                  message={
+                    <Stack gap={2}>
+                      <Text weight="semibold">
+                        {t("dashboard.quick.validateAll.confirmCount", { count: Math.min(data.paidCount, BULK_VALIDATE_LIMIT) })}
                       </Text>
-                      <Button
-                        to={href(`orders?status=${status}`)}
-                        variant="plain"
-                        size="sm"
-                        aria-label={t("dashboard.kpi.linkLabel", { label, count })}
-                      >
-                        {t("common.view")}
-                      </Button>
+                      {data.paidCount > BULK_VALIDATE_LIMIT ? (
+                        <Text>{t("dashboard.quick.validateAll.limit", { limit: BULK_VALIDATE_LIMIT })}</Text>
+                      ) : null}
+                      <Text>{t("dashboard.quick.validateAll.confirmFixes")}</Text>
+                      <Text>{t("dashboard.quick.validateAll.confirmIssues")}</Text>
                     </Stack>
-                  </Card>
-                );
-              })}
-            </Grid>
+                  }
+                  confirmLabel={t("dashboard.quick.validateAll.confirm")}
+                  cancelLabel={t("common.cancel")}
+                  disabled={data.paidCount === 0}
+                  loading={pendingIntent === "validateAllPaid"}
+                >
+                  {t("dashboard.quick.validateAll.button")}
+                </ConfirmSubmitButton>
+              </Form>
+            ) : null}
+            {canSimulate ? (
+              <Form method="post">
+                <input type="hidden" name="intent" value="simulateOrder" />
+                <Button type="submit" variant="secondary" size="sm" loading={pendingIntent === "simulateOrder"}>
+                  {t("demo.simulate.button")}
+                </Button>
+              </Form>
+            ) : null}
           </Stack>
         ) : null}
 
-        {data.problems ? (
-          data.problems.total > 0 ? (
-            <Banner
-              tone={data.problems.errors > 0 ? "critical" : "warning"}
-              role="status"
-              title={t("dashboard.problems.summary.title")}
-              action={
-                <Button to={href("problems")} size="sm">
-                  {t("dashboard.problems.openAll")}
-                </Button>
-              }
-            >
-              {t("dashboard.problems.summary.some", {
-                total: data.problems.total,
-                errors: data.problems.errors,
-                warnings: data.problems.warnings,
-                orders: data.problems.orders,
-              })}
-            </Banner>
-          ) : (
-            <Banner tone="success">{t("dashboard.problems.summary.none")}</Banner>
-          )
+        <SyncStrip data={data} />
+
+        {data.shipments ? (
+          <Card
+            title={t("dashboard.waybills.title")}
+            actions={
+              <Button to={href("waybills")} variant="plain" size="sm">
+                {t("dashboard.waybills.viewAll")}
+              </Button>
+            }
+            padded={false}
+          >
+            <DataTable<ShipmentItem>
+              caption={t("dashboard.waybills.title")}
+              rows={data.shipments}
+              rowKey={(r) => r.id}
+              emptyState={<EmptyState title={t("dashboard.waybills.empty.title")} description={t("dashboard.waybills.empty.description")} />}
+              columns={[
+                {
+                  key: "waybill",
+                  header: t("dashboard.waybills.col.waybill"),
+                  primary: true,
+                  render: (r) => (
+                    <Stack gap={2} direction="horizontal" align="center">
+                      {r.waybillNumber ? (
+                        <InlineCode>{r.waybillNumber}</InlineCode>
+                      ) : (
+                        <Text as="span" variant="body-sm" tone="subdued">
+                          {t("dashboard.waybills.noNumber")} <InlineCode>{r.reference}</InlineCode>
+                        </Text>
+                      )}
+                      {r.mode === "test" ? <TestBadge /> : null}
+                    </Stack>
+                  ),
+                },
+                {
+                  key: "status",
+                  header: t("dashboard.waybills.col.status"),
+                  render: (r) => <ShipmentStatusBadge status={r.status} />,
+                },
+                {
+                  key: "order",
+                  header: t("dashboard.waybills.col.order"),
+                  render: (r) => <Link to={href(`orders/${r.orderId}`)}>{r.orderNumber}</Link>,
+                },
+                {
+                  key: "created",
+                  header: t("dashboard.waybills.col.created"),
+                  hideOnMobile: true,
+                  render: (r) => formatDateTime(r.createdAt, locale),
+                },
+              ]}
+            />
+          </Card>
         ) : null}
 
         {data.warehouse ? <WarehouseSignals data={data.warehouse} /> : null}
 
-        <Grid columns={{ xs: 1, lg: 2 }} gap={4}>
-          {canBulk || canSimulate ? (
-            <Card title={t("dashboard.quick.title")}>
-              <Stack gap={4}>
-                {canBulk && data.paidCount !== null ? (
-                  <Form method="post">
-                    <input type="hidden" name="intent" value="validateAllPaid" />
-                    <Stack gap={2} align="start">
-                      <Text variant="body-sm" tone="subdued">
-                        {data.paidCount > 0
-                          ? t("dashboard.quick.validateAll.help", { count: data.paidCount })
-                          : t("dashboard.quick.validateAll.none")}
-                      </Text>
-                      {data.paidCount > BULK_VALIDATE_LIMIT ? (
-                        <Text variant="body-sm" tone="subdued">
-                          {t("dashboard.quick.validateAll.limit", { limit: BULK_VALIDATE_LIMIT })}
-                        </Text>
-                      ) : null}
-                      <ConfirmSubmitButton
-                        variant="primary"
-                        title={t("dashboard.quick.validateAll.confirmTitle")}
-                        message={
-                          <Stack gap={2}>
-                            <Text weight="semibold">
-                              {t("dashboard.quick.validateAll.confirmCount", {
-                                count: Math.min(data.paidCount, BULK_VALIDATE_LIMIT),
-                              })}
-                            </Text>
-                            <Text>{t("dashboard.quick.validateAll.confirmFixes")}</Text>
-                            <Text>{t("dashboard.quick.validateAll.confirmIssues")}</Text>
-                          </Stack>
-                        }
-                        confirmLabel={t("dashboard.quick.validateAll.confirm")}
-                        cancelLabel={t("common.cancel")}
-                        disabled={data.paidCount === 0}
-                        loading={pendingIntent === "validateAllPaid"}
-                      >
-                        {t("dashboard.quick.validateAll.button")}
-                      </ConfirmSubmitButton>
-                    </Stack>
-                  </Form>
-                ) : null}
+        {data.finance ? <FinanceWidget finance={data.finance} /> : null}
 
-                {canBulk && canSimulate ? <Divider /> : null}
-
-                {canSimulate ? (
-                  <Form method="post">
-                    <input type="hidden" name="intent" value="simulateOrder" />
-                    <Stack gap={2} align="start">
-                      <Text variant="body-sm" tone="subdued">
-                        {t("demo.simulate.help")} {t("dashboard.quick.simulate.modeHint", { mode: modeLabel })}
-                      </Text>
-                      {automation.globalPause ? (
-                        <Text variant="body-sm" tone="warning">
-                          {t("dashboard.quick.simulate.pausedHint")}
-                        </Text>
-                      ) : null}
-                      <Button type="submit" loading={pendingIntent === "simulateOrder"}>
-                        {t("demo.simulate.button")}
-                      </Button>
-                    </Stack>
-                  </Form>
-                ) : null}
-              </Stack>
-            </Card>
-          ) : null}
-
-          <Card
-            title={t("dashboard.automation.title")}
-            actions={
-              canDo("settings.view") ? (
-                <Button to={href("settings")} variant="plain" size="sm">
-                  {t("dashboard.automation.changeMode")}
-                </Button>
-              ) : null
-            }
-          >
-            <Stack gap={4}>
-              <KeyValueList
-                items={[
-                  {
-                    key: "mode",
-                    label: t("dashboard.automation.modeLabel"),
-                    value: (
-                      <Stack gap={1} align="start">
-                        <Badge tone="info">{modeLabel}</Badge>
-                        <Text variant="body-sm" tone="subdued">
-                          {t(`dashboard.automation.modeHelp.${automation.mode}`)}
-                        </Text>
-                      </Stack>
-                    ),
-                  },
-                  {
-                    key: "pause",
-                    label: t("dashboard.automation.pauseLabel"),
-                    value: automation.globalPause ? (
-                      <Badge tone="warning">{t("dashboard.automation.pause.on")}</Badge>
-                    ) : (
-                      <Badge tone="neutral">{t("dashboard.automation.pause.off")}</Badge>
-                    ),
-                  },
-                ]}
-              />
-              {canManageAutomation ? (
-                <Form method="post">
-                  <input type="hidden" name="intent" value="toggleGlobalPause" />
-                  <input type="hidden" name="globalPause" value={automation.globalPause ? "false" : "true"} />
-                  {automation.globalPause ? (
-                    <ConfirmSubmitButton
-                      variant="primary"
-                      title={t("dashboard.automation.resumeConfirmTitle")}
-                      message={<Text>{t("dashboard.automation.resumeConfirmMessage", { mode: modeLabel })}</Text>}
-                      confirmLabel={t("dashboard.automation.resumeConfirm")}
-                      cancelLabel={t("common.cancel")}
-                      loading={pendingIntent === "toggleGlobalPause"}
-                    >
-                      {t("dashboard.automation.resumeButton")}
-                    </ConfirmSubmitButton>
-                  ) : (
-                    <ConfirmSubmitButton
-                      variant="critical"
-                      title={t("dashboard.automation.pauseConfirmTitle")}
-                      message={<Text>{t("dashboard.automation.pauseConfirmMessage", { mode: modeLabel })}</Text>}
-                      confirmLabel={t("dashboard.automation.pauseConfirm")}
-                      cancelLabel={t("common.cancel")}
-                      loading={pendingIntent === "toggleGlobalPause"}
-                    >
-                      {t("dashboard.automation.pauseButton")}
-                    </ConfirmSubmitButton>
-                  )}
-                </Form>
-              ) : (
-                <Text variant="body-sm" tone="subdued">
-                  {t("dashboard.automation.ownerOnly")}
-                </Text>
-              )}
-            </Stack>
-          </Card>
-        </Grid>
-
-        {data.issues || data.shipments ? (
-          <Grid columns={{ xs: 1, lg: 2 }} gap={4}>
-            {data.issues ? (
-              <Card
-                title={t("nav.problems")}
-                description={
-                  data.problems && data.problems.total > 0
-                    ? t("dashboard.problems.description", { shown: data.issues.length, total: data.problems.total })
-                    : undefined
-                }
-                actions={
-                  <Button to={href("problems")} variant="plain" size="sm">
-                    {t("dashboard.problems.viewAll")}
-                  </Button>
-                }
-                padded={false}
-              >
-                <DataTable<IssueItem>
-                  caption={t("nav.problems")}
-                  rows={data.issues}
-                  rowKey={(r) => r.id}
-                  emptyState={
-                    <EmptyState
-                      title={t("dashboard.problems.empty.title")}
-                      description={t("dashboard.problems.empty.description")}
-                    />
-                  }
-                  columns={[
-                    {
-                      key: "problem",
-                      header: t("dashboard.problems.col.problem"),
-                      primary: true,
-                      render: (r) => (
-                        <Stack gap={2} direction="horizontal" align="center">
-                          <SeverityBadge severity={r.severity} />
-                          <span>{t(`issue.${r.code}.title`)}</span>
-                        </Stack>
-                      ),
-                    },
-                    {
-                      key: "order",
-                      header: t("dashboard.problems.col.order"),
-                      render: (r) => {
-                        const to = orderHref(r.orderId);
-                        return to && r.orderNumber ? <Link to={to}>{r.orderNumber}</Link> : "—";
-                      },
-                    },
-                    {
-                      key: "detected",
-                      header: t("dashboard.problems.col.detected"),
-                      hideOnMobile: true,
-                      render: (r) => formatDateTime(r.createdAt, locale),
-                    },
-                  ]}
-                />
-              </Card>
-            ) : null}
-
-            {data.shipments ? (
-              <Card
-                title={t("dashboard.waybills.title")}
-                description={t("dashboard.waybills.description")}
-                actions={
-                  <Button to={href("waybills")} variant="plain" size="sm">
-                    {t("dashboard.waybills.viewAll")}
-                  </Button>
-                }
-                padded={false}
-              >
-                <DataTable<ShipmentItem>
-                  caption={t("dashboard.waybills.title")}
-                  rows={data.shipments}
-                  rowKey={(r) => r.id}
-                  emptyState={
-                    <EmptyState
-                      title={t("dashboard.waybills.empty.title")}
-                      description={t("dashboard.waybills.empty.description")}
-                    />
-                  }
-                  columns={[
-                    {
-                      key: "waybill",
-                      header: t("dashboard.waybills.col.waybill"),
-                      primary: true,
-                      render: (r) => (
-                        <Stack gap={2} direction="horizontal" align="center">
-                          {r.waybillNumber ? (
-                            <InlineCode>{r.waybillNumber}</InlineCode>
-                          ) : (
-                            <Text as="span" variant="body-sm" tone="subdued">
-                              {t("dashboard.waybills.noNumber")} <InlineCode>{r.reference}</InlineCode>
-                            </Text>
-                          )}
-                          {r.mode === "test" ? <TestBadge /> : null}
-                        </Stack>
-                      ),
-                    },
-                    {
-                      key: "status",
-                      header: t("dashboard.waybills.col.status"),
-                      render: (r) => <ShipmentStatusBadge status={r.status} />,
-                    },
-                    {
-                      key: "order",
-                      header: t("dashboard.waybills.col.order"),
-                      render: (r) => <Link to={href(`orders/${r.orderId}`)}>{r.orderNumber}</Link>,
-                    },
-                    {
-                      key: "created",
-                      header: t("dashboard.waybills.col.created"),
-                      hideOnMobile: true,
-                      render: (r) => formatDateTime(r.createdAt, locale),
-                    },
-                  ]}
-                />
-              </Card>
-            ) : null}
-          </Grid>
-        ) : null}
-
-        <Card title={t("dashboard.integrations.title")} description={t("dashboard.integrations.description")}>
-          <KeyValueList
-            items={[
-              {
-                key: "shopify",
-                label: t("dashboard.integrations.shopify"),
-                value: (
-                  <IntegrationStatus
-                    badge={
-                      data.mode === "demo" ? (
-                        <Badge tone="outline">{t("dashboard.integrations.status.notConnected")}</Badge>
-                      ) : (
-                        <Badge tone="success">{t("dashboard.integrations.status.connected")}</Badge>
-                      )
-                    }
-                    text={t(data.mode === "demo" ? "dashboard.integrations.shopify.demo" : "dashboard.integrations.shopify.production")}
-                  />
-                ),
-              },
-              {
-                key: "carrier",
-                label: t("dashboard.integrations.carrier"),
-                value: <CarrierStatus carrier={data.carrier} />,
-              },
-              {
-                key: "assistant",
-                label: t("nav.assistant"),
-                value: (
-                  <IntegrationStatus
-                    badge={<Badge tone="outline">{t("common.plannedStage", { stage: 7 })}</Badge>}
-                    text={t("dashboard.integrations.assistant.planned")}
-                  />
-                ),
-              },
-              {
-                key: "telegram",
-                label: t("dashboard.integrations.telegram"),
-                value: (
-                  <IntegrationStatus
-                    badge={
-                      data.telegram.connected ? (
-                        <Badge tone="success">{t("dashboard.integrations.status.connected")}</Badge>
-                      ) : data.telegram.tokenConfigured ? (
-                        <Badge tone="warning">{t("dashboard.integrations.status.waiting")}</Badge>
-                      ) : (
-                        <Badge tone="outline">{t("dashboard.integrations.status.notConnected")}</Badge>
-                      )
-                    }
-                    text={t(
-                      data.telegram.connected
-                        ? "dashboard.integrations.telegram.connected"
-                        : data.telegram.tokenConfigured
-                          ? "dashboard.integrations.telegram.tokenOnly"
-                          : data.mode === "demo"
-                            ? "dashboard.integrations.telegram.demo"
-                            : "dashboard.integrations.telegram.notConnected",
-                    )}
-                  />
-                ),
-              },
-            ]}
-          />
-        </Card>
+        <AutomationLine automation={data.automation} pendingIntent={pendingIntent} />
       </Stack>
     </Page>
-  );
-}
-
-function IntegrationStatus({ badge, text }: { badge: ReactNode; text: string }) {
-  return (
-    <Stack gap={1} align="start">
-      {badge}
-      <Text variant="body-sm" tone="subdued">
-        {text}
-      </Text>
-    </Stack>
-  );
-}
-
-/** Чесний стан перевізника: тестовий (sandbox), очікує API (етап 3), підключений або відсутній. */
-function CarrierStatus({ carrier }: { carrier: LoaderData["carrier"] }) {
-  const t = useT();
-  if (!carrier) {
-    return (
-      <IntegrationStatus
-        badge={<Badge tone="critical">{t("dashboard.integrations.status.notConnected")}</Badge>}
-        text={t("dashboard.integrations.carrier.none")}
-      />
-    );
-  }
-  if (carrier.mode === "test") {
-    return <IntegrationStatus badge={<TestBadge />} text={t("dashboard.integrations.carrier.test")} />;
-  }
-  if (!carrier.canCreateShipment) {
-    return (
-      <IntegrationStatus
-        badge={<Badge tone="warning">{t("dashboard.integrations.status.waiting")}</Badge>}
-        text={t("dashboard.integrations.carrier.pending", { carrier: carrier.displayName })}
-      />
-    );
-  }
-  return (
-    <IntegrationStatus
-      badge={<Badge tone="success">{t("dashboard.integrations.status.connected")}</Badge>}
-      text={t("dashboard.integrations.carrier.ready", { carrier: carrier.displayName })}
-    />
   );
 }
 
