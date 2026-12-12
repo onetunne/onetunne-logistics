@@ -75,6 +75,15 @@ async function shot(page, name) {
   await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true }).catch(() => {});
 }
 
+async function submitIntent(page, intent) {
+  const post = page.waitForResponse((r) => r.request().method() === "POST", { timeout: 30000 });
+  await page.locator(`form:has(input[name=intent][value=${intent}]) button:visible`).first().click();
+  const dialogSubmit = page.locator("dialog[open] button[type=submit]");
+  if (await dialogSubmit.count()) await dialogSubmit.first().click();
+  await post;
+  await page.waitForLoadState("networkidle").catch(() => {});
+}
+
 const FAKE_SETTINGS = {
   format: "onetunne-logistics-settings",
   version: 1,
@@ -179,12 +188,7 @@ async function main() {
     const { ctx, page } = await newPage({ width: 390, height: 844, mobile: true });
     await go(page, "/demo/settings?tab=backup");
     await page.locator("textarea[name=settingsJson]").fill(JSON.stringify(FAKE_SETTINGS));
-    const post = page.waitForResponse((r) => r.request().method() === "POST", { timeout: 30000 });
-    const importForm = page.locator("form:has(input[name=intent][value=importSettings])");
-    await importForm.locator("button[type=submit]").first().click();
-    if (await page.locator("dialog[open] button[type=submit]").count()) await page.locator("dialog[open] button[type=submit]").click();
-    await post;
-    await page.waitForLoadState("networkidle").catch(() => {});
+    await submitIntent(page, "importSettings");
     const body = await page.locator("main").innerText();
     check("import fake settings → success banner", /Імпорт|імпорт|змінено|Збережено/.test(body), body.slice(0, 160).replace(/\s+/g, " "));
     await shot(page, "iphone-settings-import-result");
@@ -198,27 +202,16 @@ async function main() {
     // повторний імпорт того самого — без змін
     await go(page, "/demo/settings?tab=backup");
     await page.locator("textarea[name=settingsJson]").fill(JSON.stringify(FAKE_SETTINGS));
-    const post2 = page.waitForResponse((r) => r.request().method() === "POST", { timeout: 30000 });
-    await page.locator("form:has(input[name=intent][value=importSettings]) button[type=submit]").first().click();
-    if (await page.locator("dialog[open] button[type=submit]").count()) await page.locator("dialog[open] button[type=submit]").click();
-    await post2;
-    await page.waitForLoadState("networkidle").catch(() => {});
+    await submitIntent(page, "importSettings");
     check("repeat import is a no-op", /без змін|не змінено|unchanged/i.test(await page.locator("main").innerText()));
 
     // невалідний файл — зрозуміла помилка, нічого не записано
     await page.locator("textarea[name=settingsJson]").fill("{not json");
-    const post3 = page.waitForResponse((r) => r.request().method() === "POST", { timeout: 30000 });
-    await page.locator("form:has(input[name=intent][value=importSettings]) button[type=submit]").first().click();
-    if (await page.locator("dialog[open] button[type=submit]").count()) await page.locator("dialog[open] button[type=submit]").click();
-    await post3;
-    await page.waitForLoadState("networkidle").catch(() => {});
+    await submitIntent(page, "importSettings");
     check("invalid file → readable error", (await page.locator(".ot-banner--critical, [role=alert]").count()) > 0);
 
     // експорт
-    const post4 = page.waitForResponse((r) => r.request().method() === "POST", { timeout: 30000 });
-    await page.locator("form:has(input[name=intent][value=exportSettings]) button[type=submit]").first().click();
-    await post4;
-    await page.waitForLoadState("networkidle").catch(() => {});
+    await submitIntent(page, "exportSettings");
     const exported = await page.locator("textarea[readonly]").first().inputValue().catch(() => "");
     check("export contains imported sender, no protected fields", exported.includes("Demo Test Shop") && !exported.includes("tariffConfirmation"));
 
@@ -232,7 +225,7 @@ async function main() {
     page.on("request", (r) => {
       if (r.method() === "POST" && r.url().includes("/demo/settings")) posts++;
     });
-    const btn = page.locator("main form[method=post] button[type=submit]").first();
+    const btn = page.locator("main form[method=post] button[type=submit]:visible").first();
     if (await btn.count()) {
       await btn.evaluate((b) => {
         b.click();
@@ -249,11 +242,12 @@ async function main() {
   // ---------------------------------------------------------------- працівник: немає історії/імпорту, немає фінансів
   {
     const { ctx, page } = await newPage({ role: "staff", width: 390, height: 844, mobile: true });
-    await go(page, "/demo/settings");
-    const tabs = await page.locator("main a[href*='?tab=']").evaluateAll((els) => els.map((e) => e.getAttribute("href")));
-    check("staff: no history/backup tabs", !tabs.some((h) => /tab=(history|backup)/.test(h ?? "")), tabs.join(" "));
-    const r = await go(page, "/demo/settings?tab=backup");
-    check("staff: ?tab=backup falls back", r?.ok() && !(await page.locator("textarea[name=settingsJson]").count()));
+    // Працівник без settings.view: сторінка налаштувань закрита сервером (403), пункту в меню немає.
+    const rs = await go(page, "/demo/settings?tab=backup");
+    check("staff: settings closed by server (403)", rs?.status() === 403 && !(await page.locator("textarea[name=settingsJson]").count()), String(rs?.status()));
+    await go(page, "/demo");
+    const navSettings = await page.locator("a[href='/demo/settings']").count();
+    check("staff: no «Налаштування» in menu", navSettings === 0, String(navSettings));
     const post = await ctx.request.post(`${BASE}/demo/settings`, {
       form: { intent: "importSettings", settingsJson: JSON.stringify(FAKE_SETTINGS) },
       headers: { Origin: ORIGIN },
