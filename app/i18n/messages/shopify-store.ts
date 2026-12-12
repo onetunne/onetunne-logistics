@@ -15,7 +15,11 @@ const messages: MessageModule = {
     "shopifyStore.unknownShop": "не визначено",
     "shopifyStore.mismatch.title": "Застосунок відкрито в іншому магазині",
     "shopifyStore.mismatch.body":
-      "Ви увійшли з магазину {session}, а дані застосунку належать магазину {bound}. Власник: «Налаштування» → «Магазин Shopify» → «Перейти на цей магазин».",
+      "Ви увійшли з магазину {session}, а дані застосунку належать магазину {bound}. Перехід і повну синхронізацію запускає власник у «Налаштування» → «Магазин Shopify».",
+    "shopifyStore.mismatch.openSettings": "Перейти до налаштувань магазину",
+    "shopifyStore.mismatch.openStaff": "Відкрити «Працівники»",
+    "shopifyStore.mismatch.notOwner":
+      "Ви увійшли з роллю «Працівник», тому розділу «Налаштування» немає в меню. Щоб стати власником, на Render у змінну OWNER_SHOPIFY_USER_IDS впишіть свій Shopify User ID, натисніть «Save, rebuild and deploy» і після статусу Live оновіть сторінку. Ваш ID:",
     "shopifyStore.switch.title": "Перейти на магазин поточного входу",
     "shopifyStore.switch.body":
       "Зараз ви в магазині {session}, а збережені дані належать магазину {bound}. Після переходу застосунок працюватиме лише з {session}.",
@@ -121,7 +125,11 @@ const messages: MessageModule = {
     "shopifyStore.unknownShop": "not set",
     "shopifyStore.mismatch.title": "The app is open in a different store",
     "shopifyStore.mismatch.body":
-      "You signed in from {session}, but the app data belongs to {bound}. Owner: Settings → Shopify store → “Switch to this store”.",
+      "You signed in from {session}, but the app data belongs to {bound}. The owner starts the switch and the full sync in Settings → Shopify store.",
+    "shopifyStore.mismatch.openSettings": "Go to store settings",
+    "shopifyStore.mismatch.openStaff": "Open “Staff”",
+    "shopifyStore.mismatch.notOwner":
+      "You are signed in as “Staff”, so Settings is not in the menu. To become the owner, put your Shopify User ID into OWNER_SHOPIFY_USER_IDS on Render, click “Save, rebuild and deploy” and reload the page once it is Live. Your ID:",
     "shopifyStore.switch.title": "Switch to the store you signed in from",
     "shopifyStore.switch.body":
       "You are in {session}, but the stored data belongs to {bound}. After switching the app works only with {session}.",

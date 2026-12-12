@@ -813,6 +813,19 @@ export default function SettingsPage() {
     return { result, pending: pendingIntent === intent, fieldError: fieldErrorFn(t, result) };
   };
 
+  // «Магазин Shopify»: поки потрібен перехід на магазин поточного входу — першим на сторінці (на нього веде кнопка
+  // червоного попередження, #shopify-store), інакше — на звичному місці.
+  const storeSection = data.store ? (
+    <ShopifyStoreSection
+      store={data.store}
+      dimensions={data.warehouse.value.shopifyDimensions}
+      warehouseVersion={data.warehouse.version}
+      units={data.storeOptions.dimensionUnits}
+      resultFor={(intent) => resultFor(intent)}
+      pendingIntent={typeof pendingIntent === "string" ? pendingIntent : null}
+    />
+  ) : null;
+
   return (
     <Page
       title={t("nav.settings")}
@@ -820,6 +833,7 @@ export default function SettingsPage() {
       titleMeta={data.mode === "demo" ? <Badge tone="outline">{t("common.demo")}</Badge> : undefined}
     >
       <Stack gap={5}>
+        {data.store?.needsSwitch ? storeSection : null}
         <AutomationSection data={data} {...sectionProps("saveAutomation")} />
         <ShipperSection data={data} {...sectionProps("saveShipper")} />
         <CustomsSection data={data} {...sectionProps("saveCustoms")} />
@@ -844,16 +858,7 @@ export default function SettingsPage() {
           }}
         />
         <TrackingSection data={data} {...sectionProps("saveTracking")} />
-        {data.store ? (
-          <ShopifyStoreSection
-            store={data.store}
-            dimensions={data.warehouse.value.shopifyDimensions}
-            warehouseVersion={data.warehouse.version}
-            units={data.storeOptions.dimensionUnits}
-            resultFor={(intent) => resultFor(intent)}
-            pendingIntent={typeof pendingIntent === "string" ? pendingIntent : null}
-          />
-        ) : null}
+        {data.store && !data.store.needsSwitch ? storeSection : null}
         <WarehouseSection data={data} {...sectionProps("saveWarehouse")} />
         {data.testCarrier ? <TestCarrierSection data={data} {...sectionProps("saveTestCarrier")} /> : null}
         <IntegrationsSection data={data} />

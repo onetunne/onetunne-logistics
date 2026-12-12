@@ -1,7 +1,8 @@
 import { Outlet, useLocation } from "react-router";
 import { SECTIONS, navLink } from "~/domain/navigation";
 import { useT } from "~/i18n";
-import { AppShell, Banner } from "~/ui";
+import { AppShell, Banner, Button, InlineCode, Stack, Text } from "~/ui";
+import type { ShellData } from "./shell-types";
 import { AskSidekick } from "./ask-sidekick";
 import { useShell } from "./shell";
 import { ShellControls } from "./shell-controls";
@@ -19,12 +20,12 @@ export function LayoutBody({ embedded }: { embedded: boolean }) {
         </Banner>
       ) : null}
       {shell.storeMismatch ? (
-        <Banner tone="critical" title={t("shopifyStore.mismatch.title")}>
-          {t("shopifyStore.mismatch.body", {
-            session: shell.storeMismatch.sessionShop,
-            bound: shell.storeMismatch.boundShop ?? t("shopifyStore.unknownShop"),
-          })}
-        </Banner>
+        <StoreMismatchBanner
+          mismatch={shell.storeMismatch}
+          basePath={shell.basePath}
+          isOwner={shell.actor.role === "owner"}
+          userId={shell.actor.id.replace(/^shopify:/, "")}
+        />
       ) : null}
       {shell.automation.globalPause ? (
         <Banner tone="warning" title={t("dashboard.automation.pausedTitle")}>
@@ -64,5 +65,53 @@ export function LayoutBody({ embedded }: { embedded: boolean }) {
     >
       <Outlet />
     </AppShell>
+  );
+}
+
+/**
+ * Червоне попередження «дані іншого магазину». Власник — кнопка просто до розділу «Магазин Shopify» у «Налаштуваннях»
+ * (там перехід і синхронізація; дія — лише власник, перевіряє сервер). Працівник «Налаштувань» не бачить — тому пояснення,
+ * як стати власником, і його Shopify User ID (той самий, що на сторінці «Працівники»).
+ */
+export function StoreMismatchBanner({
+  mismatch,
+  basePath,
+  isOwner,
+  userId,
+}: {
+  mismatch: NonNullable<ShellData["storeMismatch"]>;
+  basePath: string;
+  isOwner: boolean;
+  userId: string;
+}) {
+  const t = useT();
+  return (
+    <Banner
+      tone="critical"
+      title={t("shopifyStore.mismatch.title")}
+      action={
+        isOwner ? (
+          <Button variant="primary" to={`${basePath}/settings#shopify-store`}>
+            {t("shopifyStore.mismatch.openSettings")}
+          </Button>
+        ) : (
+          <Button to={`${basePath}/staff`}>{t("shopifyStore.mismatch.openStaff")}</Button>
+        )
+      }
+    >
+      <Stack gap={2}>
+        <Text>
+          {t("shopifyStore.mismatch.body", {
+            session: mismatch.sessionShop,
+            bound: mismatch.boundShop ?? t("shopifyStore.unknownShop"),
+          })}
+        </Text>
+        {isOwner ? null : (
+          <Text>
+            {t("shopifyStore.mismatch.notOwner")} <InlineCode>{userId}</InlineCode>
+          </Text>
+        )}
+      </Stack>
+    </Banner>
   );
 }

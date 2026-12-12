@@ -36,7 +36,7 @@ export function ShopifyStoreSection({ store, dimensions, warehouseVersion, units
   const definitions = resultFor("storeDimensions")?.definitions;
 
   return (
-    <Card title={t("shopifyStore.title")} description={t("shopifyStore.description")}>
+    <Card id="shopify-store" title={t("shopifyStore.title")} description={t("shopifyStore.description")}>
       <Stack gap={4}>
         {store.needsSwitch && store.sessionShop ? (
           <Banner tone="critical" title={t("shopifyStore.switch.title")}>
