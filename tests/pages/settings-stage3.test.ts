@@ -320,6 +320,7 @@ describe("stage 3 settings: saving sections (owner)", () => {
     });
     expect(ok).toEqual({ ok: true, message: "result.settings.saved", intent: "saveCustoms" });
     expect(await getSetting(await db(), "customs")).toEqual({
+      ...DEFAULT_SETTINGS.customs,
       incoterm: "DDP",
       exportReason: "return",
       invoiceType: "proforma",
@@ -339,6 +340,7 @@ describe("stage 3 settings: saving sections (owner)", () => {
     const old = await act({ intent: "saveCustoms", expectedVersion: String(version), incoterm: "DAP", exportReason: "sale", invoiceType: "commercial" });
     expect(old).toMatchObject({ ok: true, intent: "saveCustoms" });
     expect(await getSetting(await db(), "customs")).toEqual({
+      ...DEFAULT_SETTINGS.customs,
       incoterm: "DAP",
       exportReason: "sale",
       invoiceType: "commercial",
@@ -361,6 +363,41 @@ describe("stage 3 settings: saving sections (owner)", () => {
 
     expect(await act({ ...fields, taxId: " 12345678 ", eori: "ua12345678", ioss: "im1234567890" })).toMatchObject({ ok: true });
     expect(await getSetting(await db(), "shipper")).toMatchObject({ taxId: "12345678", eori: "UA12345678", ioss: "IM1234567890" });
+  });
+
+  it("shipper: sender type is saved; a form without it keeps the stored type; private sender needs no company name", async () => {
+    const { value, version } = (await load()).shipper;
+    const { senderType: _t, ...withoutType } = value;
+    const fields = { ...withoutType, intent: "saveShipper", expectedVersion: String(version) };
+    expect(await act({ ...fields, senderType: "private" })).toMatchObject({ ok: true });
+    expect((await getSetting(await db(), "shipper")).senderType).toBe("private");
+    const after = await load();
+    expect(after.options.requiredShipperFields).not.toContain("companyName");
+    expect(after.shipper.missing).not.toContain("companyName");
+    // Сторінка, відкрита до оновлення (без поля), не скидає тип.
+    expect(await act({ ...fields, expectedVersion: String(after.shipper.version) })).toMatchObject({ ok: true });
+    expect((await getSetting(await db(), "shipper")).senderType).toBe("private");
+    expect(await act({ ...fields, senderType: "robot", expectedVersion: String((await load()).shipper.version) })).toMatchObject({ ok: false });
+  });
+
+  it("customs: default description and material are saved and trimmed", async () => {
+    const { value, version } = (await load()).customs;
+    const r = await act({
+      ...Object.fromEntries(Object.entries(value).filter(([k]) => k !== "recipientRegistrationAddressConfirmed").map(([k, v]) => [k, String(v)])),
+      intent: "saveCustoms",
+      expectedVersion: String(version),
+      defaultDescription: " Tuning parts ",
+      defaultDescriptionLocal: "Тюнінг",
+      defaultMaterial: "steel",
+      defaultMaterialLocal: "сталь",
+    });
+    expect(r).toMatchObject({ ok: true });
+    expect(await getSetting(await db(), "customs")).toMatchObject({
+      defaultDescription: "Tuning parts",
+      defaultDescriptionLocal: "Тюнінг",
+      defaultMaterial: "steel",
+      defaultMaterialLocal: "сталь",
+    });
   });
 
   it("novaPost: ThirdPerson requires a contract; other rules; saves without the carrier registered", async () => {

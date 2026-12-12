@@ -8,7 +8,7 @@ import { requirePermission } from "~/domain/permissions";
 import { getEnv } from "~/lib/env.server";
 import { logger } from "~/lib/logger.server";
 import { writeAudit } from "~/modules/audit/audit.server";
-import { isTariffConfirmed, type AllSettings } from "~/modules/settings/schema";
+import { isOrganizationSender, isTariffConfirmed, type AllSettings } from "~/modules/settings/schema";
 import { loadSettings, updateSetting } from "~/modules/settings/settings.server";
 import { checkNovaPostConnection, type NovaPostConnectionCheck } from "~/integrations/carriers/nova-post/connection-check.server";
 import { NOVA_POST_ENDPOINTS } from "~/integrations/carriers/nova-post/client.server";
@@ -41,8 +41,8 @@ export async function runNovaPostConnectionCheck(
       city: s.city,
       postalCode: s.postalCode,
       divisionNumber: s.carrierBranch,
-      companyTin: s.taxId,
-      companyName: s.companyName,
+      companyTin: isOrganizationSender(s) ? s.taxId : "",
+      companyName: isOrganizationSender(s) ? s.companyName : "",
     },
     payerType: values.novaPost.payerType,
     payerContractNumber: values.novaPost.payerContractNumber,

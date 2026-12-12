@@ -7,7 +7,7 @@ import { assertTransition, type OrderStatus } from "~/domain/order-status";
 import { requirePermission, type Actor } from "~/domain/permissions";
 import { ConflictError, DomainError, NotFoundError } from "~/lib/errors";
 import { writeAudit } from "~/modules/audit/audit.server";
-import { getSetting } from "~/modules/settings/settings.server";
+import { getSetting, getSettings } from "~/modules/settings/settings.server";
 import { MANUALLY_CLOSABLE_ISSUE_CODES } from "~/modules/problems/categories";
 import { PACKING_ISSUE_CODES } from "~/modules/packing/lifecycle.server";
 import { issueFingerprint, validateOrder, type ValidationOptions } from "~/modules/validation";
@@ -81,10 +81,16 @@ async function assertNoPendingShipment(tx: DbOrTx, order: OrderRow): Promise<voi
   throw new DomainError("order.notEditable", 409, { status: order.status });
 }
 
-/** Параметри перевірки з налаштувань: країна відправлення для тлумачення місцевих телефонів. */
+/**
+ * Параметри перевірки з налаштувань: країна відправлення для тлумачення місцевих телефонів і чи задано митний опис
+ * за замовчуванням (тоді товар без власного опису не блокує накладну). Один запит (усі налаштування).
+ */
 export async function validationOptions(db: DbOrTx): Promise<ValidationOptions> {
-  const shipper = await getSetting(db, "shipper");
-  return { originCountry: shipper.countryCode || null };
+  const { shipper, customs } = await getSettings(db);
+  return {
+    originCountry: shipper.countryCode || null,
+    defaultCustomsDescription: customs.defaultDescription.trim() !== "",
+  };
 }
 
 async function bumpOrder(tx: DbOrTx, order: OrderRow, patch: Partial<typeof orders.$inferInsert>, now: Date) {

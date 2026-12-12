@@ -29,7 +29,7 @@ import {
   type ShipmentRow,
 } from "~/modules/orders/repository.server";
 import { automationDecision, validateOrderInTx, validationOptions } from "~/modules/orders/workflow.server";
-import { REQUIRED_SHIPPER_FIELDS, type AllSettings } from "~/modules/settings/schema";
+import { isOrganizationSender, missingRequiredShipperFields, type AllSettings } from "~/modules/settings/schema";
 import { getSettings } from "~/modules/settings/settings.server";
 import { computeParcelWeights } from "~/modules/shipments/weight";
 import { validateOrder } from "~/modules/validation";
@@ -175,9 +175,9 @@ export async function findActiveShipment(db: DbOrTx, orderId: string): Promise<S
   return row ?? null;
 }
 
-/** Незаповнені обов'язкові поля відправника (REQUIRED_SHIPPER_FIELDS). Етап 7: експорт — той самий збіг у перегляді масової дії. */
+/** Незаповнені обов'язкові поля відправника (requiredShipperFields). Етап 7: експорт — той самий збіг у перегляді масової дії. */
 export function missingShipperFields(settings: Pick<AllSettings, "shipper">): string[] {
-  return REQUIRED_SHIPPER_FIELDS.filter((f) => !String(settings.shipper[f] ?? "").trim());
+  return missingRequiredShipperFields(settings.shipper);
 }
 
 /** Запит створення накладної + джерело параметрів посилки (для знімка запиту, не надсилається перевізнику). */
@@ -261,7 +261,8 @@ export function buildShipmentRequest(
     manualWeightOwnerVerified: use === "owner_verified",
     sender: {
       name: s.contactName,
-      company: s.companyName || null,
+      // Приватна особа — без назви компанії й ЄДРПОУ (лише ім'я відправника).
+      company: isOrganizationSender(s) ? s.companyName || null : null,
       phone: s.phone,
       email: s.email || null,
       address: {
@@ -274,7 +275,7 @@ export function buildShipmentRequest(
         ...streetParts(s.address1),
       },
       branchCode: s.carrierBranch || null,
-      taxId: s.taxId || null,
+      taxId: isOrganizationSender(s) ? s.taxId || null : null,
       eori: s.eori || null,
       ioss: s.ioss || null,
     },

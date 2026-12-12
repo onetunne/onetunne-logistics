@@ -43,8 +43,10 @@ import {
   customsSchema,
   NOVA_POST_PAYER_TYPES,
   novaPostSchema,
-  REQUIRED_SHIPPER_FIELDS,
+  missingRequiredShipperFields,
+  requiredShipperFields,
   ROUNDING_MODES,
+  SENDER_TYPES,
   shipperSchema,
   TEST_CARRIER_SIMULATIONS,
   type SettingsKey,
@@ -84,7 +86,7 @@ import {
  */
 
 type Shipper = SettingsValue<"shipper">;
-type ShipperField = keyof Shipper;
+type ShipperField = Exclude<keyof Shipper, "senderType">;
 type Package = SettingsValue<"packaging">["packages"][number];
 type FxRate = SettingsValue<"checkoutRates">["fxRates"][number];
 
@@ -183,7 +185,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
     options: {
       modes: [...AUTOMATION_MODES],
       simulations: [...TEST_CARRIER_SIMULATIONS],
-      requiredShipperFields: [...REQUIRED_SHIPPER_FIELDS] as ShipperField[],
+      requiredShipperFields: [...requiredShipperFields(values.shipper)] as ShipperField[],
+      senderTypes: [...SENDER_TYPES],
       incoterms: [...INCOTERMS],
       exportReasons: [...EXPORT_REASONS],
       invoiceTypes: [...INVOICE_TYPES],
@@ -198,7 +201,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     shipper: {
       value: values.shipper,
       version: versions.shipper,
-      missing: REQUIRED_SHIPPER_FIELDS.filter((f) => !String(values.shipper[f] ?? "").trim()) as ShipperField[],
+      missing: missingRequiredShipperFields(values.shipper) as ShipperField[],
     },
     customs: { value: values.customs, version: versions.customs },
     packaging: { value: values.packaging, version: versions.packaging },
@@ -353,15 +356,19 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
       requirePermission(ctx.actor, "settings.manage");
       const version = expectedVersion(form);
       if (version === null) return { ok: false, error: "error.generic" };
-      const fields = Object.keys(shipperSchema.shape) as ShipperField[];
-      const input = Object.fromEntries(fields.map((f) => [f, formString(form, f)]));
+      const fields = Object.keys(shipperSchema.shape).filter((k) => k !== "senderType") as ShipperField[];
+      // Тип відправника — список вибору: якщо його немає у формі (сторінку відкрито до оновлення), зберігається поточний.
+      const input = await withStored(ctx, "shipper", {
+        ...Object.fromEntries(fields.map((f) => [f, formString(form, f)])),
+        ...presentFields(form, ["senderType"]),
+      });
       return saved(await updateSetting(ctx.db, ctx.actor, "shipper", input, version));
     }
     case "saveCustoms": {
       requirePermission(ctx.actor, "settings.manage");
       const version = expectedVersion(form);
       if (version === null) return { ok: false, error: "error.generic" };
-      // Усі поля розділу — списки вибору: поле, якого немає у формі (сторінка, відкрита до оновлення), зберігає
+      // Поле, якого немає у формі (сторінка, відкрита до оновлення), зберігає
       // поточне значення, а не скидається до значення за замовчуванням.
       const input: Record<string, unknown> = presentFields(
         form,
@@ -521,6 +528,8 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
         productionLeadDays: integerNumber(formString(form, "productionLeadDays")),
         targetCoverDays: integerNumber(formString(form, "targetCoverDays")),
         batchRounding: integerNumber(formString(form, "batchRounding")),
+        // Поле додано пізніше: без нього у формі (сторінку відкрито до оновлення) зберігається поточне значення.
+        ...(form.has("boxFillPercent") ? { boxFillPercent: integerNumber(formString(form, "boxFillPercent")) } : {}),
         ...presentFields(form, ["shopifyPush", "externalShopifyChanges"]),
         allowNegativeOnHand: form.has("allowNegativeOnHand"),
       };
@@ -1007,6 +1016,15 @@ function ShipperSection({ data, result, pending, fieldError }: SectionProps) {
           <Text variant="body-sm" tone="subdued">
             {t("settings.shipper.requiredNote")}
           </Text>
+          <Select
+            label={t("settings.shipper.senderType")}
+            name="senderType"
+            defaultValue={value.senderType}
+            options={data.options.senderTypes.map((v) => ({ value: v, label: t(`settings.shipper.senderType.${v}`) }))}
+            helpText={t("settings.shipper.senderTypeHelp")}
+            error={fieldError("senderType")}
+            disabled={!editable}
+          />
           <FormLayout columns={2}>{SHIPPER_FIELD_ORDER.filter((f) => !SHIPPER_FIELDS[f].customs).map(renderField)}</FormLayout>
           <Stack gap={2}>
             <Text as="h3" variant="heading-sm">
@@ -1088,6 +1106,29 @@ function CustomsSection({ data, result, pending, fieldError }: SectionProps) {
                 disabled={!editable}
               />
             </div>
+          </FormLayout>
+          <Stack gap={2}>
+            <Text as="h3" variant="heading-sm">
+              {t("settings.customs.defaultsTitle")}
+            </Text>
+            <Text variant="body-sm" tone="subdued">
+              {t("settings.customs.defaultsNote")}
+            </Text>
+          </Stack>
+          <FormLayout columns={2}>
+            {(["defaultDescription", "defaultDescriptionLocal", "defaultMaterial", "defaultMaterialLocal"] as const).map((f) => (
+              <TextField
+                key={f}
+                label={t(`settings.customs.${f}`)}
+                name={f}
+                defaultValue={value[f]}
+                maxLength={f === "defaultMaterialLocal" ? 50 : 255}
+                helpText={t(`settings.customs.${f}Help`)}
+                error={fieldError(f)}
+                disabled={!editable}
+                spellCheck={false}
+              />
+            ))}
           </FormLayout>
           <Banner tone="info" title={t("settings.customs.hsTitle")}>
             {t("settings.customs.hsNote")}
@@ -2142,7 +2183,7 @@ function WarehouseSection({ data, result, pending, fieldError }: SectionProps) {
     ) : (
       help
     );
-  const number = (name: "lowStockThreshold" | "productionLeadDays" | "targetCoverDays" | "batchRounding", min: number, max: number, suffix?: string) => (
+  const number = (name: "lowStockThreshold" | "productionLeadDays" | "targetCoverDays" | "batchRounding" | "boxFillPercent", min: number, max: number, suffix?: string) => (
     <TextField
       label={t(`settings.warehouse.${name}`)}
       name={name}
@@ -2177,6 +2218,7 @@ function WarehouseSection({ data, result, pending, fieldError }: SectionProps) {
             {number("productionLeadDays", 1, 365, t("settings.warehouse.unitDays"))}
             {number("targetCoverDays", 1, 730, t("settings.warehouse.unitDays"))}
             {number("batchRounding", 1, 10000, t("settings.warehouse.unitPieces"))}
+            {number("boxFillPercent", 50, 100, "%")}
             <Select
               label={t("settings.warehouse.shopifyPush")}
               name="shopifyPush"

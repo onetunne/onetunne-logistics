@@ -78,6 +78,18 @@ const fields = (version: number, over: Fields = {}): Fields => ({
 });
 
 describe("settings → warehouse", () => {
+  it("box filling percent: saved from the form, kept when the field is absent, range-checked", async () => {
+    let { version } = (await load()).warehouse;
+    expect(await act(fields(version, { boxFillPercent: "80" }))).toMatchObject({ ok: true });
+    expect((await getSetting(await db(), "warehouse")).boxFillPercent).toBe(80);
+    ({ version } = (await load()).warehouse);
+    expect(await act(fields(version))).toMatchObject({ ok: true });
+    expect((await getSetting(await db(), "warehouse")).boxFillPercent).toBe(80);
+    ({ version } = (await load()).warehouse);
+    expect(await act(fields(version, { boxFillPercent: "30" }))).toMatchObject({ ok: false });
+    expect((await getSetting(await db(), "warehouse")).boxFillPercent).toBe(80);
+  });
+
   it("owner saves all fields; checkboxes and selects are read correctly", async () => {
     const { version } = (await load()).warehouse;
     const r = await act(

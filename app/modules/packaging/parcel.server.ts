@@ -13,6 +13,7 @@ import type { DbOrTx } from "~/db/client.server";
 import { inventoryBalances, orderChanges, packagingMaterials, stockItems, type PackagingMaterialKind } from "~/db/schema";
 import { getDefaultWarehouse } from "~/modules/inventory/warehouse.server";
 import { loadLineItems, type OrderRow } from "~/modules/orders/repository.server";
+import { getSetting } from "~/modules/settings/settings.server";
 import { BOX_KINDS, boxInnerDims, selectBox, type Box, type BoxSelectionItem, type SelectBoxOptions, type SelectBoxResult } from "./box-selection";
 import { parcelGoods, parcelGoodsWeightGrams, parcelWeightCheck, type ParcelBoxChoice, type ParcelBoxPlan, type ParcelWeightCheck } from "./parcel";
 
@@ -69,7 +70,9 @@ export async function selectBoxForOrder(
 ): Promise<OrderBoxSelection> {
   const items = opts.items ?? (await loadLineItems(db, orderId));
   const boxes = await loadBoxCandidates(db);
-  return selectBox(toBoxSelectionItems(items), boxes, { fillFactor: opts.fillFactor, preferInStock: opts.preferInStock });
+  // Заповнення коробки — налаштування власника (Склад → «Заповнення коробки», %), якщо не передано явно.
+  const fillFactor = opts.fillFactor ?? (await getSetting(db, "warehouse")).boxFillPercent / 100;
+  return selectBox(toBoxSelectionItems(items), boxes, { fillFactor, preferInStock: opts.preferInStock });
 }
 
 function toChoice(

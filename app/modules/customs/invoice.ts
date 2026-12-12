@@ -10,7 +10,7 @@
 import { addMoney, fromMinor, isDecimalString, multiplyMoney, toMinor } from "~/lib/money";
 import { effectiveLineQuantity } from "~/modules/inventory/quantities";
 import { normalizeHsCode } from "~/modules/validation";
-import type { AllSettings } from "~/modules/settings/schema";
+import { isOrganizationSender, type AllSettings } from "~/modules/settings/schema";
 import type { CustomsDeclaration, CustomsItem, ExportReason, Incoterm } from "~/integrations/carriers/types";
 
 export interface InvoiceOrderInput {
@@ -87,6 +87,8 @@ export interface InvoiceLine {
   description: string;
   descriptionLocal: string | null;
   material: string | null;
+  /** Матеріал українською (лише з налаштування «Матеріал за замовчуванням», коли в товарі матеріалу немає). */
+  materialLocal?: string | null;
   hsCode: string | null;
   countryOfOrigin: string | null;
   quantity: number;
@@ -218,6 +220,13 @@ export function buildCommercialInvoice(input: {
 }): CommercialInvoice {
   const { order, items, settings } = input;
   const s = settings.shipper;
+  // Опис і матеріал за замовчуванням (налаштування власника) — лише коли в товарі їх немає; товар має пріоритет.
+  const defaults = {
+    description: clean(settings.customs.defaultDescription),
+    descriptionLocal: clean(settings.customs.defaultDescriptionLocal),
+    material: clean(settings.customs.defaultMaterial),
+    materialLocal: clean(settings.customs.defaultMaterialLocal),
+  };
   const missing: CommercialInvoice["missing"] = [];
   // Лише одиниці, що відправляються (ті самі, що пакуються й зважуються): повернені/видалені не декларуються.
   const shipped = shippedInvoiceLines(items, order.subtotal);
@@ -226,7 +235,9 @@ export function buildCommercialInvoice(input: {
     const v = item.variant;
     const hsCode = normalizeHsCode(v?.hsCode ?? "") ?? null;
     const origin = clean(v?.countryOfOrigin)?.toUpperCase() ?? null;
-    const description = clean(v?.customsDescription);
+    const ownDescription = clean(v?.customsDescription);
+    const description = ownDescription ?? defaults.description;
+    const ownMaterial = clean(v?.material);
     const weight = v?.weightGrams && v.weightGrams > 0 ? v.weightGrams : null;
     if (!hsCode) missing.push({ position, field: "hsCode" });
     if (!origin) missing.push({ position, field: "countryOfOrigin" });
@@ -237,8 +248,9 @@ export function buildCommercialInvoice(input: {
       sku: clean(v?.sku) ?? clean(item.sku),
       title: item.title,
       description: description ?? item.title,
-      descriptionLocal: clean(v?.customsDescriptionLocal),
-      material: clean(v?.material),
+      descriptionLocal: clean(v?.customsDescriptionLocal) ?? (ownDescription ? null : defaults.descriptionLocal),
+      material: ownMaterial ?? defaults.material,
+      materialLocal: ownMaterial ? null : defaults.materialLocal,
       hsCode,
       countryOfOrigin: origin,
       quantity,
@@ -260,7 +272,7 @@ export function buildCommercialInvoice(input: {
     currency: order.currency,
     seller: {
       name: s.contactName,
-      company: clean(s.companyName),
+      company: isOrganizationSender(s) ? clean(s.companyName) : null,
       taxId: clean(s.taxId),
       eori: clean(s.eori),
       // IOSS продавця — для посилок до ЄС до 150 EUR (ПДВ сплачено при продажу).
@@ -320,7 +332,7 @@ export function toCustomsItems(invoice: CommercialInvoice): CustomsItem[] {
     unitValue: { amount: l.unitValue, currency: invoice.currency },
     weightGrams: l.unitWeightGrams ?? 0,
     material: l.material,
-    materialLocal: null,
+    materialLocal: l.materialLocal ?? null,
     producerAndModel: null,
   }));
 }
@@ -366,6 +378,7 @@ export function withSentCustomsData(invoice: CommercialInvoice, sent: SentCustom
       description: clean(item.description) ?? line.description,
       descriptionLocal: clean(item.descriptionLocal),
       material: clean(item.material),
+      materialLocal: clean(item.materialLocal),
       hsCode: clean(item.hsCode),
       countryOfOrigin: clean(item.countryOfOrigin),
       quantity: item.quantity,

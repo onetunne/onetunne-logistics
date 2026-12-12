@@ -87,7 +87,7 @@ export interface NovaPostAdapterSettings {
     invoiceType: "commercial" | "proforma";
   };
   /** Для розрахунку: відділення відправника (divisionNumber) і реквізити юрособи (індивідуальна знижка). */
-  shipper?: { companyName?: string; taxId?: string; carrierBranch?: string };
+  shipper?: { senderType?: string; companyName?: string; taxId?: string; carrierBranch?: string };
   /** Курси «одиниць валюти перевізника за 1 одиницю валюти» — перерахунок оголошеної вартості в розрахунку. */
   checkoutRates?: { fxRates: ReadonlyArray<{ currency: string; rate: string }> };
 }
@@ -341,6 +341,11 @@ export class NovaPostAdapter implements CarrierAdapter {
     const settings = await this.settings();
     const np = settings.novaPost;
     const incoterm = req.incoterm ?? settings.customs.incoterm;
+    // Документація: при платнику-відправнику юрособі companyTin + companyName застосовують індивідуальну знижку
+    // (лише для відправника-організації з заповненими реквізитами).
+    const orgDiscount = Boolean(
+      np.payerType === "Sender" && (settings.shipper?.senderType ?? "organization") === "organization" && settings.shipper?.taxId && settings.shipper.companyName,
+    );
     if (req.parcels.length === 0) throw new CarrierError("rejected", NOVA_POST_CODE, "Nova Post calculation: at least one parcel is required");
     const insured = insuranceInSenderCurrency(req, np.tariffCurrency, settings.checkoutRates?.fxRates);
     const insuranceMinor = toMinor(insured.amount);
@@ -377,9 +382,8 @@ export class NovaPostAdapter implements CarrierAdapter {
       }),
       payerType: np.payerType,
       payerContractNumber: contract,
-      // Документація: при платнику-відправнику юрособі companyTin + companyName застосовують індивідуальну знижку.
-      senderCompanyTin: np.payerType === "Sender" && settings.shipper?.taxId && settings.shipper.companyName ? settings.shipper.taxId : null,
-      senderCompanyName: np.payerType === "Sender" && settings.shipper?.taxId && settings.shipper.companyName ? settings.shipper.companyName : null,
+      senderCompanyTin: orgDiscount ? settings.shipper!.taxId : null,
+      senderCompanyName: orgDiscount ? settings.shipper!.companyName : null,
       // Тариф з налаштувань (якщо задано документоване значення); інакше перевізник обирає сам.
       deliveryTypes: isNovaPostDeliveryType(deliveryType) ? [deliveryType] : undefined,
       invoice,

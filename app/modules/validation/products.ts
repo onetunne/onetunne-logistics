@@ -22,7 +22,10 @@ function blank(value: string | null): boolean {
   return value === null || value.trim() === "";
 }
 
-export function validateProducts(items: readonly LineItemInput[]): ValidationIssue[] {
+export function validateProducts(
+  items: readonly LineItemInput[],
+  options: { defaultCustomsDescription?: boolean } = {},
+): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   if (items.length === 0) {
     issues.push({ code: "ORDER_NO_ITEMS", severity: "error", field: "order", params: {}, suggestion: null });
@@ -61,7 +64,7 @@ export function validateProducts(items: readonly LineItemInput[]): ValidationIss
     const origin = (variant.countryOfOrigin ?? "").trim().toUpperCase();
     if (!/^[A-Z]{2}$/.test(origin)) add("PRODUCT_ORIGIN_MISSING", "countryOfOrigin");
 
-    if (blank(variant.customsDescription)) add("PRODUCT_CUSTOMS_DESCRIPTION_MISSING", "customsDescription");
+    if (blank(variant.customsDescription) && !options.defaultCustomsDescription) add("PRODUCT_CUSTOMS_DESCRIPTION_MISSING", "customsDescription");
   }
 
   return issues;

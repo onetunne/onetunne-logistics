@@ -620,6 +620,16 @@ describe("NovaPostAdapter.quoteRates", () => {
     });
   });
 
+  it("a private sender gets no company name or tax ID in the calculation request", async () => {
+    const { adapter, api } = setup(() => ({ status: 200, json: CALC }), {
+      settings: { novaPost: { ...SETTINGS.novaPost, deliveryType: "standard" }, shipper: { ...SETTINGS.shipper, senderType: "private" } },
+    });
+    await adapter.quoteRates(rateRequest());
+    const sender = (api.apiCalls()[0]!.body as { sender: Record<string, unknown> }).sender;
+    expect(sender).not.toHaveProperty("companyTin");
+    expect(sender).not.toHaveProperty("companyName");
+  });
+
   it("response currency comes from settings; insuranceCost stays in the sender-country currency; no invoice for a domestic route", async () => {
     const { adapter, api } = setup(() => ({ status: 200, json: CALC }), {
       settings: { novaPost: { ...SETTINGS.novaPost, tariffCurrency: "PLN" }, shipper: {} },

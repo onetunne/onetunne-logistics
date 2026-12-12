@@ -33,7 +33,7 @@ import {
   type ShipmentRow,
 } from "~/modules/orders/repository.server";
 import { validationOptions } from "~/modules/orders/workflow.server";
-import { REQUIRED_SHIPPER_FIELDS } from "~/modules/settings/schema";
+import { missingRequiredShipperFields } from "~/modules/settings/schema";
 import { getSettings } from "~/modules/settings/settings.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import { validateOrder } from "~/modules/validation";
@@ -131,7 +131,7 @@ export async function reissueWaybill(ctx: ServiceContext, shipmentId: string, op
     return { kind: "not_started", reason: "carrier_not_configured", params: { carrier: carrier.displayName } };
   }
   const settings = await getSettings(ctx.db);
-  const missing = REQUIRED_SHIPPER_FIELDS.filter((f) => !String(settings.shipper[f] ?? "").trim());
+  const missing = missingRequiredShipperFields(settings.shipper);
   if (missing.length > 0) return { kind: "not_started", reason: "shipper_incomplete", params: { fields: missing.join(", ") } };
   // Пробна перевірка даних (чиста функція, нічого не змінює) з тими самими правилами, що й createWaybill.
   const items = await loadLineItems(ctx.db, order.id);

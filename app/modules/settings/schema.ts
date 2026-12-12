@@ -22,7 +22,12 @@ export const automationSchema = z.object({
 
 const trimmed = (max: number) => z.string().trim().max(max);
 
+/** Відправник — організація (ЮО / ФОП: назва компанії й ЄДРПОУ/ІПН ідуть у накладну) або приватна особа (лише ім'я). */
+export const SENDER_TYPES = ["organization", "private"] as const;
+export type SenderType = (typeof SENDER_TYPES)[number];
+
 export const shipperSchema = z.object({
+  senderType: z.enum(SENDER_TYPES).default("organization"),
   companyName: trimmed(120),
   contactName: trimmed(120),
   phone: trimmed(32),
@@ -103,6 +108,15 @@ export const customsSchema = z.object({
    * перевізника. Без підтвердження адреса доставки як адреса реєстрації НЕ використовується.
    */
   recipientRegistrationAddressConfirmed: z.boolean().default(false),
+  /**
+   * Опис вмісту за замовчуванням (англійською для митниці / українською) — коли в товару немає власного митного опису.
+   * Порожньо — береться назва товару, а відсутній опис лишається проблемою замовлення.
+   */
+  defaultDescription: trimmed(255).default(""),
+  defaultDescriptionLocal: trimmed(255).default(""),
+  /** Матеріал товару за замовчуванням (англійською / українською) — коли в товару матеріал не вказано. */
+  defaultMaterial: trimmed(255).default(""),
+  defaultMaterialLocal: trimmed(50).default(""),
 });
 
 /** Параметри Nova Post API v1.0 (договір, тариф). */
@@ -216,6 +230,11 @@ export const telegramSchema = z.object({
 });
 
 export const warehouseSchema = z.object({
+  /**
+   * Відсоток заповнення коробки для автоматичного підбору: сумарний об'єм товарів ≤ цього відсотка внутрішнього
+   * об'єму коробки (решта — наповнювач і нещільне укладання).
+   */
+  boxFillPercent: z.number().int().min(50).max(100).default(85),
   /** Поріг «мало на складі» (доступно ≤ порогу) для позицій без власного порогу. */
   lowStockThreshold: z.number().int().min(0).max(100000).default(5),
   /** Типовий термін виробництва партії, днів (рекомендації наступних партій). */
@@ -401,6 +420,7 @@ export const SETTINGS_KEYS = Object.keys(settingsSchemas) as SettingsKey[];
 export const DEFAULT_SETTINGS: AllSettings = {
   automation: { mode: "manual", globalPause: false },
   shipper: {
+    senderType: "organization",
     companyName: "",
     contactName: "",
     phone: "",
@@ -426,11 +446,12 @@ export const DEFAULT_SETTINGS: AllSettings = {
     ],
   },
   testCarrier: { simulation: "none" },
-  customs: { incoterm: "DAP", exportReason: "sale", invoiceType: "commercial", recipientRegistrationAddress: "none", recipientRegistrationAddressConfirmed: false },
+  customs: { incoterm: "DAP", exportReason: "sale", invoiceType: "commercial", recipientRegistrationAddress: "none", recipientRegistrationAddressConfirmed: false, defaultDescription: "", defaultDescriptionLocal: "", defaultMaterial: "", defaultMaterialLocal: "" },
   novaPost: { payerType: "Sender", payerContractNumber: "", deliveryType: "", tariffCurrency: "UAH", tariffConfirmation: null },
   checkoutRates: { enabled: false, markupPercent: 0, markupFixed: "0.00", rounding: "none", fxRates: [], serviceName: "" },
   tracking: { enabled: true, intervalMinutes: 60, pushToShopify: true, notifyCustomer: false, trackingUrlTemplate: "" },
   warehouse: {
+    boxFillPercent: 85,
     lowStockThreshold: 5,
     productionLeadDays: 30,
     targetCoverDays: 60,
@@ -445,3 +466,24 @@ export const DEFAULT_SETTINGS: AllSettings = {
 
 /** Перелік обов'язкових полів відправника для створення накладної. */
 export const REQUIRED_SHIPPER_FIELDS = ["companyName", "contactName", "phone", "countryCode", "city", "address1"] as const;
+export type RequiredShipperField = (typeof REQUIRED_SHIPPER_FIELDS)[number];
+
+/**
+ * Обов'язкові поля відправника для ЦИХ налаштувань: назва компанії — лише для організації; адреса — лише коли не вказано
+ * відділення перевізника (відділення замінює адресу в накладній).
+ */
+export function requiredShipperFields(shipper: Pick<z.infer<typeof shipperSchema>, "senderType" | "carrierBranch">): RequiredShipperField[] {
+  return REQUIRED_SHIPPER_FIELDS.filter(
+    (f) => !(f === "companyName" && shipper.senderType === "private") && !(f === "address1" && shipper.carrierBranch.trim() !== ""),
+  );
+}
+
+/** Незаповнені обов'язкові поля відправника. */
+export function missingRequiredShipperFields(shipper: z.infer<typeof shipperSchema>): RequiredShipperField[] {
+  return requiredShipperFields(shipper).filter((f) => !String(shipper[f] ?? "").trim());
+}
+
+/** Реквізити організації (назва, ЄДРПОУ/ІПН) у накладній і розрахунку — лише для відправника-організації. */
+export function isOrganizationSender(shipper: { senderType?: string } | null | undefined): boolean {
+  return (shipper?.senderType ?? "organization") === "organization";
+}

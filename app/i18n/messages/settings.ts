@@ -41,6 +41,12 @@ const messages: MessageModule = {
     "settings.shipper.requiredNote":
       "Поля з позначкою «Потрібно для накладної» обов’язкові для створення накладної. Решту можна залишити порожніми.",
     "settings.shipper.requiredForWaybill": "Потрібно для накладної.",
+    "settings.shipper.senderType": "Тип відправника",
+    "settings.shipper.field.senderType": "Тип відправника",
+    "settings.shipper.senderType.organization": "Організація",
+    "settings.shipper.senderType.private": "Приватна особа",
+    "settings.shipper.senderTypeHelp":
+      "Для організації в накладну передаються назва компанії та податковий номер. Для приватної особи — лише контактна особа.",
     "settings.shipper.field.companyName": "Назва компанії",
     "settings.shipper.field.contactName": "Контактна особа",
     "settings.shipper.field.phone": "Телефон",
@@ -91,6 +97,8 @@ const messages: MessageModule = {
     "settings.warehouse.targetCoverDaysHelp": "На скільки днів продажів має вистачати товару після надходження партії.",
     "settings.warehouse.batchRounding": "Округлення кількості партії",
     "settings.warehouse.batchRoundingHelp": "Рекомендована кількість округлюється вгору до кратного цьому числу.",
+    "settings.warehouse.boxFillPercent": "Заповнення коробки",
+    "settings.warehouse.boxFillPercentHelp": "Яку частку об’єму коробки можна заповнити товаром під час автоматичного підбору (50–100 %).",
     "settings.warehouse.unitDays": "дн.",
     "settings.warehouse.unitPieces": "шт.",
     "settings.warehouse.shopifyPush": "Передача змін складу в Shopify",
@@ -225,6 +233,12 @@ const messages: MessageModule = {
     "settings.shipper.requiredNote":
       "Fields marked “Required for waybills” must be filled in to create a waybill. The rest can be left empty.",
     "settings.shipper.requiredForWaybill": "Required for waybills.",
+    "settings.shipper.senderType": "Sender type",
+    "settings.shipper.field.senderType": "Sender type",
+    "settings.shipper.senderType.organization": "Organization",
+    "settings.shipper.senderType.private": "Private person",
+    "settings.shipper.senderTypeHelp":
+      "For an organization the company name and tax ID are sent with the waybill. For a private person — only the contact person.",
     "settings.shipper.field.companyName": "Company name",
     "settings.shipper.field.contactName": "Contact person",
     "settings.shipper.field.phone": "Phone",
@@ -273,6 +287,8 @@ const messages: MessageModule = {
     "settings.warehouse.targetCoverDaysHelp": "How many days of sales the stock should cover after a batch arrives.",
     "settings.warehouse.batchRounding": "Batch quantity rounding",
     "settings.warehouse.batchRoundingHelp": "The recommended quantity is rounded up to a multiple of this number.",
+    "settings.warehouse.boxFillPercent": "Box filling",
+    "settings.warehouse.boxFillPercentHelp": "How much of a box's volume may be filled with goods when a box is picked automatically (50–100%).",
     "settings.warehouse.unitDays": "days",
     "settings.warehouse.unitPieces": "pcs",
     "settings.warehouse.shopifyPush": "Send warehouse changes to Shopify",
