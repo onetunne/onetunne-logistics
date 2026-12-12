@@ -12,19 +12,23 @@ import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
  * синхронізації Shopify — ОДИН запит `loadShopifySyncStatus` (лише в робочому режимі). Без персональних даних і сум.
  */
 
-/** Створено накладну, але посилку не передано перевізнику довше за N днів → «Затримані». */
-export const STALE_NOT_SENT_DAYS = 2;
-/** Відправлення в дорозі без зміни статусу перевізника довше за N днів → «Затримані». */
-export const STALE_IN_TRANSIT_DAYS = 5;
+// Пороги «Затримані» та статуси — ті самі, що й у розділі «Накладні» (одне джерело: waybill-categories.ts),
+// щоб лічильник плитки збігався зі списком за посиланням.
+export {
+  STALE_NOT_SHIPPED_DAYS as STALE_NOT_SENT_DAYS,
+  STALE_DAYS as STALE_IN_TRANSIT_DAYS,
+  NOT_SENT_ORDER_STATUSES,
+  IN_TRANSIT_ORDER_STATUSES,
+} from "~/modules/shipments/waybill-categories";
+import {
+  STALE_NOT_SHIPPED_DAYS as STALE_NOT_SENT_DAYS,
+  STALE_DAYS as STALE_IN_TRANSIT_DAYS,
+  NOT_SENT_ORDER_STATUSES,
+  IN_TRANSIT_ORDER_STATUSES,
+  FINAL_TRACKING,
+} from "~/modules/shipments/waybill-categories";
 /** Статус відстеження «митниця» довше за N днів → «Проблеми з митницею». */
 export const CUSTOMS_STUCK_DAYS = 3;
-
-/** Статуси замовлення з активною накладною до фактичної передачі перевізнику. */
-export const NOT_SENT_ORDER_STATUSES = ["waybill_created", "awaiting_picking", "packed"] as const satisfies readonly OrderStatus[];
-/** Передано перевізнику, ще не доставлено й не повернено (відправлення ще «в дорозі»). */
-export const IN_TRANSIT_ORDER_STATUSES = ["handed_to_carrier", "in_transit", "customs", "delivery_problem"] as const satisfies readonly OrderStatus[];
-/** Кінцеві статуси відстеження (відправлення більше не опитується; як FINAL_TRACKING_STATUSES модуля відстеження). */
-const FINAL_TRACKING = ["delivered", "returned", "cancelled"] as const;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
