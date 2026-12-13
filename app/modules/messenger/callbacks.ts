@@ -38,6 +38,10 @@ export const NS = {
   settings: "cfg",
   help: "h",
   confirm: "cf",
+  /** Пріоритети власника (2026-12): комплектація працівником у Telegram. */
+  picking: "pk",
+  /** Пріоритети власника (2026-12): центр проблем (контроль доставки, сповіщення власнику). */
+  problems: "pr",
 } as const;
 export type Namespace = (typeof NS)[keyof typeof NS];
 
@@ -111,6 +115,21 @@ export const VERBS = {
   confirm: {
     yes: "y", // (confirmationId)
     no: "n", // (confirmationId)
+  },
+  picking: {
+    queue: "q", // (p) — замовлення до збору (оплачені без накладної й черга пакування)
+    card: "c", // (orderId) — картка збору: позиції з фото, комплектація, коробка, примітки
+    take: "take", // (orderId) — взяти в роботу
+    release: "rel", // (orderId) — відмовитися (повернути в чергу)
+    picked: "pick", // (orderId) — комплектацію (збір товарів) підтверджено
+    packed: "pack", // (orderId) → підтвердження
+    missing: "miss", // (orderId[, номер позиції]) — немає товару
+    problem: "prob", // (orderId[, причина]) — інша проблема
+    note: "note", // (orderId) — коментар покупця (лише on_request, protect_content)
+  },
+  problems: {
+    list: "l", // (пріоритет | all, p) — відкриті проблеми
+    issue: "i", // (issueId) — проблема з історією
   },
 } as const;
 
