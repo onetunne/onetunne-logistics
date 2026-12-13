@@ -25,10 +25,11 @@ export function WaybillPreflightPanel({ preflight, canOpenSettings }: { prefligh
     <Disclosure
       defaultOpen={failed.length > 0}
       summary={
-        <Stack direction="horizontal" gap={2} align="center">
-          <Badge tone={failed.length > 0 ? "critical" : "success"}>{failed.length > 0 ? `✗ ${failed.length}` : "✓"}</Badge>
-          <Text weight="semibold">{t("order.preflight.title")}</Text>
-        </Stack>
+        // Лише рядковий вміст: блок (Stack) усередині <summary> переносить заголовок під маркер ▸ на телефоні.
+        <>
+          <Badge tone={failed.length > 0 ? "critical" : "success"}>{failed.length > 0 ? `✗ ${failed.length}` : "✓"}</Badge>{" "}
+          {t("order.preflight.title")}
+        </>
       }
     >
       <Stack gap={3}>
