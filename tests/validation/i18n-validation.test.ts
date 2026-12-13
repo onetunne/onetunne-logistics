@@ -52,7 +52,15 @@ describe("validation i18n messages", () => {
             ? ["carrier", "code", "status", "waybill"] // створюються сервісом відстеження, не валідатором
             : key.startsWith("issue.CARRIER_CANCEL_")
               ? ["carrier", "waybill"] // створюються сервісом накладних під час скасування
-              : [];
+              : key.startsWith("issue.MONITOR_")
+                ? ["hours", "days", "threshold"] // детектор контролю доставки (modules/monitoring)
+                : key.startsWith("issue.DELIVERY_REFUSED") || key.startsWith("issue.PARCEL_")
+                  ? ["carrier", "code"] // детектор за статусом відстеження перевізника
+                  : key.startsWith("issue.INTEGRATION_ERROR")
+                    ? ["integration", "count", "hours", "lastAt"] // детектор помилок інтеграцій
+                    : key.startsWith("issue.PICKING_")
+                      ? ["item", "needed", "reason", "worker"] // повідомлення працівника під час комплектації
+                      : [];
         for (const p of placeholders(value)) expect(allowed.has(p ?? "") || extra.includes(p ?? ""), `${locale}:${key} {${p}}`).toBe(true);
       }
     }

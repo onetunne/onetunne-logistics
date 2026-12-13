@@ -1,3 +1,4 @@
+import { isMonitoringCode } from "~/modules/monitoring/codes";
 import { describe, expect, it } from "vitest";
 import {
   applyAutoFixes,
@@ -218,7 +219,8 @@ describe("validateOrder — issues", () => {
         !c.startsWith("CARRIER_") &&
         !c.startsWith("SHOPIFY_") &&
         c !== "DELIVERY_PROBLEM" && // відстеження, не валідатор
-        issueCategory(c) !== "warehouse", // попередження пакування (модуль пакування), не валідатор
+        issueCategory(c) !== "warehouse" && // попередження пакування (модуль пакування), не валідатор
+        !isMonitoringCode(c), // детектор контролю доставки й інтеграцій (modules/monitoring), не валідатор
     );
     expect([...seen].sort()).toEqual([...validatorCodes].sort());
   });
