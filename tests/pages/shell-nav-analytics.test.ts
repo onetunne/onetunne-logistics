@@ -1,8 +1,11 @@
 /**
- * Головне меню: «Аналітика» (S5-NAV; етап 6 — docs/stage6-design.md §14.3 п. 1, §18.1). Розділ реалізовано з дозволом
+ * Меню: «Аналітика» (S5-NAV; етап 6 — docs/stage6-design.md §14.3 п. 1, §18.1). Розділ реалізовано з дозволом
  * finance.view і fallbackToRelated: власник переходить на аналітику бізнесу (/analytics); працівник із warehouse.view —
  * на «Склад» → «Аналітика» (як в етапі 5, звичайний пункт); без обох дозволів пункту немає. «Повернення» (етап 6) —
  * реалізований розділ з orders.view.
+ * Пакет «Навігація» (шість основних розділів + «Інше»): «Аналітика», «Фінанси», «Повернення» — у групі «Інше» бічної
+ * панелі (і на сторінці /more), правило те саме (navLink → buildNavEntries); вбудоване меню Shopify Admin — шість основних
+ * + «Інше» (embeddedMenuLinks).
  */
 import { createElement as h } from "react";
 import { renderToString } from "react-dom/server";
@@ -10,7 +13,7 @@ import { StaticRouterProvider, createStaticHandler, createStaticRouter } from "r
 import { describe, expect, it } from "vitest";
 import { LayoutBody } from "~/components/layout";
 import type { ShellData } from "~/components/shell-types";
-import { SECTIONS, navLink, navTarget, sectionByPath, sectionHref, sectionVisible } from "~/domain/navigation";
+import { SECTIONS, buildNavEntries, embeddedMenuLinks, navLink, navTarget, sectionByPath, sectionHref, sectionVisible } from "~/domain/navigation";
 import { can, makeActor, type Actor } from "~/domain/permissions";
 import { DICTIONARIES } from "~/i18n";
 import { OWNER, STAFF } from "../helpers";
@@ -18,29 +21,22 @@ import { OWNER, STAFF } from "../helpers";
 const NO_WAREHOUSE = makeActor({ id: "no-wh", displayName: "No warehouse", role: "staff", overrides: { revoke: ["warehouse.view"] } });
 const uk = (key: string) => DICTIONARIES.uk[key]!;
 
-/**
- * Дані макета — як buildShellData (server/shell.server.ts): розділи за дозволами, «planned» — не реалізовані.
- * withNavLink — як buildShellData після передачі (handoff): пункт обчислено navLink (так його бачить і меню Shopify Admin).
- */
-function shellFor(actor: Actor, opts: { withNavLink?: boolean; basePath?: "/demo" | "/app" } = {}): ShellData {
+/** Дані макета — як buildShellData (server/shell.server.ts): меню — buildNavEntries (sectionVisible / navLink). */
+function shellFor(actor: Actor, opts: { basePath?: "/demo" | "/app" } = {}): ShellData {
   const basePath = opts.basePath ?? "/demo";
   return {
     mode: basePath === "/app" ? "production" : "demo",
     basePath,
     actor: { id: actor.id, displayName: actor.displayName, role: actor.role, permissions: [...actor.permissions] },
-    nav: SECTIONS.filter((s) => sectionVisible(s, (p) => can(actor, p))).map((s) => ({
-      key: s.key,
-      ...(opts.withNavLink ? navLink(basePath, s, (p) => can(actor, p)) : { href: sectionHref(basePath, s), planned: !s.implemented }),
-      stage: s.stage,
-      badge: null,
-    })),
+    nav: buildNavEntries(basePath, (p) => can(actor, p)).map((entry) => ({ ...entry, badge: null })),
     automation: { mode: "semi", globalPause: false },
     openProblems: 0,
     demo: null,
   };
 }
 
-async function renderNav(actor: Actor, path: string, opts: { withNavLink?: boolean } = {}): Promise<{ main: string; planned: string }> {
+/** Бічна панель: основні пункти (main) і група «Інше» (more, <details>); запланованих пунктів у меню немає. */
+async function renderNav(actor: Actor, path: string): Promise<{ main: string; more: string; nav: string }> {
   const routes = [
     {
       id: "root",
@@ -50,7 +46,7 @@ async function renderNav(actor: Actor, path: string, opts: { withNavLink?: boole
         {
           id: "routes/demo-layout",
           path: "demo",
-          loader: () => shellFor(actor, opts),
+          loader: () => shellFor(actor),
           Component: () => h(LayoutBody, { embedded: false }),
           children: [{ path: "*", Component: () => null }],
         },
@@ -63,8 +59,9 @@ async function renderNav(actor: Actor, path: string, opts: { withNavLink?: boole
   expect(context.errors).toBeNull();
   const html = renderToString(h(StaticRouterProvider, { router: createStaticRouter(handler.dataRoutes, context), context }));
   const nav = /<nav class="ot-nav"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? "";
-  const [main = "", planned = ""] = nav.split('id="ot-shell-nav-planned"');
-  return { main, planned };
+  expect(nav).not.toContain('id="ot-shell-nav-planned"');
+  const split = nav.indexOf("<details");
+  return { main: split < 0 ? nav : nav.slice(0, split), more: split < 0 ? "" : nav.slice(split), nav };
 }
 
 /** Посилання меню з ключем-написом: [href, aria-current?]. */
@@ -96,7 +93,7 @@ describe("navTarget", () => {
     expect(SECTIONS).toHaveLength(19); // етап 8: «Telegram»
   });
 
-  it("navLink: the same rule with basePath for the shell data (Shopify Admin menu) and the layout", () => {
+  it("navLink: the same rule with basePath for the shell data, the «Інше» page and the layout", () => {
     const analytics = sectionByPath("analytics")!;
     for (const base of ["/demo", "/app"] as const) {
       expect(navLink(base, analytics, (p) => can(OWNER, p))).toEqual({ href: `${base}/analytics`, planned: false });
@@ -105,62 +102,72 @@ describe("navTarget", () => {
         expect(navLink(base, s, () => true), s.key).toEqual({ href: sectionHref(base, s), planned: !s.implemented });
       }
     }
-    // Вбудоване меню (routes/app-layout.tsx) показує пункти shell.nav без planned.
-    const embeddedMenu = (actor: Actor) =>
-      shellFor(actor, { withNavLink: true, basePath: "/app" })
-        .nav.filter((n) => n.key !== "dashboard" && !n.planned)
+    // Вбудоване меню (routes/app-layout.tsx → embeddedMenuLinks): шість основних + «Інше»; «Аналітика», «Фінанси»,
+    // «Повернення» — на сторінці «Інше» (пункти групи more тих самих даних оболонки).
+    const embeddedMenu = (actor: Actor) => embeddedMenuLinks("/app", shellFor(actor, { basePath: "/app" }).nav).map((l) => l.href);
+    const morePage = (actor: Actor) =>
+      shellFor(actor, { basePath: "/app" })
+        .nav.filter((n) => n.group === "more")
         .map((n) => n.href);
-    expect(embeddedMenu(OWNER)).toContain("/app/analytics");
-    expect(embeddedMenu(OWNER)).toContain("/app/finance");
-    expect(embeddedMenu(OWNER)).toContain("/app/returns");
-    expect(embeddedMenu(STAFF)).toContain("/app/warehouse/analytics");
-    expect(embeddedMenu(STAFF)).not.toContain("/app/analytics");
-    expect(embeddedMenu(STAFF)).not.toContain("/app/finance");
-    expect(embeddedMenu(STAFF)).toContain("/app/returns");
-    expect(embeddedMenu(NO_WAREHOUSE)).not.toContain("/app/warehouse/analytics");
-    expect(embeddedMenu(NO_WAREHOUSE)).not.toContain("/app/analytics");
+    expect(embeddedMenu(OWNER)).toEqual(["/app", "/app/orders", "/app/waybills", "/app/warehouse", "/app/problems", "/app/settings", "/app/more"]);
+    expect(morePage(OWNER)).toContain("/app/analytics");
+    expect(morePage(OWNER)).toContain("/app/finance");
+    expect(morePage(OWNER)).toContain("/app/returns");
+    expect(morePage(STAFF)).toContain("/app/warehouse/analytics");
+    expect(morePage(STAFF)).not.toContain("/app/analytics");
+    expect(morePage(STAFF)).not.toContain("/app/finance");
+    expect(morePage(STAFF)).toContain("/app/returns");
+    for (const actor of [OWNER, STAFF]) {
+      expect(embeddedMenu(actor)).not.toContain("/app/analytics");
+      expect(embeddedMenu(actor)).not.toContain("/app/warehouse/analytics");
+      expect(embeddedMenu(actor)).not.toContain("/app/finance");
+    }
+    expect(morePage(NO_WAREHOUSE)).not.toContain("/app/warehouse/analytics");
+    expect(morePage(NO_WAREHOUSE)).not.toContain("/app/analytics");
   });
 });
 
-describe("main menu «Аналітика» (S5-NAV, stage 6)", () => {
+describe("menu «Аналітика» (S5-NAV, stage 6) in the «Інше» group", () => {
   it("owner: a regular item that opens business analytics; staff with warehouse.view: Warehouse → Analytics", async () => {
     const owner = await renderNav(OWNER, "/demo");
-    expect(link(owner.main, uk("nav.analytics"))).toEqual({ href: "/demo/analytics", current: false });
+    expect(link(owner.more, uk("nav.analytics"))).toEqual({ href: "/demo/analytics", current: false });
     const staff = await renderNav(STAFF, "/demo");
-    expect(link(staff.main, uk("nav.analytics"))).toEqual({ href: "/demo/warehouse/analytics", current: false });
-    for (const { main, planned } of [owner, staff]) {
-      expect(link(planned, uk("nav.analytics"))).toBeNull();
-      // «Повернення» (етап 6) — реалізований розділ (orders.view), серед основних пунктів.
-      expect(link(main, uk("nav.returns"))?.href).toBe("/demo/returns");
-      expect(link(planned, uk("nav.returns"))).toBeNull();
+    expect(link(staff.more, uk("nav.analytics"))).toEqual({ href: "/demo/warehouse/analytics", current: false });
+    for (const { main, more } of [owner, staff]) {
+      expect(link(main, uk("nav.analytics"))).toBeNull();
+      // «Повернення» (етап 6) — реалізований розділ (orders.view), у групі «Інше».
+      expect(link(more, uk("nav.returns"))?.href).toBe("/demo/returns");
+      expect(link(main, uk("nav.returns"))).toBeNull();
     }
-    expect(link(owner.main, uk("nav.finance"))?.href).toBe("/demo/finance");
-    expect(link(staff.main, uk("nav.finance"))).toBeNull();
-    expect(link(staff.planned, uk("nav.finance"))).toBeNull();
+    expect(link(owner.more, uk("nav.finance"))?.href).toBe("/demo/finance");
+    expect(link(staff.nav, uk("nav.finance"))).toBeNull();
   });
 
-  it("is the current item on its page; «Склад» stays current on other warehouse pages", async () => {
+  it("is the current item on its page («Інше» opens); «Склад» stays current on other warehouse pages", async () => {
     const onBusiness = await renderNav(OWNER, "/demo/analytics");
-    expect(link(onBusiness.main, uk("nav.analytics"))?.current).toBe(true);
+    expect(link(onBusiness.more, uk("nav.analytics"))?.current).toBe(true);
+    expect(onBusiness.more).toMatch(/^<details class="ot-nav__more is-active" open="">/);
     const onAnalytics = await renderNav(STAFF, "/demo/warehouse/analytics");
-    expect(link(onAnalytics.main, uk("nav.analytics"))?.current).toBe(true);
+    expect(link(onAnalytics.more, uk("nav.analytics"))?.current).toBe(true);
     expect(link(onAnalytics.main, uk("nav.warehouse"))?.current).toBe(false);
     const onStock = await renderNav(STAFF, "/demo/warehouse/movements");
     expect(link(onStock.main, uk("nav.warehouse"))?.current).toBe(true);
-    expect(link(onStock.main, uk("nav.analytics"))?.current).toBe(false);
+    expect(link(onStock.more, uk("nav.analytics"))?.current).toBe(false);
+    expect(onStock.more).toMatch(/^<details class="ot-nav__more">/);
   });
 
-  it("shell data already computed with navLink renders the same menu (nothing is applied twice)", async () => {
+  it("the layout renders the server's menu entries as they are (same hrefs, same order; no client-side recomputation)", async () => {
     for (const actor of [OWNER, STAFF, NO_WAREHOUSE]) {
       for (const path of ["/demo", "/demo/warehouse/analytics"]) {
-        expect(await renderNav(actor, path, { withNavLink: true }), `${actor.id} ${path}`).toEqual(await renderNav(actor, path));
+        const { nav } = await renderNav(actor, path);
+        const hrefs = [...nav.matchAll(/<a\b[^>]*href="([^"]+)"/g)].map((m) => m[1]);
+        expect(hrefs, `${actor.id} ${path}`).toEqual(shellFor(actor).nav.map((n) => n.href));
       }
     }
   });
 
   it("without warehouse.view (and without finance.view): no «Аналітика» item at all", async () => {
-    const { main, planned } = await renderNav(NO_WAREHOUSE, "/demo");
-    expect(link(main, uk("nav.analytics"))).toBeNull();
-    expect(link(planned, uk("nav.analytics"))).toBeNull();
+    const { nav } = await renderNav(NO_WAREHOUSE, "/demo");
+    expect(link(nav, uk("nav.analytics"))).toBeNull();
   });
 });

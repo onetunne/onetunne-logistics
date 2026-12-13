@@ -4,6 +4,7 @@
  * Теми: світла за замовчуванням; html[data-theme="dark"]; html[data-theme="system"] — за prefers-color-scheme.
  * Без зовнішніх шрифтів і CDN (працює офлайн). Класи — з префіксом "ot-".
  * Брейкпоінти: < 768px — мобільний; 768–1023px — планшет; ≥ 1024px — десктоп.
+ * Навігація (AppShell): ≤ 768px — нижня панель вкладок і аркуш «Ще»; > 768px — бічна панель.
  */
 
 /* ---------- Токени ---------- */
@@ -317,8 +318,14 @@ a:hover {
 }
 
 /* ---------- AppShell ---------- */
+/*
+ * > 768px: фіксована ліва панель (шість основних розділів + група «Інше») і верхня смуга з перемикачами.
+ * ≤ 768px (телефон, спершу iPhone): нижня панель вкладок із безпечною зоною знизу й аркуш «Ще»; верхньої смуги немає
+ * (topBarMobile="sheet"), вміст не ховається під панеллю.
+ */
 
 .ot-shell {
+  --ot-tabbar-height: 56px;
   min-height: 100vh;
   min-height: 100dvh;
 }
@@ -380,7 +387,7 @@ a:hover {
   gap: var(--ot-space-2);
   min-height: calc(var(--ot-topbar-height) + env(safe-area-inset-top));
   padding: env(safe-area-inset-top) max(var(--ot-gutter), env(safe-area-inset-right)) 0
-    max(var(--ot-space-2), env(safe-area-inset-left));
+    max(var(--ot-gutter), env(safe-area-inset-left));
   background: var(--ot-color-surface);
   border-bottom: 1px solid var(--ot-color-border);
 }
@@ -430,20 +437,12 @@ a:hover {
   background: var(--ot-color-surface-active);
 }
 
-.ot-shell__overlay {
-  position: fixed;
-  inset: 0;
-  z-index: var(--ot-z-overlay);
-  background: var(--ot-color-overlay);
-  animation: ot-fade-in var(--ot-duration) var(--ot-ease);
-}
-
 .ot-shell__sidebar {
   position: fixed;
   top: 0;
   bottom: 0;
   left: 0;
-  z-index: var(--ot-z-drawer);
+  z-index: var(--ot-z-topbar);
   display: flex;
   flex-direction: column;
   width: var(--ot-sidebar-width);
@@ -458,10 +457,8 @@ a:hover {
   display: flex;
   flex: none;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--ot-space-2);
-  min-height: var(--ot-topbar-height);
-  padding: 0 var(--ot-space-2) 0 var(--ot-space-4);
+  min-height: 52px;
+  padding: 0 var(--ot-space-4);
 }
 
 .ot-shell__brand {
@@ -474,29 +471,8 @@ a:hover {
   letter-spacing: -0.01em;
 }
 
-@media (max-width: 1023.98px) {
-  .ot-shell__sidebar {
-    width: min(304px, 86vw);
-    background: var(--ot-color-surface);
-    border-right: 0;
-    transform: translateX(-100%);
-    visibility: hidden;
-    transition:
-      transform var(--ot-duration-slow) var(--ot-ease),
-      visibility 0s linear var(--ot-duration-slow);
-  }
-
-  .ot-shell__sidebar.is-open {
-    transform: none;
-    visibility: visible;
-    box-shadow: var(--ot-shadow-overlay);
-    transition:
-      transform var(--ot-duration-slow) var(--ot-ease),
-      visibility 0s linear 0s;
-  }
-}
-
-@media (min-width: 1024px) {
+/* Ширше за телефон: статична бічна панель і верхня смуга з перемикачами (без назви — вона в панелі). */
+@media (min-width: 769px) {
   .ot-shell__main {
     margin-left: var(--ot-sidebar-width);
   }
@@ -505,13 +481,7 @@ a:hover {
     margin-left: 0;
   }
 
-  .ot-shell__menu-button,
-  .ot-shell__close-button,
   .ot-shell__topbar-name,
-  .ot-shell__overlay {
-    display: none;
-  }
-
   .ot-shell__topbar--bare {
     display: none;
   }
@@ -524,43 +494,58 @@ a:hover {
   }
 }
 
-/* topBar у висувному меню (< 1024px) та приховування в смузі */
-
-.ot-shell__drawer-extra {
-  display: none;
+/* Планшет: вужча бічна панель, більше місця вмісту. */
+@media (min-width: 769px) and (max-width: 1023.98px) {
+  .ot-shell {
+    --ot-sidebar-width: 208px;
+  }
 }
 
-@media (max-width: 1023.98px) {
-  .ot-shell__topbar--slot-desktop .ot-shell__topbar-slot {
+/* Телефон: нижня панель замість бічної; вміст і футер — над панеллю (з безпечною зоною знизу). */
+@media (max-width: 768px) {
+  .ot-shell__sidebar {
     display: none;
   }
 
-  .ot-shell__drawer-extra {
-    display: block;
-    margin-top: auto;
-    padding: var(--ot-space-4);
-    border-top: 1px solid var(--ot-color-border);
+  .ot-shell--tabbar .ot-shell__main {
+    padding-bottom: calc(var(--ot-tabbar-height) + env(safe-area-inset-bottom));
   }
 
-  .ot-shell__drawer-extra .ot-shell-controls {
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--ot-space-3);
+  .ot-shell--topbar-wide-only .ot-shell__topbar {
+    display: none;
   }
 
-  .ot-shell__drawer-extra .ot-pref-form {
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--ot-space-1);
+  .ot-shell--topbar-wide-only .ot-shell__main {
+    padding-top: env(safe-area-inset-top);
   }
+}
 
-  .ot-shell__drawer-extra .ot-segmented {
-    display: flex;
-  }
+/* topBar (мова, тема, роль у демо) в аркуші «Ще» на телефоні: рядки «підпис — перемикач», сегменти зручні для пальця. */
 
-  .ot-shell__drawer-extra .ot-segmented__item {
-    flex: 1 1 0;
-  }
+.ot-sheet__extra {
+  margin-top: var(--ot-space-4);
+  padding-top: var(--ot-space-4);
+  border-top: 1px solid var(--ot-color-border);
+}
+
+.ot-sheet__extra .ot-shell-controls,
+.ot-more-phone .ot-shell-controls {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--ot-space-3);
+}
+
+.ot-sheet__extra .ot-pref-form,
+.ot-more-phone .ot-pref-form {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--ot-space-2);
+}
+
+.ot-sheet__extra .ot-pref-label,
+.ot-more-phone .ot-pref-label {
+  font-size: var(--ot-font-size-sm);
 }
 
 /* Перемикачі мови / теми / ролі (app/components/shell-controls.tsx) */
@@ -650,12 +635,12 @@ a:hover {
   }
 }
 
-/* Навігація */
+/* Навігація: бічна панель (> 768px) — основні розділи + група «Інше» */
 
 .ot-nav {
   display: flex;
   flex-direction: column;
-  gap: var(--ot-space-4);
+  gap: var(--ot-space-2);
   padding: var(--ot-space-1) var(--ot-space-2) var(--ot-space-5);
 }
 
@@ -677,10 +662,11 @@ a:hover {
   line-height: 16px;
 }
 
-.ot-nav__link {
+.ot-nav__link,
+.ot-nav__more-summary {
   display: flex;
   align-items: center;
-  gap: var(--ot-space-2);
+  gap: 10px;
   min-height: var(--ot-nav-item-height);
   padding: 6px 10px;
   border-radius: var(--ot-radius-control);
@@ -691,11 +677,13 @@ a:hover {
   touch-action: manipulation;
 }
 
-.ot-nav__link:hover {
+.ot-nav__link:hover,
+.ot-nav__more-summary:hover {
   background: var(--ot-color-surface-hover);
 }
 
-.ot-nav__link:focus-visible {
+.ot-nav__link:focus-visible,
+.ot-nav__more-summary:focus-visible {
   outline-offset: -2px;
 }
 
@@ -708,6 +696,21 @@ a:hover {
 .ot-nav__link--planned {
   color: var(--ot-color-text-subdued);
   font-weight: 400;
+}
+
+.ot-nav__icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--ot-color-text-subdued);
+}
+
+.ot-nav__icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.ot-nav__link[aria-current="page"] .ot-nav__icon {
+  color: var(--ot-color-text);
 }
 
 .ot-nav__label {
@@ -746,14 +749,433 @@ a:hover {
   line-height: 16px;
 }
 
-@media (max-width: 1023.98px) {
-  .ot-nav__link {
-    font-size: 15px;
-  }
+/* «Інше»: згорнута група (відкрита, якщо поточна сторінка в ній); працює й без JavaScript (<details>). */
+.ot-nav__more {
+  padding-top: var(--ot-space-2);
+  border-top: 1px solid var(--ot-color-border);
+}
 
-  .ot-nav__link[aria-current="page"] {
-    background: var(--ot-color-surface-active);
-    box-shadow: none;
+.ot-nav__more-summary {
+  color: var(--ot-color-text-subdued);
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ot-nav__more-summary::-webkit-details-marker {
+  display: none;
+}
+
+.ot-nav__more-summary::marker {
+  content: "";
+}
+
+.ot-nav__more-summary:hover,
+.ot-nav__more.is-active > .ot-nav__more-summary {
+  color: var(--ot-color-text);
+}
+
+.ot-nav__more.is-active > .ot-nav__more-summary {
+  font-weight: 600;
+}
+
+.ot-nav__chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  transition: transform var(--ot-duration) var(--ot-ease);
+}
+
+.ot-nav__more[open] > .ot-nav__more-summary .ot-nav__chevron {
+  transform: rotate(180deg);
+}
+
+.ot-nav__more > .ot-nav__list {
+  margin-top: 2px;
+}
+
+/* Нижня панель вкладок (телефон ≤ 768px): основні розділи + «Ще»; цілі ≥ 44px, безпечна зона знизу. */
+
+.ot-tabbar {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .ot-tabbar {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 25;
+    display: block;
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    background: var(--ot-color-surface);
+    background: color-mix(in srgb, var(--ot-color-surface) 92%, transparent);
+    -webkit-backdrop-filter: saturate(180%) blur(16px);
+    backdrop-filter: saturate(180%) blur(16px);
+    border-top: 1px solid var(--ot-color-border);
+  }
+}
+
+.ot-tabbar__list {
+  display: flex;
+  max-width: 600px;
+  margin: 0 auto;
+  padding: 0;
+  list-style: none;
+}
+
+/* Вкладки рівної ширини; довший підпис («Замовлення») бере стільки, скільки потребує, решта ділять залишок (320 px — теж). */
+.ot-tabbar__item {
+  flex: 1 1 0;
+  min-width: max-content;
+}
+
+.ot-tabbar__link {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-height: var(--ot-tabbar-height);
+  margin: 0;
+  padding: 6px 1px 5px;
+  border: 0;
+  background: transparent;
+  color: var(--ot-color-text-subdued);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ot-tabbar__link:focus-visible {
+  border-radius: 12px;
+  outline-offset: -3px;
+}
+
+.ot-tabbar__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 52px;
+  height: 28px;
+  border-radius: var(--ot-radius-pill);
+  transition: background-color var(--ot-duration) var(--ot-ease);
+}
+
+.ot-tabbar__icon svg {
+  width: 24px;
+  height: 24px;
+}
+
+.ot-tabbar__label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ot-tabbar__link.is-active {
+  color: var(--ot-color-text);
+  font-weight: 600;
+}
+
+.ot-tabbar__link.is-active .ot-tabbar__icon {
+  background: var(--ot-color-surface-active);
+}
+
+.ot-tabbar__link:active .ot-tabbar__icon {
+  background: var(--ot-color-surface-hover);
+}
+
+.ot-tabbar__badge {
+  position: absolute;
+  top: 3px;
+  left: calc(50% + 5px);
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--ot-radius-pill);
+  background: var(--ot-color-critical-strong);
+  color: var(--ot-color-on-critical);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  letter-spacing: 0;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px var(--ot-color-surface);
+}
+
+@media (max-width: 359.98px) {
+  .ot-tabbar__link {
+    font-size: 10px;
+  }
+}
+
+/* Аркуш «Ще» (телефон): «Налаштування», модулі «Інше», перемикачі; знизу, з безпечною зоною. */
+
+.ot-sheet-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--ot-z-overlay);
+  background: var(--ot-color-overlay);
+  animation: ot-fade-in var(--ot-duration) var(--ot-ease);
+}
+
+.ot-sheet {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: var(--ot-z-drawer);
+  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px - env(safe-area-inset-top));
+  padding: 0 max(var(--ot-space-4), env(safe-area-inset-right)) calc(var(--ot-space-4) + env(safe-area-inset-bottom))
+    max(var(--ot-space-4), env(safe-area-inset-left));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--ot-color-surface);
+  border-radius: 16px 16px 0 0;
+  box-shadow: var(--ot-shadow-overlay);
+  animation: ot-sheet-in var(--ot-duration-slow) var(--ot-ease);
+}
+
+@keyframes ot-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(32px);
+  }
+}
+
+.ot-sheet__header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ot-space-2);
+  min-height: 56px;
+  background: var(--ot-color-surface);
+}
+
+.ot-sheet__header .ot-shell__icon-button {
+  margin-right: -10px;
+}
+
+.ot-sheet__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+}
+
+.ot-sheet__nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ot-space-2);
+}
+
+.ot-sheet__rows,
+.ot-sheet__grid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ot-sheet__rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ot-space-2);
+}
+
+.ot-sheet__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ot-space-2);
+}
+
+.ot-sheet__heading {
+  margin: var(--ot-space-2) 0 0;
+  color: var(--ot-color-text-subdued);
+  font-size: var(--ot-font-size-caption);
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.ot-sheet__link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 100%;
+  min-height: 52px;
+  padding: 8px 12px;
+  border: 1px solid var(--ot-color-border);
+  border-radius: 12px;
+  background: var(--ot-color-surface-subdued);
+  color: var(--ot-color-text);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 20px;
+  text-decoration: none;
+  touch-action: manipulation;
+}
+
+.ot-sheet__link--tile {
+  padding: 8px 10px;
+  font-size: 14px;
+  line-height: 18px;
+}
+
+.ot-sheet__link:hover {
+  background: var(--ot-color-surface-hover);
+}
+
+.ot-sheet__link:active {
+  background: var(--ot-color-surface-active);
+}
+
+.ot-sheet__link:focus-visible {
+  outline-offset: -2px;
+}
+
+.ot-sheet__link.is-active {
+  border-color: var(--ot-color-text);
+  font-weight: 600;
+}
+
+.ot-sheet__icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--ot-color-text-subdued);
+}
+
+.ot-sheet__icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.ot-sheet__link.is-active .ot-sheet__icon {
+  color: var(--ot-color-text);
+}
+
+.ot-sheet__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.ot-sheet__chevron {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--ot-color-text-subdued);
+}
+
+/* Сторінка «Інше» (/more): модулі з іконкою, назвою й описом в один рядок. */
+
+.ot-more-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+  background: var(--ot-color-surface);
+  border: 1px solid var(--ot-color-border);
+  border-radius: var(--ot-radius-card);
+  box-shadow: var(--ot-shadow-card);
+}
+
+.ot-more-list > li + li {
+  border-top: 1px solid var(--ot-color-border);
+}
+
+.ot-more-list__link {
+  display: flex;
+  align-items: center;
+  gap: var(--ot-space-3);
+  min-height: 60px;
+  padding: 10px var(--ot-space-4);
+  color: var(--ot-color-text);
+  text-decoration: none;
+  touch-action: manipulation;
+}
+
+.ot-more-list__link:hover {
+  background: var(--ot-color-surface-hover);
+}
+
+.ot-more-list__link:active {
+  background: var(--ot-color-surface-active);
+}
+
+.ot-more-list__link:focus-visible {
+  outline-offset: -2px;
+}
+
+.ot-more-list__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--ot-color-surface-active);
+  color: var(--ot-color-text);
+}
+
+.ot-more-list__icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.ot-more-list__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ot-more-list__title {
+  font-weight: 600;
+}
+
+.ot-more-list__desc {
+  color: var(--ot-color-text-subdued);
+  font-size: var(--ot-font-size-sm);
+  line-height: 18px;
+}
+
+.ot-more-list__chevron {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--ot-color-text-subdued);
+}
+
+/* На телефоні «Налаштування» й перемикачі не в нижній панелі — сторінка показує їх і без аркуша «Ще». */
+.ot-more-phone {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .ot-more-phone {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ot-space-3);
   }
 }
 
@@ -2470,13 +2892,17 @@ textarea.ot-input {
 @media print {
   .ot-shell__sidebar,
   .ot-shell__topbar,
-  .ot-shell__overlay,
+  .ot-tabbar,
+  .ot-sheet,
+  .ot-sheet-overlay,
   .ot-skip-link {
     display: none !important;
   }
 
   .ot-shell__main {
     margin-left: 0 !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
   }
 
   body {

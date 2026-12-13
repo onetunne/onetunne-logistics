@@ -4,6 +4,7 @@ import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
 import { NavMenu } from "@shopify/app-bridge-react";
 import { LayoutBody } from "~/components/layout";
+import { embeddedMenuLinks } from "~/domain/navigation";
 import { getRequestContext } from "~/server/context.server";
 import { buildShellData } from "~/server/shell.server";
 import { getEnv } from "~/lib/env.server";
@@ -20,17 +21,23 @@ export default function AppLayout() {
   const t = useT();
   return (
     <AppProvider apiKey={data.apiKey}>
+      {/*
+        Меню Shopify Admin (на телефоні — список під назвою застосунку): лише основні розділи й «Інше» (/app/more).
+        «Головна» — rel="home": App Bridge робить її домашньою сторінкою й не показує окремим пунктом (назва застосунку
+        веде туди). Пункти — з даних оболонки (дозволи вже враховано на сервері).
+      */}
       <NavMenu>
-        <a href="/app" rel="home">
-          {t("nav.dashboard")}
-        </a>
-        {data.nav
-          .filter((n) => n.key !== "dashboard" && !n.planned)
-          .map((n) => (
-            <a key={n.key} href={n.href}>
-              {t(`nav.${n.key}`)}
+        {embeddedMenuLinks(data.basePath, data.nav).map((link) =>
+          link.home ? (
+            <a key={link.key} href={link.href} rel="home">
+              {t("nav.dashboard")}
             </a>
-          ))}
+          ) : (
+            <a key={link.key} href={link.href}>
+              {t(`nav.${link.key}`)}
+            </a>
+          ),
+        )}
       </NavMenu>
       <LayoutBody embedded />
     </AppProvider>

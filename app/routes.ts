@@ -70,6 +70,8 @@ const pages = (prefix: "demo" | "app") => [
   // симулятор чату — ЛИШЕ демо (у /app маршруту немає → 404).
   route("telegram", "pages/telegram.tsx", { id: `${prefix}-telegram` }),
   ...(prefix === "demo" ? [route("telegram/simulator", "pages/telegram-simulator.tsx", { id: "demo-telegram-simulator" })] : []),
+  // «Інше»: другорядні модулі поза шістьма основними розділами меню (за дозволами; domain/navigation.ts buildNavEntries).
+  route("more", "pages/more.tsx", { id: `${prefix}-more` }),
   route(":section", "pages/planned.tsx", { id: `${prefix}-planned` }),
 ];
 

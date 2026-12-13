@@ -1,13 +1,18 @@
 import { Outlet, useLocation } from "react-router";
-import { SECTIONS, navLink } from "~/domain/navigation";
+import { moreHref } from "~/domain/navigation";
 import { useT } from "~/i18n";
 import { AppShell, Banner, Button, InlineCode, Stack, Text } from "~/ui";
 import type { ShellData } from "./shell-types";
 import { AskSidekick } from "./ask-sidekick";
 import { useShell } from "./shell";
 import { ShellControls } from "./shell-controls";
+import { shellNavItems } from "./shell-nav";
 
-/** Спільний макет для демо та вбудованого режиму. */
+/**
+ * Спільний макет для демо та вбудованого режиму. Меню — шість основних розділів + «Інше» (дані оболонки,
+ * buildNavEntries): > 768px — бічна панель, ≤ 768px — нижня панель із «Ще» (аркуш: «Налаштування», «Інше», мова / тема /
+ * роль у демо). У Shopify Admin меню рендерить App Bridge (routes/app-layout.tsx).
+ */
 export function LayoutBody({ embedded }: { embedded: boolean }) {
   const t = useT();
   const shell = useShell();
@@ -40,25 +45,18 @@ export function LayoutBody({ embedded }: { embedded: boolean }) {
       appName={t("app.name")}
       embedded={embedded}
       currentPath={location.pathname}
-      nav={shell.nav.map((n) => {
-        // Розділ, що веде на іншу частину (navToRelated — запланований із готовою частиною; fallbackToRelated — етап 6,
-        // «Аналітика» працівника → аналітика складу) — звичайний пункт,
-        // що веде туди, для користувачів з її дозволом (navLink; ті самі дозволи перевіряє сервер на сторінці). Правило
-        // те саме, що в даних оболонки для меню Shopify Admin, тож уже обчислений пункт не змінюється.
-        const section = SECTIONS.find((s) => s.key === n.key);
-        const link =
-          section?.navToRelated || section?.fallbackToRelated ? navLink(shell.basePath, section, (p) => shell.actor.permissions.includes(p)) : null;
-        const planned = link ? link.planned : n.planned;
-        return {
-          key: n.key,
-          href: link ? link.href : n.href,
-          label: t(`nav.${n.key}`),
-          planned,
-          badge: n.badge,
-          group: planned ? ("planned" as const) : ("main" as const),
-        };
-      })}
-      labels={{ openMenu: t("common.openMenu"), closeMenu: t("common.closeMenu"), planned: t("common.planned") }}
+      // Адреси вже обчислено на сервері (navLink: напр. «Аналітика» працівника → аналітика складу) — ті самі, що в
+      // меню Shopify Admin; ті самі дозволи перевіряє сервер на кожній сторінці.
+      nav={shellNavItems(shell.nav, t)}
+      moreHref={moreHref(shell.basePath)}
+      labels={{
+        planned: t("common.planned"),
+        more: t("nav.more"),
+        moreTab: t("nav.moreTab"),
+        closeMenu: t("common.closeMenu"),
+        navigation: t("common.navigation"),
+        mainGroup: t("nav.group.main"),
+      }}
       topBar={<ShellControls />}
       banner={banner}
       footer={embedded ? <ShellControls /> : null}

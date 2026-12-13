@@ -1,4 +1,4 @@
-import { SECTIONS, navLink, sectionVisible } from "~/domain/navigation";
+import { buildNavEntries } from "~/domain/navigation";
 import { can } from "~/domain/permissions";
 import { countOpenIssues } from "~/modules/orders/repository.server";
 import { getSetting } from "~/modules/settings/settings.server";
@@ -18,14 +18,12 @@ export async function buildShellData(ctx: RequestContext): Promise<ShellData> {
       role: ctx.actor.role,
       permissions: [...ctx.actor.permissions],
     },
-    // Етап 6: видимість — sectionVisible (розділ із fallbackToRelated, напр. «Аналітика» для працівника з warehouse.view).
-    nav: SECTIONS.filter((s) => sectionVisible(s, (p) => can(ctx.actor, p))).map((s) => ({
-      key: s.key,
-      // Одне правило з макетом (layout.tsx): «Аналітика» з warehouse.view веде на аналітику складу — так її бачить
-      // і вбудоване меню Shopify Admin (app-layout.tsx: NavMenu з пунктів без planned).
-      ...navLink(ctx.basePath, s, (p) => can(ctx.actor, p)),
-      stage: s.stage,
-      badge: s.key === "problems" && problems.total > 0 ? problems.total : null,
+    // Меню: шість основних розділів + «Інше» (buildNavEntries — sectionVisible / navLink: напр. «Аналітика» працівника з
+    // warehouse.view веде на аналітику складу). Те саме бачать макет (layout.tsx), вбудоване меню Shopify Admin
+    // (app-layout.tsx) і сторінка /more. Заплановані розділи в меню не потрапляють.
+    nav: buildNavEntries(ctx.basePath, (p) => can(ctx.actor, p)).map((entry) => ({
+      ...entry,
+      badge: entry.key === "problems" && problems.total > 0 ? problems.total : null,
     })),
     automation,
     openProblems: problems.total,

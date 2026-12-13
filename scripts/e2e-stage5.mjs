@@ -507,11 +507,11 @@ try {
   await step("analytics (fresh demo): velocity, days of stock, risks, recommendations, prefilled batch", D, p, async (ck) => {
     const res = await go(p, "/demo/warehouse/analytics");
     ck(res?.status() === 200, `analytics 200 (${res?.status()})`);
-    // Головне меню: «Аналітика» — звичайний пункт основної групи. Етап 6: власник (finance.view) — аналітика бізнесу
-    // (/demo/analytics); працівник із warehouse.view — аналітика складу (крок меню працівника нижче).
-    const menu = p.locator('nav.ot-nav > ul.ot-nav__list a[href="/demo/analytics"]');
-    ck((await menu.count()) === 1 && (await menu.innerText()).includes("Аналітика"), "main menu «Аналітика» → /demo/analytics (owner, main group)");
-    ck((await p.locator('nav.ot-nav .ot-nav__group a[href="/demo/analytics"]').count()) === 0, "«Аналітика» not in the planned group");
+    // Меню: «Аналітика» — звичайний пункт групи «Інше» (шість основних розділів + «Інше»). Етап 6: власник (finance.view) —
+    // аналітика бізнесу (/demo/analytics); працівник із warehouse.view — аналітика складу (крок меню працівника нижче).
+    const menu = p.locator('nav.ot-nav details.ot-nav__more a[href="/demo/analytics"]');
+    ck((await menu.count()) === 1 && (await menu.textContent()).includes("Аналітика"), "menu «Інше» → «Аналітика» → /demo/analytics (owner)");
+    ck((await p.locator('nav.ot-nav > ul.ot-nav__list a[href="/demo/analytics"]').count()) === 0, "«Аналітика» not among the six main sections");
     const txt = await mainText(p);
     const risk = txt.match(/Під ризиком З них немає в наявності: (\d+) (\d+)/);
     const rec = txt.match(/Позицій до виробництва Разом ([\d\s]+?) шт\. (\d+)/);
@@ -1535,8 +1535,8 @@ try {
 
   await step("staff: main menu «Аналітика» leads to warehouse analytics (stage 6: business analytics is owner-only)", S, s, async (ck) => {
     await go(s, "/demo");
-    const menu = s.locator('nav.ot-nav > ul.ot-nav__list a[href="/demo/warehouse/analytics"]');
-    ck((await menu.count()) === 1 && (await menu.innerText()).includes("Аналітика"), "staff menu «Аналітика» → /demo/warehouse/analytics");
+    const menu = s.locator('nav.ot-nav details.ot-nav__more a[href="/demo/warehouse/analytics"]');
+    ck((await menu.count()) === 1 && (await menu.textContent()).includes("Аналітика"), "staff menu «Інше» → «Аналітика» → /demo/warehouse/analytics");
     ck((await s.locator('nav.ot-nav a[href="/demo/analytics"]').count()) === 0, "no link to business analytics for staff");
     ck((await s.locator('nav.ot-nav a[href="/demo/finance"]').count()) === 0, "no «Фінанси» for staff");
   });

@@ -43,7 +43,7 @@ const NAV: NavItem[] = [
   { key: "finance", href: "/demo/finance", label: "Фінанси", group: "planned" },
 ];
 
-const LABELS = { openMenu: "Відкрити меню", closeMenu: "Закрити меню", planned: "Заплановано" };
+const LABELS = { planned: "Заплановано", more: "Інше", moreTab: "Ще", closeMenu: "Закрити меню" };
 
 interface SampleOrder {
   id: string;
@@ -167,23 +167,25 @@ describe("UI kit SSR rendering", () => {
       "/demo/orders/o1",
     );
 
-    // Каркас: навігація, групи, активний пункт, кнопка меню.
+    // Каркас: бічна панель (групи, активний пункт), нижня панель телефона з вкладкою «Ще» (аркуш у SSR закритий).
     for (const label of ["Головна", "Замовлення", "Проблеми", "Комплектація", "Фінанси"]) {
       expect(html).toContain(label);
     }
     expect(html).toContain('class="ot-shell__sidebar"');
     expect(html).toContain('id="ot-shell-nav"');
-    expect(html).toContain('aria-controls="ot-shell-nav"');
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain('aria-label="Відкрити меню"');
+    expect(html).toContain('<nav class="ot-tabbar"');
+    expect(html).toContain('aria-haspopup="dialog" aria-expanded="false"');
+    expect(html).not.toContain('role="dialog"');
     expect(html).toContain("ot-nav__heading");
     expect(count(html, 'class="ot-nav__planned"')).toBe(2);
     expect(html).toMatch(/href="\/demo\/orders"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/demo\/orders"/);
-    expect(count(html, 'aria-current="page"')).toBe(1);
+    // Активний пункт — у бічній панелі й у нижній панелі.
+    expect(count(html, 'aria-current="page"')).toBe(2);
     expect(html).toContain('<span class="ot-nav__badge">3</span>');
-    // topBar: у смузі (десктоп) і в меню (мобільний).
-    expect(count(html, "TOPBAR-SLOT")).toBe(2);
-    expect(html).toContain('class="ot-shell__drawer-extra"');
+    expect(html).toContain('<span class="ot-tabbar__badge">3</span>');
+    // topBar: у смузі ширших екранів; на телефоні — в аркуші «Ще» (поки він закритий, його немає в розмітці).
+    expect(count(html, "TOPBAR-SLOT")).toBe(1);
+    expect(html).toContain('class="ot-shell ot-shell--tabbar ot-shell--topbar-wide-only"');
     expect(html).toContain("FOOTER");
     expect(html).toContain('href="#ot-main"');
     expect(html).toContain('role="status"');
@@ -227,7 +229,7 @@ describe("UI kit SSR rendering", () => {
       }),
     );
     expect(count(html, "TOPBAR-SLOT")).toBe(1);
-    expect(html).not.toContain("ot-shell__drawer-extra");
+    expect(html).not.toContain("ot-shell--topbar-wide-only");
     expect(html).toMatch(/href="\/demo"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/demo"/);
   });
 

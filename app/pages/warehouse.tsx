@@ -529,11 +529,26 @@ function WarehouseNav({ current }: { current: "stock" | "movements" }) {
   return <Tabs items={tabs} selected={current} ariaLabel={t("warehouse.nav.label")} preventScrollReset={false} />;
 }
 
+/**
+ * «Комплектація» (черга пакування) — основна робота складу: помітна кнопка в шапці (меню: «Склад» — один із шести
+ * основних розділів, комплектація — його частина). Дозвіл — packing.perform; перевіряє й сервер сторінки комплектації.
+ */
+function PickingEntry() {
+  const t = useT();
+  const href = useHref();
+  return (
+    <Button variant="primary" to={href("picking")}>
+      {t("nav.picking")}
+    </Button>
+  );
+}
+
 function RelatedLinks() {
   const t = useT();
   const href = useHref();
   const can = useCan();
-  const links = WAREHOUSE_RELATED_LINKS.filter((l) => can(l.permission));
+  // «Комплектація» — окрема помітна кнопка (PickingEntry).
+  const links = WAREHOUSE_RELATED_LINKS.filter((l) => l.key !== "picking" && can(l.permission));
   if (links.length === 0) return null;
   return (
     <>
@@ -704,6 +719,7 @@ function StockList({ data, actionData }: { data: LoaderData; actionData: Warehou
     <Page
       title={t("nav.warehouse")}
       subtitle={t("warehouse.stock.subtitle", { warehouse: data.warehouseName })}
+      primaryAction={can("packing.perform") ? <PickingEntry /> : undefined}
       secondaryActions={<RelatedLinks />}
     >
       <Stack gap={4}>

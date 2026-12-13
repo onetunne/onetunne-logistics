@@ -6,12 +6,15 @@ export { cx, type ClassValue } from "./cx";
 
 export {
   AppShell,
+  MAX_TAB_ITEMS,
   findActiveNavKey,
   isNavItemPlanned,
+  splitNav,
   type AppShellLabels,
   type AppShellProps,
   type NavItem,
 } from "./AppShell";
+export { NavIcon, NAV_ICON_NAMES, isNavIconName, type NavIconName } from "./NavIcon";
 export { Page, type PageProps } from "./Page";
 export { ActionMenu, type ActionMenuProps } from "./ActionMenu";
 export { Card, type CardProps } from "./Card";
