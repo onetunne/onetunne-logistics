@@ -24,7 +24,7 @@ import { can, requirePermission } from "~/domain/permissions";
 import { EXPORT_REASONS, INCOTERMS, type CarrierCapabilities } from "~/integrations/carriers/types";
 import { NOVA_GLOBAL_CODE } from "~/integrations/carriers/nova-global";
 import { NOVA_POST_ENDPOINTS } from "~/integrations/carriers/nova-post/client.server";
-import { NOVA_POST_CODE, NOVA_POST_DELIVERY_TYPES } from "~/integrations/carriers/nova-post/mapping";
+import { NOVA_POST_CODE, NOVA_POST_DELIVERY_TYPES, NOVA_POST_DIVISION_NUMBER_PATTERN } from "~/integrations/carriers/nova-post/mapping";
 import { hasKey, useLocale, useT, type TFunction } from "~/i18n";
 import { getEnv } from "~/lib/env.server";
 import { formatDate, formatMoney, formatWeight } from "~/lib/format";
@@ -59,6 +59,7 @@ import { STORE_INTENTS, runStoreIntent, type StoreIntent } from "~/modules/shopi
 import { storeStatus, type CountComparison, type StoreStatus } from "~/modules/shopify-sync/store-binding.server";
 import type { DimensionDefinitionView } from "~/modules/shopify-sync/dimensions.server";
 import { ShopifyStoreSection, ShopifyStoreUnavailable } from "~/components/shopify-store-section";
+import { NovaPostDivisionPicker } from "~/components/nova-post-division-picker";
 import { BoxesCard, DimensionsCard, HistoryCard, LinkCard, SettingsTabs, TransferCards } from "~/components/settings-tabs";
 import {
   loadBoxOverview,
@@ -77,6 +78,8 @@ import {
 } from "~/modules/settings/transfer.server";
 import { dimensionsMappingConfigured } from "~/modules/settings/schema";
 import { currentShop } from "~/modules/shopify-sync/sync.server";
+import { normalizePhone } from "~/modules/validation/phone";
+import { clearSenderDivision, saveSenderDivision } from "~/modules/shipments/sender-division.server";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
 import type { RequestContext } from "~/server/types";
@@ -108,13 +111,15 @@ import {
  */
 
 type Shipper = SettingsValue<"shipper">;
-type ShipperField = Exclude<keyof Shipper, "senderType">;
+type ShipperField = Exclude<keyof Shipper, "senderType" | "senderDivision">;
 type Package = SettingsValue<"packaging">["packages"][number];
 type FxRate = SettingsValue<"checkoutRates">["fxRates"][number];
 
 const INTENTS = [
   "saveAutomation",
   "saveShipper",
+  "saveSenderDivision",
+  "clearSenderDivision",
   "saveCustoms",
   "savePackaging",
   "saveNovaPost",
@@ -264,7 +269,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
     },
     automation: { value: values.automation, version: versions.automation },
     shipper: {
-      value: values.shipper,
+      // Поля форми (без відділення з довідника — воно окремо: division).
+      value: shipperFormValues(values.shipper),
+      division: values.shipper.senderDivision,
+      /** Nova Post не прийме накладну: відділення не вибрано з довідника, а текст — не номер у форматі Nova Post. */
+      divisionNeeded:
+        showNovaPost &&
+        values.shipper.senderDivision === null &&
+        !NOVA_POST_DIVISION_NUMBER_PATTERN.test(values.shipper.carrierBranch.trim()),
       version: versions.shipper,
       missing: missingRequiredShipperFields(values.shipper) as ShipperField[],
     },
@@ -458,13 +470,39 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
       requirePermission(ctx.actor, "settings.manage");
       const version = expectedVersion(form);
       if (version === null) return { ok: false, error: "error.generic" };
-      const fields = Object.keys(shipperSchema.shape).filter((k) => k !== "senderType") as ShipperField[];
+      // Відділення з довідника зберігається окремою дією (saveSenderDivision) — форма його не надсилає.
+      const fields = Object.keys(shipperSchema.shape).filter((k) => k !== "senderType" && k !== "senderDivision") as ShipperField[];
       // Тип відправника — список вибору: якщо його немає у формі (сторінку відкрито до оновлення), зберігається поточний.
       const input = await withStored(ctx, "shipper", {
         ...Object.fromEntries(fields.map((f) => [f, formString(form, f)])),
         ...presentFields(form, ["senderType"]),
       });
+      // Телефон відправника — одразу в міжнародному форматі (E.164), як його приймає Nova Post.
+      const phone = normalizeShipperPhone(String(input.phone ?? ""), String(input.countryCode ?? ""));
+      if (phone === null) return invalid({ phone: "invalid" });
+      input.phone = phone;
+      // Відділення з довідника належить країні відправника: зміна країни скидає вибір (його треба зробити заново).
+      const division = input.senderDivision;
+      if (division && division.countryCode !== String(input.countryCode ?? "").trim().toUpperCase()) input.senderDivision = null;
       return saved(await updateSetting(ctx.db, ctx.actor, "shipper", input, version));
+    }
+    case "saveSenderDivision": {
+      requirePermission(ctx.actor, "settings.manage");
+      const version = expectedVersion(form);
+      const settlementId = positiveInt(formString(form, "settlementId"));
+      const divisionId = positiveInt(formString(form, "divisionId"));
+      if (version === null) return { ok: false, error: "error.generic" };
+      if (settlementId === null || divisionId === null) return { ok: false, error: "settings.division.division.choose" };
+      const result = await saveSenderDivision(ctx, { settlementId, divisionId, expectedVersion: version });
+      if (result.ok) return { ok: true, message: "settings.division.saved" };
+      return result.reason === "validation" ? invalid(result.fieldErrors) : { ok: false, error: `settings.division.error.${result.reason}` };
+    }
+    case "clearSenderDivision": {
+      requirePermission(ctx.actor, "settings.manage");
+      const version = expectedVersion(form);
+      if (version === null) return { ok: false, error: "error.generic" };
+      const result = await clearSenderDivision(ctx, version);
+      return result.ok ? { ok: true, message: "settings.division.cleared" } : invalid(result.fieldErrors);
     }
     case "saveCustoms": {
       requirePermission(ctx.actor, "settings.manage");
@@ -658,10 +696,30 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
   }
 }
 
+function shipperFormValues(shipper: Shipper): Omit<Shipper, "senderDivision"> {
+  const { senderDivision: _division, ...form } = shipper;
+  return form;
+}
+
 /** Версія, яку бачив користувач (для оптимістичного блокування). null — форма пошкоджена. */
 function expectedVersion(form: FormData): number | null {
   const raw = formString(form, "expectedVersion");
   return /^\d{1,9}$/.test(raw) ? Number(raw) : null;
+}
+
+function positiveInt(raw: string): number | null {
+  return /^\d{1,12}$/.test(raw) && Number(raw) >= 1 ? Number(raw) : null;
+}
+
+/**
+ * Телефон відправника → E.164 (країна відправника — для місцевого запису, напр. 067…). Порожнє поле лишається порожнім
+ * (обов'язковість показує банер «Дані відправника неповні»). Нерозпізнаний або неоднозначний номер — null (помилка поля).
+ */
+function normalizeShipperPhone(raw: string, countryCode: string): string | null {
+  const value = raw.trim();
+  if (value === "") return "";
+  const result = normalizePhone(value, countryCode.trim().toUpperCase() || null);
+  return result.status === "valid" ? result.e164 : null;
 }
 
 /**
@@ -799,6 +857,7 @@ type FieldErrorFn = (name: string) => string | null;
  */
 const FIELD_ERROR_KEYS: Readonly<Record<string, string>> = {
   email: "settings.error.email",
+  phone: "settings.error.phone",
   countryCode: "settings.error.countryCode",
   defaultPackageCode: "settings.error.defaultPackage",
   volumetricDivisor: "settings.error.volumetricDivisor",
@@ -909,7 +968,7 @@ export default function SettingsPage() {
     ) : null;
 
   const intentPending = typeof pendingIntent === "string" ? pendingIntent : null;
-  const missingShipper = data.shipper.missing.length;
+  const missingShipper = data.shipper.missing.length + (data.shipper.divisionNeeded ? 1 : 0);
   const tabCounts: Partial<Record<SettingsTab, number>> = missingShipper > 0 ? { sender: missingShipper } : {};
 
   const renderTab = (tab: SettingsTab): ReactNode => {
@@ -922,7 +981,12 @@ export default function SettingsPage() {
     case "sender":
       content = (
         <>
-          <ShipperSection data={data} {...sectionProps("saveShipper")} />
+          <ShipperSection
+            data={data}
+            {...sectionProps("saveShipper")}
+            divisionResult={resultFor("saveSenderDivision") ?? resultFor("clearSenderDivision")}
+            divisionPending={intentPending === "saveSenderDivision" || intentPending === "clearSenderDivision" ? intentPending : null}
+          />
           <CustomsSection data={data} {...sectionProps("saveCustoms")} />
         </>
       );
@@ -1161,7 +1225,14 @@ function AutomationForm({ data, result, pending, fieldError, initialMode }: Sect
 
 // ---------------------------------------------------------------- 2. Відправник
 
-function ShipperSection({ data, result, pending, fieldError }: SectionProps) {
+function ShipperSection({
+  data,
+  result,
+  pending,
+  fieldError,
+  divisionResult,
+  divisionPending,
+}: SectionProps & { divisionResult: SettingsActionResult | undefined; divisionPending: string | null }) {
   const t = useT();
   const { value, version, missing } = data.shipper;
   const editable = data.can.manage;
@@ -1201,44 +1272,55 @@ function ShipperSection({ data, result, pending, fieldError }: SectionProps) {
 
   return (
     <Card title={t("settings.shipper.title")} description={t("settings.shipper.description")}>
-      <Form method="post" key={version}>
-        <Hidden intent="saveShipper" version={version} />
-        <Stack gap={4}>
-          <ActionBanner data={result} />
-          {missing.length > 0 ? (
-            <Banner tone="warning" title={t("settings.shipper.missing.title")}>
-              {t("settings.shipper.missing.body", { fields: missing.map(fieldLabel).join(", ") })}
-            </Banner>
-          ) : (
-            <Text variant="body-sm" tone="success">
-              {t("settings.shipper.complete")}
-            </Text>
-          )}
-          <Text variant="body-sm" tone="subdued">
-            {t("settings.shipper.requiredNote")}
-          </Text>
-          <Select
-            label={t("settings.shipper.senderType")}
-            name="senderType"
-            defaultValue={value.senderType}
-            options={data.options.senderTypes.map((v) => ({ value: v, label: t(`settings.shipper.senderType.${v}`) }))}
-            helpText={t("settings.shipper.senderTypeHelp")}
-            error={fieldError("senderType")}
-            disabled={!editable}
-          />
-          <FormLayout columns={2}>{SHIPPER_FIELD_ORDER.filter((f) => !SHIPPER_FIELDS[f].customs).map(renderField)}</FormLayout>
-          <Stack gap={2}>
-            <Text as="h3" variant="heading-sm">
-              {t("settings.shipper.customsTitle")}
-            </Text>
+      <Stack gap={5}>
+        <NovaPostDivisionPicker
+          division={data.shipper.division}
+          version={version}
+          editable={editable}
+          carrierBranch={value.carrierBranch}
+          shipperCountry={value.countryCode}
+          result={divisionResult}
+          pendingIntent={divisionPending}
+        />
+        <Form method="post" key={version}>
+          <Hidden intent="saveShipper" version={version} />
+          <Stack gap={4}>
+            <ActionBanner data={result} />
+            {missing.length > 0 ? (
+              <Banner tone="warning" title={t("settings.shipper.missing.title")}>
+                {t("settings.shipper.missing.body", { fields: missing.map(fieldLabel).join(", ") })}
+              </Banner>
+            ) : (
+              <Text variant="body-sm" tone="success">
+                {t("settings.shipper.complete")}
+              </Text>
+            )}
             <Text variant="body-sm" tone="subdued">
-              {t("settings.shipper.customsNote")}
+              {t("settings.shipper.requiredNote")}
             </Text>
+            <Select
+              label={t("settings.shipper.senderType")}
+              name="senderType"
+              defaultValue={value.senderType}
+              options={data.options.senderTypes.map((v) => ({ value: v, label: t(`settings.shipper.senderType.${v}`) }))}
+              helpText={t("settings.shipper.senderTypeHelp")}
+              error={fieldError("senderType")}
+              disabled={!editable}
+            />
+            <FormLayout columns={2}>{SHIPPER_FIELD_ORDER.filter((f) => !SHIPPER_FIELDS[f].customs).map(renderField)}</FormLayout>
+            <Stack gap={2}>
+              <Text as="h3" variant="heading-sm">
+                {t("settings.shipper.customsTitle")}
+              </Text>
+              <Text variant="body-sm" tone="subdued">
+                {t("settings.shipper.customsNote")}
+              </Text>
+            </Stack>
+            <FormLayout columns={2}>{SHIPPER_FIELD_ORDER.filter((f) => SHIPPER_FIELDS[f].customs).map(renderField)}</FormLayout>
+            <SaveRow canSave={editable} pending={pending} version={version} />
           </Stack>
-          <FormLayout columns={2}>{SHIPPER_FIELD_ORDER.filter((f) => SHIPPER_FIELDS[f].customs).map(renderField)}</FormLayout>
-          <SaveRow canSave={editable} pending={pending} version={version} />
-        </Stack>
-      </Form>
+        </Form>
+      </Stack>
     </Card>
   );
 }

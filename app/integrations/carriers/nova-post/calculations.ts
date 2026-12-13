@@ -8,6 +8,8 @@ export interface CalculationInput {
   senderCity?: string | null;
   senderPostCode?: string | null;
   senderDivisionNumber?: string | null;
+  /** Відділення відправника з довідника (GET /divisions → items[].id); має перевагу над номером. */
+  senderDivisionId?: number | null;
   recipientCountry: string;
   recipientCity?: string | null;
   recipientPostCode?: string | null;
@@ -54,7 +56,8 @@ export function buildCalculationRequest(input: CalculationInput) {
       companyTin: input.senderCompanyTin ?? undefined,
       companyName: input.senderCompanyName ?? undefined,
       countryCode: input.senderCountry,
-      divisionNumber: input.senderDivisionNumber ?? undefined,
+      divisionId: input.senderDivisionId ?? undefined,
+      divisionNumber: input.senderDivisionId ? undefined : (input.senderDivisionNumber ?? undefined),
       addressParts: clean({ city: input.senderCity ?? undefined, postCode: input.senderPostCode ?? undefined }),
     }),
     recipient: clean({

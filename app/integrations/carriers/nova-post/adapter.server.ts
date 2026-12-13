@@ -23,6 +23,7 @@ import {
   type CarrierCapabilities,
   type CarrierDocument,
   type CarrierDocumentKind,
+  type CarrierErrorDetail,
   type CreatedShipment,
   type CreateShipmentRequest,
   type ExportReason,
@@ -39,6 +40,7 @@ import { isTransientGatewayMessage, type NovaPostClient, type NovaPostResponse }
 import {
   EU_COUNTRY_CODES,
   NOVA_POST_CODE,
+  NOVA_POST_DIVISION_NUMBER_PATTERN,
   buildCreateShipmentBody,
   buildPrintQuery,
   buildTrackingSnapshots,
@@ -87,7 +89,7 @@ export interface NovaPostAdapterSettings {
     invoiceType: "commercial" | "proforma";
   };
   /** Для розрахунку: відділення відправника (divisionNumber) і реквізити юрособи (індивідуальна знижка). */
-  shipper?: { senderType?: string; companyName?: string; taxId?: string; carrierBranch?: string };
+  shipper?: { senderType?: string; companyName?: string; taxId?: string; carrierBranch?: string; senderDivision?: { id: number } | null };
   /** Курси «одиниць валюти перевізника за 1 одиницю валюти» — перерахунок оголошеної вартості в розрахунку. */
   checkoutRates?: { fxRates: ReadonlyArray<{ currency: string; rate: string }> };
 }
@@ -184,6 +186,21 @@ export class NovaPostAdapter implements CarrierAdapter {
       return await this.loadSettings();
     } catch (e) {
       throw new CarrierError("unavailable", NOVA_POST_CODE, `Nova Post settings unavailable: ${e instanceof Error ? e.name : "error"}`);
+    }
+  }
+
+  /**
+   * Сухий прогін: тіло POST /shipments будується тими самими правилами, що й при створенні, але НЕ надсилається.
+   * Працює й тоді, коли створення накладних вимкнено (NOVA_POST_SHIPMENTS_ENABLED) — щоб підготувати дані заздалегідь.
+   */
+  async validateShipmentRequest(req: CreateShipmentRequest): Promise<CarrierErrorDetail[]> {
+    const settings = await this.settings();
+    try {
+      buildCreateShipmentBody(req, settings.novaPost);
+      return [];
+    } catch (e) {
+      if (e instanceof CarrierError) return e.details.length > 0 ? e.details : [{ message: e.message }];
+      return [{ message: `Nova Post request could not be built: ${e instanceof Error ? e.name : "error"}` }];
     }
   }
 
@@ -354,7 +371,11 @@ export class NovaPostAdapter implements CarrierAdapter {
     if (insuranceMinor < parcelsCount) {
       throw new CarrierError("rejected", NOVA_POST_CODE, "Nova Post calculation: declared value must be greater than 0");
     }
-    const branch = settings.shipper?.carrierBranch?.trim() || null;
+    // Відділення з довідника (divisionId) має перевагу; текстове поле — лише якщо це номер у форматі Nova Post.
+    const divisionId = settings.shipper?.senderDivision?.id ?? null;
+    const typedBranch = settings.shipper?.carrierBranch?.trim() || null;
+    const branchNumber = typedBranch && NOVA_POST_DIVISION_NUMBER_PATTERN.test(typedBranch) ? typedBranch : null;
+    const atDivision = divisionId !== null || branchNumber !== null;
     const contract = (np.payerContractNumber ?? "").trim() || null;
     const deliveryType = (np.deliveryType ?? "").trim().toLowerCase();
     const international = req.origin.countryCode.toUpperCase() !== req.destination.countryCode.toUpperCase();
@@ -363,9 +384,10 @@ export class NovaPostAdapter implements CarrierAdapter {
 
     const input: CalculationInput = {
       senderCountry: req.origin.countryCode,
-      senderDivisionNumber: branch,
-      senderCity: branch ? null : req.origin.city,
-      senderPostCode: branch ? null : req.origin.postalCode,
+      senderDivisionId: divisionId,
+      senderDivisionNumber: divisionId === null ? branchNumber : null,
+      senderCity: atDivision ? null : req.origin.city,
+      senderPostCode: atDivision ? null : req.origin.postalCode,
       recipientCountry: req.destination.countryCode,
       recipientCity: req.destination.city,
       recipientPostCode: req.destination.postalCode,

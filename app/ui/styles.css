@@ -3757,3 +3757,15 @@ form[data-ot-submitting] button[type="submit"] {
 .ot-action-menu__panel .ot-button {
   justify-content: flex-start;
 }
+
+/* Вибір відділення Nova Post («Налаштування → Відправник»): поле пошуку + кнопка в один рядок, на телефоні — переносяться. */
+.ot-division-picker__search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--ot-space-2);
+}
+.ot-division-picker__search > :first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}

@@ -26,8 +26,31 @@ const trimmed = (max: number) => z.string().trim().max(max);
 export const SENDER_TYPES = ["organization", "private"] as const;
 export type SenderType = (typeof SENDER_TYPES)[number];
 
+/**
+ * Відділення Nova Post відправника, ВИБРАНЕ З ДОВІДНИКА (GET /divisions). Документація Nova Post (зміна семантики
+ * externalId, 2027-01-01): ідентифікатор відділення — `items[].id`, у накладну — `sender.divisionId`. Номер, назва й
+ * адреса — лише для показу й перевірки людиною; сервер записує їх із відповіді довідника, а не з форми.
+ */
+export const senderDivisionSchema = z.object({
+  id: z.number().int().min(1),
+  number: z.string().trim().max(64),
+  name: z.string().trim().max(255),
+  address: z.string().trim().max(255),
+  settlement: z.string().trim().max(160),
+  settlementId: z.number().int().min(1),
+  countryCode: z.string().trim().regex(/^[A-Z]{2}$/),
+  category: z.string().trim().max(32),
+  /** Максимальна вага одного місця при відправленні з цього відділення, г (maxWeightPlaceSender), якщо відома. */
+  maxWeightGrams: z.number().int().min(1).nullable(),
+  /** Коли вибрано (ISO 8601). */
+  selectedAt: z.string().trim().max(40),
+});
+export type SenderDivision = z.infer<typeof senderDivisionSchema>;
+
 export const shipperSchema = z.object({
   senderType: z.enum(SENDER_TYPES).default("organization"),
+  /** Відділення Nova Post з довідника (має перевагу над текстовим carrierBranch). null — не вибрано. */
+  senderDivision: senderDivisionSchema.nullable().default(null),
   companyName: trimmed(120),
   contactName: trimmed(120),
   phone: trimmed(32),
@@ -504,6 +527,7 @@ export const DEFAULT_SETTINGS: AllSettings = {
   automation: { mode: "manual", globalPause: false },
   shipper: {
     senderType: "organization",
+    senderDivision: null,
     companyName: "",
     contactName: "",
     phone: "",
@@ -557,10 +581,11 @@ export type RequiredShipperField = (typeof REQUIRED_SHIPPER_FIELDS)[number];
  * Обов'язкові поля відправника для ЦИХ налаштувань: назва компанії — лише для організації; адреса — лише коли не вказано
  * відділення перевізника (відділення замінює адресу в накладній).
  */
-export function requiredShipperFields(shipper: Pick<z.infer<typeof shipperSchema>, "senderType" | "carrierBranch">): RequiredShipperField[] {
-  return REQUIRED_SHIPPER_FIELDS.filter(
-    (f) => !(f === "companyName" && shipper.senderType === "private") && !(f === "address1" && shipper.carrierBranch.trim() !== ""),
-  );
+export function requiredShipperFields(
+  shipper: Pick<z.infer<typeof shipperSchema>, "senderType" | "carrierBranch"> & { senderDivision?: SenderDivision | null },
+): RequiredShipperField[] {
+  const branch = Boolean(shipper.senderDivision) || shipper.carrierBranch.trim() !== "";
+  return REQUIRED_SHIPPER_FIELDS.filter((f) => !(f === "companyName" && shipper.senderType === "private") && !(f === "address1" && branch));
 }
 
 /** Незаповнені обов'язкові поля відправника. */

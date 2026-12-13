@@ -55,8 +55,13 @@ export interface CarrierParty {
   phone: string;
   email: string | null;
   address: CarrierAddress;
-  /** Відділення/склад перевізника (для відправника), якщо застосовно. */
+  /** Відділення/склад перевізника (для відправника), якщо застосовно: номер (Nova Post — формат `32521/1`). */
   branchCode?: string | null;
+  /**
+   * Ідентифікатор відділення з довідника перевізника (Nova Post: `GET /divisions` → `items[].id`, у накладну —
+   * `divisionId`). Має перевагу над branchCode.
+   */
+  branchId?: number | null;
   /** Податковий номер компанії (ЄДРПОУ/ІПН) — для митних документів, якщо відомий. */
   taxId?: string | null;
   /** EORI (ЄС), IOSS (ЄС, посилки до 150 EUR) — якщо відомі. */
@@ -224,6 +229,12 @@ export interface CarrierAdapter {
   createShipment(req: CreateShipmentRequest, opts?: CarrierCallOptions): Promise<CreatedShipment>;
   findShipmentByReference(reference: string, opts?: CarrierCallOptions): Promise<LookupResult>;
   cancelShipment(waybillNumber: string, opts?: CarrierCallOptions): Promise<{ cancelled: boolean }>;
+
+  /**
+   * Сухий прогін створення: перевіряє запит за правилами перевізника БЕЗ мережі (нічого не створюється й не надсилається).
+   * Порожній масив — перевізник не має зауважень до даних. Необов'язковий: адаптер без нього — перевірки немає.
+   */
+  validateShipmentRequest?(req: CreateShipmentRequest): Promise<CarrierErrorDetail[]>;
 
   // --- Додаткові можливості. Викликати лише якщо відповідне capabilities.* = true. ---
   quoteRates?(req: RateRequest, opts?: CarrierCallOptions): Promise<RateQuote[]>;

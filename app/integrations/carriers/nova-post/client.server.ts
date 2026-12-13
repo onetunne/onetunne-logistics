@@ -108,6 +108,8 @@ export interface NovaPostRequestOptions {
   signal?: AbortSignal;
   /** Як класифікувати мережеву помилку після початку відправки запиту (див. опис модуля). */
   networkErrorKind?: Extract<CarrierErrorKind, "unavailable" | "unknown_outcome">;
+  /** Мова відповіді довідників (заголовок `Accept-language`, ISO 639-1, напр. "uk"). Лише літери. */
+  acceptLanguage?: string;
 }
 
 /** Текст без секретів (ключ, JWT), без обрізання — для розбору тіла помилки. */
@@ -270,7 +272,12 @@ export class NovaPostClient {
         fullPath,
         {
           method,
-          headers: { Authorization: jwt, "Content-Type": "application/json", Accept: accept },
+          headers: {
+            Authorization: jwt,
+            "Content-Type": "application/json",
+            Accept: accept,
+            ...(opts.acceptLanguage && /^[a-z]{2}$/.test(opts.acceptLanguage) ? { "Accept-language": opts.acceptLanguage } : {}),
+          },
           body: body === undefined ? undefined : JSON.stringify(body),
         },
         opts.signal,

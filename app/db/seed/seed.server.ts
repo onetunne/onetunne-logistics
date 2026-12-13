@@ -151,7 +151,7 @@ export async function seedReferenceData(db: Db, settingsOverrides: Partial<AllSe
 
 export const DEMO_SETTINGS: Partial<AllSettings> = {
   automation: { mode: "semi", globalPause: false },
-  shipper: { ...DEMO_SHIPPER, senderType: "organization", taxId: "", eori: "", ioss: "" },
+  shipper: { ...DEMO_SHIPPER, senderType: "organization", senderDivision: null, taxId: "", eori: "", ioss: "" },
   packaging: DEFAULT_SETTINGS.packaging,
   testCarrier: { simulation: "none" },
 };

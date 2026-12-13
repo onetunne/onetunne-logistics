@@ -40,6 +40,7 @@ export async function runNovaPostConnectionCheck(
       countryCode: s.countryCode,
       city: s.city,
       postalCode: s.postalCode,
+      divisionId: s.senderDivision?.id ?? null,
       divisionNumber: s.carrierBranch,
       companyTin: isOrganizationSender(s) ? s.taxId : "",
       companyName: isOrganizationSender(s) ? s.companyName : "",

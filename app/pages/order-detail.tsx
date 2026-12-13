@@ -19,7 +19,7 @@ import { OrderStatusBadge, SeverityBadge, ShipmentStatusBadge, TestBadge } from 
 import { TrackingStatusBadge, isTrackingStatus, trackingTimelineTone } from "~/components/tracking-badge";
 import { shipmentTrackingEvents } from "~/db/schema";
 import { isOrderFulfilledInShopify, isShipped, type OrderStatus } from "~/domain/order-status";
-import { requirePermission } from "~/domain/permissions";
+import { can as actorCan, requirePermission } from "~/domain/permissions";
 import { hasKey, makeT, useLocale, useT, type TFunction } from "~/i18n";
 import { localizeCode, localizeParams } from "~/i18n/localize";
 // Лише в loader (серверний код): у клієнтський бандл модуль зіставлення Nova Post не потрапляє.
@@ -52,7 +52,6 @@ import { loadPackingSummary } from "~/modules/packing/view.server";
 import { MANUALLY_CLOSABLE_ISSUE_CODES } from "~/modules/problems/categories";
 import { OVERRIDE_FIELDS, type OverrideField } from "~/modules/products/customs-overrides";
 import { loadVariantCustomsParts } from "~/modules/products/repository.server";
-import { REQUIRED_SHIPPER_FIELDS } from "~/modules/settings/schema";
 import { getSettings } from "~/modules/settings/settings.server";
 import { availableDocumentKinds } from "~/modules/shipments/documents.server";
 import {
@@ -64,9 +63,12 @@ import {
   createWaybill,
   isManualLink,
   linkWaybillManually,
+  missingShipperFields,
   reconcileShipment,
   type CreateWaybillResult,
 } from "~/modules/shipments/waybill.server";
+import { preflightWaybill } from "~/modules/shipments/preflight.server";
+import { WaybillPreflightPanel } from "~/components/waybill-preflight";
 import { isReissuable, reissueWaybill, type ReissueResult } from "~/modules/shipments/reissue.server";
 import { requestShopifyResync, shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import { loadShopifyPushState, resendOrderToShopify } from "~/modules/shopify-sync/sync.server";
@@ -238,6 +240,13 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const { order } = agg;
   // Етап 6: фінанси замовлення — лише власник (finance.view + роль owner); працівнику — null (не порожнє, §14.2).
   const finance = await financeFieldOrNull(ctx, () => loadOrderFinancePanel(ctx, orderId, { currency: new URL(request.url).searchParams.get("currency") }));
+  // «Перевірка перед створенням накладної» (лише читання, без звернення до перевізника) — коли накладної ще немає.
+  // Збій перевірки не ламає сторінку: панель просто не показується.
+  const hasActiveShipment = agg.shipments.some((s) => (ACTIVE_SHIPMENT_STATUSES as readonly string[]).includes(s.status));
+  const preflight =
+    !hasActiveShipment && order.status !== "cancelled" && actorCan(ctx.actor, "waybills.create")
+      ? await preflightWaybill(ctx, orderId).catch(() => null)
+      : null;
   const now = ctx.now().getTime();
   const carrier = ctx.carriers.getDefault();
   const packageNames = new Map(settings.packaging.packages.map((p) => [p.code, p.name]));
@@ -464,7 +473,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     /** Етап 5: картка «Пакування» (без даних покупця). */
     packing: packingSummary,
     /** Лише назви незаповнених полів відправника — без значень. */
-    missingShipperFields: REQUIRED_SHIPPER_FIELDS.filter((f) => !String(settings.shipper[f] ?? "").trim()),
+    missingShipperFields: missingShipperFields(settings),
+    /** Перевірка перед створенням накладної (null — є активна накладна, немає права або збій перевірки). */
+    preflight,
     /** Етап 6: «Фінанси замовлення» — лише власнику; працівнику null. */
     finance,
   };
@@ -2333,7 +2344,7 @@ function NoWaybill({ data }: { data: Data }) {
         tone="warning"
         title={t("order.waybill.blocked.shipper.title")}
         action={
-          can("settings.view") ? <Button to={href("settings")}>{t("order.waybill.blocked.shipper.link")}</Button> : undefined
+          can("settings.view") ? <Button to={href("settings?tab=sender")}>{t("order.waybill.blocked.shipper.link")}</Button> : undefined
         }
       >
         <p>
@@ -2444,6 +2455,7 @@ function NoWaybill({ data }: { data: Data }) {
       <Text tone="subdued">{t("order.waybill.none")}</Text>
       {fulfilledNotice}
       {setup}
+      {data.preflight ? <WaybillPreflightPanel preflight={data.preflight} canOpenSettings={can("settings.view")} /> : null}
       {next}
     </Stack>
   );

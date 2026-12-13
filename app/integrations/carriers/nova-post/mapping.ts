@@ -105,6 +105,8 @@ export interface NovaPostPartyBody {
   eoriCode?: string;
   ioss?: string;
   countryCode?: string;
+  /** Ідентифікатор відділення з довідника (GET /divisions → items[].id). */
+  divisionId?: number;
   divisionNumber?: string;
   addressParts?: NovaPostAddressParts;
   registrationAddressRecipient?: NovaPostRegistrationAddress;
@@ -435,8 +437,27 @@ interface PartyOptions {
   regionRequired: boolean;
 }
 
+/**
+ * Документований формат номера відділення для `divisionNumber` (приклади документації Nova Post: `32521/1`, `02/11`).
+ * Текст на кшталт «Відділення №5» номером не є: його не передаємо (інакше — відмова або чуже відділення), а просимо
+ * вибрати відділення з довідника (`divisionId`, рекомендований Nova Post ідентифікатор).
+ */
+export const NOVA_POST_DIVISION_NUMBER_PATTERN = /^\d{1,10}\/\d{1,10}$/;
+
+/** Пояснення для менеджера: відділення відправника задано текстом, який не є номером відділення Nova Post. */
+export const DIVISION_FROM_DIRECTORY =
+  "the sender branch is free text, not a Nova Post division number (format 32521/1): choose the branch from the Nova Post directory in Settings → Sender";
+
 function party(p: CarrierParty, path: "sender" | "recipient", problems: RequestProblems, opts: PartyOptions): NovaPostPartyBody {
+  const branchId = typeof p.branchId === "number" && Number.isInteger(p.branchId) && p.branchId > 0 ? p.branchId : null;
   const branch = (p.branchCode ?? "").trim();
+  let divisionNumber: string | undefined;
+  if (branchId === null && branch) {
+    if (NOVA_POST_DIVISION_NUMBER_PATTERN.test(branch)) divisionNumber = branch;
+    else problems.add(`${path}.divisionNumber`, DIVISION_FROM_DIRECTORY);
+  }
+  // Відділення (id з довідника або номер) АБО адреса: документація вимагає одне з них.
+  const atDivision = branchId !== null || branch !== "";
   return compact({
     name: text(p.name, `${path}.name`, problems, { required: true, max: 100 }),
     // Телефон — як є (E.164 після перевірки замовлення). Ліміт 50 — з переліку помилок API.
@@ -451,9 +472,10 @@ function party(p: CarrierParty, path: "sender" | "recipient", problems: RequestP
     eoriCode: text(p.eori, `${path}.eoriCode`, problems, { min: 3, max: 17 }),
     ioss: opts.ioss ? text(p.ioss, `${path}.ioss`, problems, { max: 12, pattern: /^[A-Za-z0-9]+$/ }) : undefined,
     countryCode: text((p.address.countryCode ?? "").toUpperCase(), `${path}.countryCode`, problems, { required: true, pattern: /^[A-Z]{2}$/ }),
-    // Відділення (divisionNumber, напр. "32521/1") АБО адреса: документація вимагає одне з двох.
-    divisionNumber: branch || undefined,
-    addressParts: branch ? undefined : addressParts(p.address, `${path}.addressParts`, problems, { regionRequired: opts.regionRequired }),
+    // Документація: divisionId (рекомендований ідентифікатор з GET /divisions) або divisionNumber ("32521/1") або адреса.
+    divisionId: branchId ?? undefined,
+    divisionNumber,
+    addressParts: atDivision ? undefined : addressParts(p.address, `${path}.addressParts`, problems, { regionRequired: opts.regionRequired }),
     registrationAddressRecipient:
       path === "recipient" && REGISTRATION_ADDRESS_COUNTRIES.has((p.address.countryCode ?? "").trim().toUpperCase())
         ? registrationAddress(p, problems)
@@ -682,6 +704,8 @@ const ERROR_FIELD_MAP: Readonly<Record<string, string>> = {
   "sender.addressparts.flat": "shipper.address2",
   payertype: "novaPost.payerType",
   payercontractnumber: "novaPost.payerContractNumber",
+  // Перелік помилок API: `"App\\Dictionary\\Domain\\Contract\\ContractEntity.number": "validation.exists"` — договору з таким номером немає.
+  "app\\dictionary\\domain\\contract\\contractentity.number": "novaPost.payerContractNumber",
   deliverytype: "novaPost.deliveryType",
 };
 

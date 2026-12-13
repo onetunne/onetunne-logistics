@@ -205,6 +205,11 @@ export class TestCarrierAdapter implements CarrierAdapter {
     }
   }
 
+  /** Сухий прогін: ті самі правила, що й у createShipment, без запису в sandbox-сховище. */
+  async validateShipmentRequest(req: CreateShipmentRequest): Promise<CarrierErrorDetail[]> {
+    return validateTestCarrierRequest(req);
+  }
+
   async findShipmentByReference(reference: string, opts?: CarrierCallOptions): Promise<LookupResult> {
     this.ensureNotAborted(opts);
     const rec = await this.guard("unavailable", "Test carrier lookup failed", () => this.store.findByReference(reference));

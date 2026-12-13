@@ -274,7 +274,9 @@ export function buildShipmentRequest(
         address2: s.address2 || null,
         ...streetParts(s.address1),
       },
-      branchCode: s.carrierBranch || null,
+      // Відділення з довідника перевізника (id) має перевагу над текстовим полем (номер у форматі перевізника).
+      branchId: s.senderDivision?.id ?? null,
+      branchCode: s.senderDivision ? s.senderDivision.number || null : s.carrierBranch || null,
       taxId: isOrganizationSender(s) ? s.taxId || null : null,
       eori: s.eori || null,
       ioss: s.ioss || null,

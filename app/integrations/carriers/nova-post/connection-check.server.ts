@@ -9,6 +9,7 @@
 import { CarrierError } from "../types";
 import { buildCalculationRequest, type CalculationInput } from "./calculations";
 import { NovaPostClient, type FetchLike } from "./client.server";
+import { NOVA_POST_DIVISION_NUMBER_PATTERN } from "./mapping";
 
 export interface CheckServiceRow {
   deliveryType: string | null;
@@ -42,7 +43,8 @@ export interface NovaPostConnectionCheck {
 export interface ConnectionCheckInput {
   apiKey: string;
   baseUrl: string;
-  sender: { countryCode: string; city: string; postalCode: string; divisionNumber: string; companyTin: string; companyName: string };
+  /** divisionId — відділення з довідника (має перевагу); divisionNumber — лише у форматі Nova Post (32521/1). */
+  sender: { countryCode: string; city: string; postalCode: string; divisionId?: number | null; divisionNumber: string; companyTin: string; companyName: string };
   payerType: "Sender" | "Recipient" | "ThirdPerson";
   payerContractNumber: string;
   fetch?: FetchLike;
@@ -89,11 +91,15 @@ export async function checkNovaPostConnection(input: ConnectionCheckInput): Prom
   }
 
   const s = input.sender;
+  const divisionId = s.divisionId ?? null;
+  const divisionNumber = divisionId === null && NOVA_POST_DIVISION_NUMBER_PATTERN.test(s.divisionNumber.trim()) ? s.divisionNumber.trim() : null;
+  const atDivision = divisionId !== null || divisionNumber !== null;
   const base: CalculationInput = {
     senderCountry: s.countryCode || "UA",
-    senderCity: s.divisionNumber ? null : s.city || "Київ",
-    senderPostCode: s.divisionNumber ? null : s.postalCode || "01001",
-    senderDivisionNumber: s.divisionNumber || null,
+    senderCity: atDivision ? null : s.city || "Київ",
+    senderPostCode: atDivision ? null : s.postalCode || "01001",
+    senderDivisionId: divisionId,
+    senderDivisionNumber: divisionNumber,
     ...SAMPLE_RECIPIENT,
     parcels: [SAMPLE_PARCEL],
     payerType: "Sender",
