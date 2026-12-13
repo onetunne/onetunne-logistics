@@ -8,6 +8,7 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { messengerLinks } from "~/db/schema";
+import { NOTIFICATION_TYPES } from "~/modules/messenger/constants";
 import { makeT } from "~/i18n";
 import type { CoreDeps } from "~/modules/messenger/core.server";
 import { processInbound } from "~/modules/messenger/core.server";
@@ -49,13 +50,14 @@ describe("bot screen «🔔 Сповіщення» (n)", () => {
   const owner = (e: Parameters<typeof envelope>[1]) => processInbound(deps, envelope(OWNER_CHAT, e));
   const staff = (e: Parameters<typeof envelope>[1]) => processInbound(deps, envelope(STAFF_CHAT, e));
 
-  it("owner: 10 toggles (all ✅ by default) and the report-time button; staff: 7 toggles, no finance / critical types, no report", async () => {
+  it("owner: a toggle per type (all ✅ by default except picking cards) and the report-time button; staff: 8 toggles, no finance / critical types, no report", async () => {
     const o = await owner(ev.command("notifications"));
     expect(o.outcome).toBe("ok");
     const ob = buttonsOf(o.actions);
     const oToggles = ob.filter((b) => b.callback?.startsWith("n:t:"));
-    expect(oToggles).toHaveLength(10);
-    expect(oToggles.every((b) => b.text.startsWith("✅ "))).toBe(true);
+    expect(oToggles).toHaveLength(NOTIFICATION_TYPES.length);
+    // Картки комплектації — працівникам складу; власнику типово вимкнено (може ввімкнути).
+    expect(oToggles.filter((b) => !b.text.startsWith("✅ ")).map((b) => b.callback)).toEqual(["n:t:picking_card"]);
     expect(ob.some((b) => b.callback === "n:time")).toBe(true);
     expect(joined(o.actions)).toContain("Щоденний фінансовий звіт");
     expect(joined(o.actions)).toContain("21:00, за сьогодні");
@@ -63,7 +65,7 @@ describe("bot screen «🔔 Сповіщення» (n)", () => {
     const s = await staff(ev.text("🔔 Сповіщення"));
     const sToggles = buttonsOf(s.actions).filter((b) => b.callback?.startsWith("n:t:"));
     expect(sToggles.map((b) => b.callback)).toEqual(
-      ["new_order", "address_problem", "waybill_error", "delivery_delay", "parcel_returned", "low_stock", "production_ready"].map((t) => `n:t:${t}`),
+      ["new_order", "address_problem", "waybill_error", "delivery_delay", "parcel_returned", "low_stock", "production_ready", "picking_card"].map((t) => `n:t:${t}`),
     );
     expect(buttonsOf(s.actions).some((b) => b.callback === "n:time")).toBe(false);
     expect(joined(s.actions)).not.toContain("фінансовий звіт");

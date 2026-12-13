@@ -60,6 +60,30 @@ function samples(): { [K in OutboxKind]: OutboxPayloads[K] } {
     refund: { ...order(), refundId: U(), amount: "25.50", currency: "EUR" },
     daily_finance_report: { date: "2026-12-01", day: "today", time: "21:00", slotAt: kyivMoment("2026-12-01", "21:00").toISOString(), currency: "UAH", data: REPORT_DATA },
     system_error: { source: "job", jobId: U(), jobType: "finance.sync_order", attempts: 6 },
+    picking_card: {
+      ...order(),
+      priority: 1,
+      items: [{ lineId: U(), title: "Bugel G4 <black> & co", variant: "BMW F30 / Black", sku: "OT-BG-BLK", quantity: 2, imageUrl: "https://cdn.shopify.com/s/files/1/demo/bugel.jpg" }],
+      kit: [{ name: "Mounting kit", quantity: 1 }],
+      box: { name: "Box 44×14×7", code: "BOX-44" },
+      notes: ["customer_note", "high_priority"],
+      test: false,
+    },
+    problem_alert: { issueId: U(), code: "MONITOR_NO_WAYBILL", ...order(), priority: 2, level: 1, change: "new", value: 30, threshold: 24, integration: null },
+    daily_ops_report: {
+      day: "2026-12-01",
+      builtAt: kyivMoment("2026-12-01", "20:00").toISOString(),
+      newPaid: 3,
+      noWaybill: 1,
+      notHandedOver: 2,
+      inTransit: 4,
+      customs: 1,
+      delivered: 2,
+      returned: 0,
+      packedToday: 3,
+      problems: { critical: 0, high: 1, normal: 2, low: 0 },
+      integrationErrors: 0,
+    },
     action_result: { operationId: U(), bulkKind: "waybills.create", status: "completed", total: 5, done: 5, alreadyExists: 0, skipped: 0, failed: 0 },
     link_event: { linkId: U(), role: "staff", event: "linked" },
   };
@@ -78,8 +102,8 @@ describe("who receives what (types.ts)", () => {
 
   it("visible types by role and permission; low stock / production need warehouse.view", () => {
     expect(visibleNotificationTypes(OWNER)).toEqual([...NOTIFICATION_TYPES]);
-    expect(visibleNotificationTypes(STAFF)).toEqual(["new_order", "address_problem", "waybill_error", "delivery_delay", "parcel_returned", "low_stock", "production_ready"]);
-    expect(visibleNotificationTypes(NO_WAREHOUSE)).toEqual(["new_order", "address_problem", "waybill_error", "delivery_delay", "parcel_returned"]);
+    expect(visibleNotificationTypes(STAFF)).toEqual(["new_order", "address_problem", "waybill_error", "delivery_delay", "parcel_returned", "low_stock", "production_ready", "picking_card"]);
+    expect(visibleNotificationTypes(NO_WAREHOUSE)).toEqual(["new_order", "address_problem", "waybill_error", "delivery_delay", "parcel_returned", "picking_card"]);
     expect(visibleNotificationTypes(INACTIVE)).toEqual([]);
     for (const t of NOTIFICATION_TYPES) {
       const r = NOTIFICATION_RULES[t];
@@ -90,7 +114,8 @@ describe("who receives what (types.ts)", () => {
   });
 
   it("effective settings: the link's values over the role defaults; a type the actor cannot receive is always off", () => {
-    expect(effectivePrefs(PREFS, OWNER).enabled).toEqual(Object.fromEntries(NOTIFICATION_TYPES.map((t) => [t, true])));
+    // Власнику типово все, крім карток комплектації (їх отримують працівники складу; власник може ввімкнути).
+    expect(effectivePrefs(PREFS, OWNER).enabled).toEqual(Object.fromEntries(NOTIFICATION_TYPES.map((t) => [t, t !== "picking_card"])));
     const staff = effectivePrefs({ ...PREFS, enabled: { new_order: false, refund: true } }, STAFF);
     expect(staff.enabled.new_order).toBe(false);
     expect(staff.enabled.refund).toBe(false);
@@ -98,10 +123,10 @@ describe("who receives what (types.ts)", () => {
     expect(typeEnabledFor({ ...PREFS, enabled: { system_error: true } }, FORGED, "system_error")).toBe(false);
   });
 
-  it("one source — one type (the daily report has no source: it is scheduled)", () => {
+  it("one source — one type (the daily reports have no source: they are scheduled)", () => {
     const types = NOTIFICATION_SOURCES.map(typeForSource);
     expect(new Set(types).size).toBe(NOTIFICATION_SOURCES.length);
-    expect([...types, "daily_finance_report"].sort()).toEqual([...NOTIFICATION_TYPES].sort());
+    expect([...types, "daily_finance_report", "daily_ops_report"].sort()).toEqual([...NOTIFICATION_TYPES].sort());
   });
 });
 

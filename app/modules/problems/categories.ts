@@ -1,3 +1,4 @@
+import { isMonitoringCode } from "~/modules/monitoring/codes";
 import { issueCategory } from "~/modules/validation/categories";
 import { ISSUE_CODES, type IssueCode } from "~/modules/validation/types";
 
@@ -7,14 +8,15 @@ import { ISSUE_CODES, type IssueCode } from "~/modules/validation/types";
  * тут додано лише "other" для кодів, яких валідатор ще не знає. Решта коду (фільтри SQL, лічильники)
  * користується лише `problemCategory`.
  */
-export const PROBLEM_CATEGORIES = ["address", "phone", "contact", "customs", "carrier", "shopify", "delivery", "warehouse", "other"] as const;
+export const PROBLEM_CATEGORIES = ["address", "phone", "contact", "customs", "carrier", "shopify", "delivery", "warehouse", "system", "other"] as const;
 export type ProblemCategory = (typeof PROBLEM_CATEGORIES)[number];
 
 /**
  * Хто створив проблему: перевірка даних, сервіс накладних (перевізник), синхронізація Shopify, відстеження,
- * склад (пакування — modules/packing/lifecycle.server.ts).
+ * склад (пакування — modules/packing/lifecycle.server.ts; комплектація — повідомлення працівника), контроль доставки й
+ * інтеграцій (детектор modules/monitoring).
  */
-export const PROBLEM_SOURCES = ["validation", "carrier", "shopify", "tracking", "warehouse"] as const;
+export const PROBLEM_SOURCES = ["validation", "carrier", "shopify", "tracking", "warehouse", "monitoring"] as const;
 export type ProblemSource = (typeof PROBLEM_SOURCES)[number];
 
 export function isProblemCategory(value: unknown): value is ProblemCategory {
@@ -50,6 +52,8 @@ export const TRACKING_CODES: readonly string[] = ["DELIVERY_PROBLEM", "CARRIER_S
 export const WAREHOUSE_CODES: readonly string[] = ISSUE_CODES.filter((c) => issueCategory(c) === "warehouse");
 
 export function problemSource(code: string): ProblemSource {
+  // Контроль доставки й інтеграцій (детектор modules/monitoring) — раніше за префікси (DELIVERY_REFUSED, PARCEL_* тощо).
+  if (isMonitoringCode(code)) return "monitoring";
   if (TRACKING_CODES.includes(code)) return "tracking";
   if (WAREHOUSE_CODES.includes(code)) return "warehouse";
   if (code.startsWith("CARRIER_")) return "carrier";

@@ -127,6 +127,33 @@ const messages: MessageModule = {
     "issue.SHOPIFY_FULFILLMENT_FAILED.title": "Трек-номер не передано в Shopify",
     "issue.SHOPIFY_FULFILLMENT_FAILED.help":
       "Посилку передано перевізнику, але виконання з трек-номером у Shopify не створено після кількох спроб ({message}). Перевірте дозволи застосунку (write_merchant_managed_fulfillment_orders) і повторіть на сторінці «Синхронізація Shopify».",
+    "issue.MONITOR_NO_WAYBILL.title": "Оплачене без накладної",
+    "issue.MONITOR_NO_WAYBILL.help":
+      "Замовлення оплачене {hours} год тому, а активної накладної немає (поріг — {threshold} год). Перевірте дані й створіть накладну або позначте причину.",
+    "issue.MONITOR_NOT_HANDED_OVER.title": "Накладна є, посилку не відправлено",
+    "issue.MONITOR_NOT_HANDED_OVER.help":
+      "Накладну створено {hours} год тому, але перевізник ще не прийняв посилку (поріг — {threshold} год). Перевірте, чи посилку запаковано й передано.",
+    "issue.MONITOR_CUSTOMS_STUCK.title": "Довго на митниці",
+    "issue.MONITOR_CUSTOMS_STUCK.help":
+      "Посилка на митниці {days} дн. (поріг — {threshold} дн.). Перевірте статус у кабінеті перевізника; можливо, митниця чекає документів від одержувача.",
+    "issue.MONITOR_TRACKING_STALE.title": "Статус не змінюється",
+    "issue.MONITOR_TRACKING_STALE.help":
+      "Статус відстеження не змінювався {days} дн. (поріг — {threshold} дн.). Перевірте відправлення в кабінеті перевізника.",
+    "issue.MONITOR_DELIVERY_OVERDUE.title": "Перевищено термін доставки",
+    "issue.MONITOR_DELIVERY_OVERDUE.help":
+      "Посилка в дорозі {days} дн., очікуваний термін — {threshold} дн. Перевірте відправлення в кабінеті перевізника.",
+    "issue.DELIVERY_REFUSED.title": "Одержувач відмовився",
+    "issue.DELIVERY_REFUSED.help":
+      "{carrier} повідомляє про відмову від посилки (код {code}). Зв’яжіться з клієнтом і вирішіть: повторна доставка чи повернення.",
+    "issue.PARCEL_RETURNING.title": "Посилка повертається",
+    "issue.PARCEL_RETURNING.help":
+      "{carrier} повертає посилку відправнику (код {code}). Простежте повернення й оформіть його в розділі «Повернення».",
+    "issue.PARCEL_LOST.title": "Посилку втрачено",
+    "issue.PARCEL_LOST.help":
+      "{carrier} підтвердив втрату посилки (код {code}). Зверніться до перевізника щодо компенсації й вирішіть, чи надсилати замовлення повторно.",
+    "issue.INTEGRATION_ERROR.title": "Помилка інтеграції",
+    "issue.INTEGRATION_ERROR.help":
+      "Повторювані помилки інтеграції «{integration}»: {count} за останні {hours} год (остання — {lastAt}). Перевірте підключення в «Налаштуваннях».",
     "issue.DELIVERY_PROBLEM.title": "Проблема з доставкою",
     "issue.DELIVERY_PROBLEM.help":
       "{carrier} повідомляє: «{status}» (код {code}). Перевірте відправлення в кабінеті перевізника та за потреби зв’яжіться з клієнтом.",
@@ -302,6 +329,33 @@ const messages: MessageModule = {
     "issue.SHOPIFY_FULFILLMENT_FAILED.title": "Tracking number not sent to Shopify",
     "issue.SHOPIFY_FULFILLMENT_FAILED.help":
       "The parcel was handed to the carrier, but a Shopify fulfillment with the tracking number was not created after several attempts ({message}). Check the app permissions (write_merchant_managed_fulfillment_orders) and retry on the “Shopify sync” page.",
+    "issue.MONITOR_NO_WAYBILL.title": "Paid, no waybill",
+    "issue.MONITOR_NO_WAYBILL.help":
+      "The order was paid {hours} h ago and has no active waybill (threshold — {threshold} h). Check the data and create a waybill or note the reason.",
+    "issue.MONITOR_NOT_HANDED_OVER.title": "Waybill created, parcel not sent",
+    "issue.MONITOR_NOT_HANDED_OVER.help":
+      "The waybill was created {hours} h ago, but the carrier has not accepted the parcel yet (threshold — {threshold} h). Check that the parcel is packed and handed over.",
+    "issue.MONITOR_CUSTOMS_STUCK.title": "Stuck in customs",
+    "issue.MONITOR_CUSTOMS_STUCK.help":
+      "The parcel has been in customs for {days} days (threshold — {threshold} days). Check the status in the carrier account; customs may be waiting for documents from the recipient.",
+    "issue.MONITOR_TRACKING_STALE.title": "Status not changing",
+    "issue.MONITOR_TRACKING_STALE.help":
+      "The tracking status has not changed for {days} days (threshold — {threshold} days). Check the shipment in the carrier account.",
+    "issue.MONITOR_DELIVERY_OVERDUE.title": "Delivery time exceeded",
+    "issue.MONITOR_DELIVERY_OVERDUE.help":
+      "The parcel has been on the way for {days} days; the expected time is {threshold} days. Check the shipment in the carrier account.",
+    "issue.DELIVERY_REFUSED.title": "Recipient refused",
+    "issue.DELIVERY_REFUSED.help":
+      "{carrier} reports that the parcel was refused (code {code}). Contact the customer and decide: redelivery or return.",
+    "issue.PARCEL_RETURNING.title": "Parcel is being returned",
+    "issue.PARCEL_RETURNING.help":
+      "{carrier} is returning the parcel to the sender (code {code}). Follow the return and record it in «Returns».",
+    "issue.PARCEL_LOST.title": "Parcel lost",
+    "issue.PARCEL_LOST.help":
+      "{carrier} confirmed that the parcel is lost (code {code}). Contact the carrier about compensation and decide whether to resend the order.",
+    "issue.INTEGRATION_ERROR.title": "Integration error",
+    "issue.INTEGRATION_ERROR.help":
+      "Repeated errors of the «{integration}» integration: {count} in the last {hours} h (last — {lastAt}). Check the connection in «Settings».",
     "issue.DELIVERY_PROBLEM.title": "Delivery problem",
     "issue.DELIVERY_PROBLEM.help":
       "{carrier} reports: “{status}” (code {code}). Check the shipment in the carrier portal and contact the customer if needed.",

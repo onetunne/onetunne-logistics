@@ -4,6 +4,7 @@ import { issues, orders } from "~/db/schema";
 import type { OrderStatus } from "~/domain/order-status";
 import { requirePermission } from "~/domain/permissions";
 import { DomainError } from "~/lib/errors";
+import { MONITORING_ISSUE_CODES } from "~/modules/monitoring/codes";
 import { dismissIssue } from "~/modules/orders/workflow.server";
 import type { ServiceContext } from "~/server/types";
 import {
@@ -106,7 +107,10 @@ function categoryCondition(category: ProblemCategory): SQL {
 function sourceCondition(source: ProblemSource): SQL {
   const tracking = [...TRACKING_CODES];
   const warehouse = [...WAREHOUSE_CODES];
+  const monitoring = [...MONITORING_ISSUE_CODES];
   switch (source) {
+    case "monitoring":
+      return inArray(issues.code, monitoring);
     case "tracking":
       return inArray(issues.code, tracking);
     case "warehouse":
@@ -119,7 +123,7 @@ function sourceCondition(source: ProblemSource): SQL {
       return and(
         notLike(issues.code, "CARRIER\\_%"),
         notLike(issues.code, "SHOPIFY\\_%"),
-        notInArray(issues.code, [...tracking, ...warehouse]),
+        notInArray(issues.code, [...tracking, ...warehouse, ...monitoring]),
       )!;
   }
 }

@@ -99,6 +99,88 @@ export const ACTION_RESULT_PAYLOAD = z
   .strict();
 export const LINK_EVENT_PAYLOAD = z.object({ linkId: uuid, role: z.enum(["owner", "staff"]), event: z.literal("linked") }).strict();
 
+// ---------------------------------------------------------------------------------------------------------------
+// 2026-12: комплектація, центр проблем, щоденний звіт власнику
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Межі картки комплектації (Telegram: ≤ 10 фото в повідомленні-альбомі; підпис фото ≤ 1024 символи). */
+export const PICKING_CARD_LIMITS = { items: 30, photos: 10, kit: 20, text: 200 } as const;
+/** Фото товару — лише https (CDN Shopify; Telegram завантажує сам за адресою). */
+const imageUrl = z
+  .string()
+  .max(1000)
+  .regex(/^https:\/\/[^\s"<>]+$/);
+const catalogText = z.string().min(1).max(PICKING_CARD_LIMITS.text).regex(/^[^\u0000-\u001f\u007f]+$/);
+/** Позиція до збору: дані каталогу (назва, варіант, артикул, фото), не покупця. */
+export const PICKING_CARD_ITEM = z
+  .object({
+    lineId: uuid,
+    title: catalogText,
+    /** Варіант (модель / колір / розмір) як у Shopify, напр. «BMW F30 / Чорний». */
+    variant: catalogText.nullable(),
+    sku: z.string().max(80).nullable(),
+    quantity: z.number().int().min(1).max(10_000),
+    imageUrl: imageUrl.nullable(),
+  })
+  .strict();
+/** Примітки картки — лише коди (текст коментаря покупця сюди НЕ потрапляє: лише ознака й кнопка «Показати» за запитом). */
+export const PICKING_NOTE_CODES = ["customer_note", "urgent", "high_priority", "box_by_weight_only", "no_box_fits", "shopify_lines_pending"] as const;
+export const PICKING_CARD_PAYLOAD = z
+  .object({
+    ...orderRef,
+    priority: z.union([z.literal(0), z.literal(1), z.literal(2)]),
+    items: z.array(PICKING_CARD_ITEM).min(1).max(PICKING_CARD_LIMITS.items),
+    /** Комплектація з шаблонів (матеріали, вкладки): назва й кількість. */
+    kit: z
+      .array(z.object({ name: catalogText, quantity: z.number().int().min(1).max(10_000) }).strict())
+      .max(PICKING_CARD_LIMITS.kit),
+    /** Рекомендована коробка (матеріал складу) або null — не визначено. */
+    box: z.object({ name: catalogText, code: z.string().max(40).nullable() }).strict().nullable(),
+    notes: z.array(z.enum(PICKING_NOTE_CODES)).max(PICKING_NOTE_CODES.length),
+    test: z.boolean(),
+  })
+  .strict();
+
+/** Що сталося з проблемою з часу попереднього сповіщення. */
+export const PROBLEM_ALERT_CHANGES = ["new", "worse", "repeat"] as const;
+export const PROBLEM_ALERT_PAYLOAD = z
+  .object({
+    issueId: uuid,
+    code: issueCode,
+    /** null — проблема без замовлення (помилка інтеграції). */
+    orderId: uuid.nullable(),
+    orderNumber: orderNumber.nullable(),
+    country,
+    priority: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
+    level: z.number().int().min(0).max(9),
+    change: z.enum(PROBLEM_ALERT_CHANGES),
+    /** Значення умови (год або дн. — за кодом) і поріг; null — не застосовується. */
+    value: count.nullable(),
+    threshold: count.nullable(),
+    /** Інтеграція для INTEGRATION_ERROR ("shopify" | "carrier" | "telegram"), інакше null. */
+    integration: z.enum(["shopify", "carrier", "telegram"]).nullable(),
+  })
+  .strict();
+
+/** Щоденний короткий звіт власнику: лише кількості (без сум і персональних даних). */
+export const DAILY_OPS_REPORT_PAYLOAD = z
+  .object({
+    /** День звіту (за Києвом) і момент побудови. */
+    day: isoDate,
+    builtAt: z.string().datetime(),
+    newPaid: count,
+    noWaybill: count,
+    notHandedOver: count,
+    inTransit: count,
+    customs: count,
+    delivered: count,
+    returned: count,
+    packedToday: count,
+    problems: z.object({ critical: count, high: count, normal: count, low: count }).strict(),
+    integrationErrors: count,
+  })
+  .strict();
+
 export const OUTBOX_PAYLOADS = {
   new_order: NEW_ORDER_PAYLOAD,
   address_problem: ADDRESS_PROBLEM_PAYLOAD,
@@ -110,6 +192,9 @@ export const OUTBOX_PAYLOADS = {
   refund: REFUND_PAYLOAD,
   daily_finance_report: DAILY_REPORT_PAYLOAD,
   system_error: SYSTEM_ERROR_PAYLOAD,
+  picking_card: PICKING_CARD_PAYLOAD,
+  problem_alert: PROBLEM_ALERT_PAYLOAD,
+  daily_ops_report: DAILY_OPS_REPORT_PAYLOAD,
   action_result: ACTION_RESULT_PAYLOAD,
   link_event: LINK_EVENT_PAYLOAD,
 } as const satisfies Record<OutboxKind, z.ZodType>;
@@ -127,6 +212,9 @@ export type DailyReportPayload = OutboxPayloads["daily_finance_report"];
 export type SystemErrorPayload = OutboxPayloads["system_error"];
 export type ActionResultPayload = OutboxPayloads["action_result"];
 export type LinkEventPayload = OutboxPayloads["link_event"];
+export type PickingCardPayload = OutboxPayloads["picking_card"];
+export type ProblemAlertPayload = OutboxPayloads["problem_alert"];
+export type DailyOpsReportPayload = OutboxPayloads["daily_ops_report"];
 
 /** Розбір збереженого payload виду; недійсний → null. */
 export function parsePayload<K extends OutboxKind>(kind: K, payload: unknown): OutboxPayloads[K] | null {

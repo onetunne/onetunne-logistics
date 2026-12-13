@@ -52,6 +52,10 @@ import botNotify from "./messages/bot-notify";
 import telegramPage from "./messages/telegram-page";
 import shopifyStore from "./messages/shopify-store";
 import settingsTabs from "./messages/settings-tabs";
+// Пріоритети власника: комплектація в Telegram, контроль доставки, навігація (6 основних розділів + «Інше»).
+import botPicking from "./messages/bot-picking";
+import monitoring from "./messages/monitoring";
+import appNav from "./messages/app-nav";
 
 export * from "./types";
 
@@ -105,6 +109,9 @@ export const MESSAGE_MODULES: Record<string, MessageModule> = {
   telegramPage,
   shopifyStore,
   settingsTabs,
+  botPicking,
+  monitoring,
+  appNav,
 };
 
 function merge(locale: Locale): Messages {

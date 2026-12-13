@@ -56,8 +56,8 @@ function homeReply(req: BotRequest, extra: OutAction[] = []): BotReply {
   }));
   const rows: OutButton[][] = [];
   for (let i = 0; i < toggles.length; i += 2) rows.push(toggles.slice(i, i + 2));
-  if (ownsReport(req)) rows.push([{ text: t("bot.notify.reportButton"), callback: TIME }]);
-  rows.push([menuButton(t)]);
+  // Час звіту — в одному рядку з «Меню»: типів у власника 13 (7 рядків перемикачів), разом ≤ maxButtonRows (8).
+  rows.push(ownsReport(req) ? [{ text: t("bot.notify.reportButton"), callback: TIME }, menuButton(t)] : [menuButton(t)]);
   const reply = respond(req, card(t("bot.notify.title"), lines), rows, note("n.m"));
   return { actions: [...extra, ...reply.actions], journal: reply.journal };
 }

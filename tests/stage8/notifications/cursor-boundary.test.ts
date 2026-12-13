@@ -198,8 +198,12 @@ describe("D1: a notification cursor never stalls on events that share one timest
     }
     expected.system = 2 * N;
 
-    expect(Object.keys(expected).sort()).toEqual([...NOTIFICATION_SOURCES].sort());
+    // Джерела, що ще не мають подій (заглушки спільної основи): пакет, що реалізує джерело, прибирає його звідси й додає
+    // власні події в expected (комплектація — picking, контроль доставки — monitoring).
+    const PENDING_SOURCES = new Set<string>(["picking", "monitoring"]);
+    expect(Object.keys(expected).sort()).toEqual(NOTIFICATION_SOURCES.filter((s) => !PENDING_SOURCES.has(s)).sort());
     for (const source of NOTIFICATION_SOURCES) {
+      if (PENDING_SOURCES.has(source)) continue;
       const scan = await scanSource(db, source, plus(at, 2 * MIN_MS), 3);
       expect(scan.initialized, source).toBe(false);
       expect(new Set(scan.events.map((e) => e.dedupeKey)).size, source).toBe(expected[source]);

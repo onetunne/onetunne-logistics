@@ -27,6 +27,8 @@ const PERMISSION_FOR_KEY: Record<SettingsKey, Permission> = {
   warehouse: "settings.manage",
   // Етап 8: політика Telegram-бота (персональні дані, працівники) — лише власник.
   telegram: "settings.manage",
+  // Контроль доставки (пороги центру проблем і сповіщень власнику) — лише власник.
+  monitoring: "settings.manage",
   // Етап 6: фінанси — лише власник (finance.manage + роль owner; docs/stage6-design.md §5.2, §14.1).
   finance: "finance.manage",
 };

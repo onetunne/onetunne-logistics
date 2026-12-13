@@ -229,6 +229,51 @@ export const telegramSchema = z.object({
   allowStaff: z.boolean().default(true),
 });
 
+/**
+ * Контроль доставки й проблемних замовлень (центр «Проблеми», сповіщення власнику в Telegram). Початкові пороги — від
+ * власника (2026-12): оплачене без накладної > 24 год; накладна без передачі > 48 год; митниця > 3 дн.; статус без змін
+ * > 3 дн. Очікуваний термін доставки власник не задавав → null (перевірка лише за датою перевізника або винятком).
+ * Винятки — для країни та/або перевізника (порожнє поле — будь-яка/будь-який; null у порогу — як загальний поріг).
+ */
+export const MONITORING_THRESHOLD_LIMITS = {
+  noWaybillHours: { min: 1, max: 720 },
+  notHandedOverHours: { min: 1, max: 720 },
+  customsDays: { min: 1, max: 60 },
+  staleDays: { min: 1, max: 60 },
+  deliveryDays: { min: 1, max: 120 },
+} as const;
+const thresholdField = (k: keyof typeof MONITORING_THRESHOLD_LIMITS) =>
+  z.number().int().min(MONITORING_THRESHOLD_LIMITS[k].min).max(MONITORING_THRESHOLD_LIMITS[k].max);
+export const MONITORING_MAX_OVERRIDES = 50;
+export const monitoringOverrideSchema = z.object({
+  /** ISO 3166-1 alpha-2; "" — будь-яка країна. */
+  countryCode: z.union([z.literal(""), z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/)]).default(""),
+  /** Код перевізника (carrier_code накладної, напр. "nova_post"); "" — будь-який. */
+  carrierCode: z.union([z.literal(""), z.string().trim().regex(/^[a-z0-9_]{1,40}$/)]).default(""),
+  noWaybillHours: thresholdField("noWaybillHours").nullable().default(null),
+  notHandedOverHours: thresholdField("notHandedOverHours").nullable().default(null),
+  customsDays: thresholdField("customsDays").nullable().default(null),
+  staleDays: thresholdField("staleDays").nullable().default(null),
+  deliveryDays: thresholdField("deliveryDays").nullable().default(null),
+});
+export const monitoringSchema = z.object({
+  /** Головний вимикач детектора (false — нові проблеми контролю не створюються; відкриті лишаються). */
+  enabled: z.boolean().default(true),
+  noWaybillHours: thresholdField("noWaybillHours").default(24),
+  notHandedOverHours: thresholdField("notHandedOverHours").default(48),
+  customsDays: thresholdField("customsDays").default(3),
+  staleDays: thresholdField("staleDays").default(3),
+  /** Очікуваний термін доставки від передачі перевізнику, днів; null — не задано (лише дата перевізника, якщо є). */
+  deliveryDays: thresholdField("deliveryDays").nullable().default(null),
+  overrides: z.array(monitoringOverrideSchema).max(MONITORING_MAX_OVERRIDES).default([]),
+  /** Повторне сповіщення власнику про ту саму відкриту проблему без погіршення — не частіше, ніж раз на N год. */
+  renotifyHours: z.number().int().min(1).max(168).default(24),
+  /** Щоденний короткий звіт власнику в Telegram (час — як у щоденного звіту бота, налаштування прив'язки). */
+  dailyReport: z.boolean().default(true),
+});
+export type MonitoringSettings = z.infer<typeof monitoringSchema>;
+export type MonitoringOverride = z.infer<typeof monitoringOverrideSchema>;
+
 /** Одиниці числових метаполів габаритів (тип `dimension` несе одиницю сам). */
 export const SHOPIFY_DIMENSION_UNITS = ["mm", "cm", "m", "in"] as const;
 const metafieldIdent = z
@@ -445,6 +490,7 @@ export const settingsSchemas = {
   warehouse: warehouseSchema,
   telegram: telegramSchema,
   finance: financeSchema,
+  monitoring: monitoringSchema,
 } as const;
 
 export type SettingsKey = keyof typeof settingsSchemas;
@@ -500,6 +546,7 @@ export const DEFAULT_SETTINGS: AllSettings = {
   },
   telegram: { enabled: true, personalData: "on_request", allowStaff: true },
   finance: financeSchema.parse({}),
+  monitoring: monitoringSchema.parse({}),
 };
 
 /** Перелік обов'язкових полів відправника для створення накладної. */

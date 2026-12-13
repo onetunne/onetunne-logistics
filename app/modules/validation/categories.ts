@@ -5,7 +5,7 @@ import type { IssueCode } from "./types";
  * Таблиця вичерпна: новий код у ISSUE_CODES без категорії не пройде перевірку типів.
  */
 
-export const ISSUE_CATEGORIES = ["address", "phone", "contact", "customs", "carrier", "shopify", "delivery", "warehouse"] as const;
+export const ISSUE_CATEGORIES = ["address", "phone", "contact", "customs", "carrier", "shopify", "delivery", "warehouse", "system"] as const;
 export type IssueCategory = (typeof ISSUE_CATEGORIES)[number];
 
 const CATEGORY_BY_CODE = {
@@ -64,6 +64,20 @@ const CATEGORY_BY_CODE = {
   // Склад: попередження пакування (розібрати скасовану посилку, перевірити посилку, передану без «Запаковано»)
   ORDER_CANCELLED_AFTER_PACKING: "warehouse",
   PACKING_SKIPPED_AT_HANDOVER: "warehouse",
+  // Комплектація (повідомлення працівника)
+  PICKING_ITEM_MISSING: "warehouse",
+  PICKING_PROBLEM: "warehouse",
+  // Контроль доставки
+  MONITOR_NO_WAYBILL: "delivery",
+  MONITOR_NOT_HANDED_OVER: "delivery",
+  MONITOR_CUSTOMS_STUCK: "delivery",
+  MONITOR_TRACKING_STALE: "delivery",
+  MONITOR_DELIVERY_OVERDUE: "delivery",
+  DELIVERY_REFUSED: "delivery",
+  PARCEL_RETURNING: "delivery",
+  PARCEL_LOST: "delivery",
+  // Інтеграції (без замовлення)
+  INTEGRATION_ERROR: "system",
 } as const satisfies Record<IssueCode, IssueCategory>;
 
 /** Категорія проблеми за кодом (чиста функція). */

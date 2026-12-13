@@ -33,6 +33,7 @@ export interface NotificationTypeRule {
 
 const ALL_ROLES_ON: Readonly<Record<Role, boolean>> = { owner: true, staff: true };
 const OWNER_ON: Readonly<Record<Role, boolean>> = { owner: true, staff: false };
+const STAFF_ON: Readonly<Record<Role, boolean>> = { owner: false, staff: true };
 
 /** Правила типів (порядок перемикачів — NOTIFICATION_TYPES). */
 export const NOTIFICATION_RULES: Readonly<Record<NotificationType, NotificationTypeRule>> = {
@@ -109,6 +110,36 @@ export const NOTIFICATION_RULES: Readonly<Record<NotificationType, NotificationT
     defaults: OWNER_ON,
     amounts: false,
     icon: "🛑",
+  },
+  // Картка комплектації: працівникам складу (packing.perform) типово увімкнено; власнику — вимкнено (може ввімкнути).
+  picking_card: {
+    type: "picking_card",
+    source: "picking",
+    audience: "staff",
+    requiredPermission: "packing.perform",
+    defaults: STAFF_ON,
+    amounts: false,
+    icon: "📦",
+  },
+  // Зведення проблем центру контролю — лише власнику (повтор лише при погіршенні або за інтервалом monitoring.renotifyHours).
+  problem_alert: {
+    type: "problem_alert",
+    source: "monitoring",
+    audience: "owner",
+    requiredPermission: "problems.view",
+    defaults: OWNER_ON,
+    amounts: false,
+    icon: "🚨",
+  },
+  // Щоденний короткий звіт (замовлення, накладні, доставка, проблеми; без сум) — лише власнику.
+  daily_ops_report: {
+    type: "daily_ops_report",
+    source: "daily",
+    audience: "owner",
+    requiredPermission: "orders.view",
+    defaults: OWNER_ON,
+    amounts: false,
+    icon: "🗓️",
   },
 };
 

@@ -438,7 +438,8 @@ describe("my notifications", () => {
     const data = await load();
     const n = data.notifications!;
     expect(n.types.map((x) => x.type)).toEqual([...NOTIFICATION_TYPES]);
-    expect(n.types.every((x) => x.enabled)).toBe(true);
+    // Власнику типово все, крім карток комплектації (їх отримують працівники складу).
+    expect(n.types.filter((x) => !x.enabled).map((x) => x.type)).toEqual(["picking_card"]);
     expect(n.report).toEqual({ time: "21:00", day: "today" });
 
     const fields: Record<string, string> = { intent: "savePrefs", linkId: n.linkId, expectedVersion: String(n.version), dailyReportTime: "08:30", dailyReportDay: "yesterday" };
@@ -463,8 +464,8 @@ describe("my notifications", () => {
     const n = (await load()).notifications!;
     const types = n.types.map((x) => x.type);
     expect(types).not.toEqual(expect.arrayContaining(["refund"]));
-    for (const ownerOnly of ["refund", "daily_finance_report", "system_error"]) expect(types).not.toContain(ownerOnly);
-    expect(types).toEqual(["new_order", "address_problem", "waybill_error", "delivery_delay", "parcel_returned", "low_stock", "production_ready"]);
+    for (const ownerOnly of ["refund", "daily_finance_report", "system_error", "problem_alert", "daily_ops_report"]) expect(types).not.toContain(ownerOnly);
+    expect(types).toEqual(["new_order", "address_problem", "waybill_error", "delivery_delay", "parcel_returned", "low_stock", "production_ready", "picking_card"]);
     expect(n.report).toBeNull();
     as(FORGED_STAFF);
     expect((await load()).notifications?.types.map((x) => x.type)).toEqual(types);

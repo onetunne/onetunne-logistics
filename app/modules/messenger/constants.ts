@@ -89,6 +89,12 @@ export const NOTIFICATION_TYPES = [
   "refund",
   "daily_finance_report",
   "system_error",
+  // 2026-12 (пріоритети власника): картка комплектації працівнику (нове оплачене замовлення — фото, товари, коробка,
+  // кнопки «Взяти / Зібрано / Запаковано / Немає товару / Проблема»), зведення проблем власнику (центр «Проблеми»,
+  // повтор лише при погіршенні або за інтервалом) і щоденний короткий звіт власнику (без сум).
+  "picking_card",
+  "problem_alert",
+  "daily_ops_report",
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
@@ -110,6 +116,9 @@ export const NOTIFICATION_SOURCES = [
   "production",
   "refunds",
   "system",
+  // 2026-12: нові оплачені замовлення для комплектації (картка працівнику) і проблеми центру контролю (власнику).
+  "picking",
+  "monitoring",
 ] as const;
 export type NotificationSource = (typeof NOTIFICATION_SOURCES)[number];
 

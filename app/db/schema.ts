@@ -134,6 +134,9 @@ const updatedAt = () => timestamp("updated_at", { withTimezone: true }).notNull(
 // Enums
 // ---------------------------------------------------------------------------
 
+/** SQL-список значень для CHECK: `in ('a', 'b')` (значення — константи коду, не ввід користувача). */
+const inList = (values: readonly string[]) => sql.raw(`(${values.map((v) => `'${v.replace(/'/g, "''")}'`).join(", ")})`);
+
 export const orderStatusEnum = pgEnum("order_status", [
   "paid",
   "awaiting_review",
@@ -604,6 +607,18 @@ export const issues = pgTable(
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
     resolvedBy: text("resolved_by"),
     resolution: text("resolution"),
+    /**
+     * Центр проблем: пріоритет 0 — низький, 1 — звичайний, 2 — високий, 3 — критичний (ISSUE_PRIORITIES). Коди перевірки
+     * даних — за серйозністю; контроль доставки — детектор (рівень погіршення піднімає пріоритет).
+     */
+    priority: smallint("priority").notNull().default(1),
+    /** Рівень погіршення умови контролю (1 — поріг перевищено, 2 — удвічі, 3 — утричі й більше); 0 — не застосовується. */
+    level: smallint("level").notNull().default(0),
+    /** Коли детектор контролю востаннє підтвердив умову (відкриті проблеми контролю доставки й інтеграцій). */
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    /** Коли власнику востаннє надіслано сповіщення про цю проблему і з яким рівнем (повтор — лише при погіршенні / за інтервалом). */
+    notifiedAt: timestamp("notified_at", { withTimezone: true }),
+    notifiedLevel: smallint("notified_level"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -611,6 +626,41 @@ export const issues = pgTable(
     uniqueIndex("issues_open_fingerprint_uq").on(t.fingerprint).where(sql`${t.status} = 'open'`),
     index("issues_order_idx").on(t.orderId),
     index("issues_status_idx").on(t.status),
+    index("issues_status_priority_idx").on(t.status, t.priority),
+    check("issues_priority_chk", sql`${t.priority} between 0 and 3`),
+    check("issues_level_chk", sql`${t.level} between 0 and 9`),
+  ],
+);
+
+/**
+ * Історія проблеми (центр проблем): виявлено, погіршилось, покращилось, сповіщено власника, вирішено вручну / автоматично,
+ * знову відкрито, приховано, коментар. Без персональних даних: параметри — коди, кількості, тривалості; примітка — текст
+ * працівника / власника (обрізаний, маскований логером при записі), НЕ потрапляє в audit_log і журнали бота.
+ */
+export const ISSUE_EVENT_TYPES = ["opened", "worsened", "improved", "notified", "resolved", "auto_resolved", "reopened", "dismissed", "comment"] as const;
+export type IssueEventType = (typeof ISSUE_EVENT_TYPES)[number];
+
+export const issueEvents = pgTable(
+  "issue_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    issueId: uuid("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    /** Замовлення проблеми (копія для вибірки історії замовлення); null — проблема без замовлення (інтеграції). */
+    orderId: uuid("order_id"),
+    type: text("type", { enum: ISSUE_EVENT_TYPES }).notNull(),
+    actorId: text("actor_id"),
+    actorName: text("actor_name"),
+    params: jsonb("params").$type<Record<string, string | number | boolean | null>>().notNull().default({}),
+    note: text("note"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("issue_events_issue_idx").on(t.issueId, t.createdAt),
+    index("issue_events_order_idx").on(t.orderId, t.createdAt),
+    check("issue_events_type_chk", sql`${t.type} in ${inList(ISSUE_EVENT_TYPES)}`),
+    check("issue_events_note_chk", sql`${t.note} is null or char_length(${t.note}) <= 500`),
   ],
 );
 
@@ -890,8 +940,6 @@ export type ProductionBatchStatus = (typeof PRODUCTION_BATCH_STATUSES)[number];
 export const PACKING_STATUSES = ["queued", "in_progress", "packed", "cancelled"] as const;
 export type PackingStatus = (typeof PACKING_STATUSES)[number];
 
-/** SQL-список значень для CHECK: `in ('a', 'b')` (значення — константи коду, не ввід користувача). */
-const inList = (values: readonly string[]) => sql.raw(`(${values.map((v) => `'${v.replace(/'/g, "''")}'`).join(", ")})`);
 
 /** Пакувальні матеріали й комплектуючі: коробки (внутрішні габарити, макс. вага, тара), наклейки, інструкції, болти… */
 export const packagingMaterials = pgTable(
@@ -1121,6 +1169,13 @@ export const orderPacking = pgTable(
     startedBy: text("started_by"),
     startedByName: text("started_by_name"),
     startedAt: timestamp("started_at", { withTimezone: true }),
+    /**
+     * Комплектацію (збір усіх товарів) підтверджено — хто й коли (Telegram або застосунок). Окремо від «Запаковано»:
+     * працівник спершу збирає товари, потім пакує. Скидається разом із пакуванням («Розпакувати» лишає).
+     */
+    pickedBy: text("picked_by"),
+    pickedByName: text("picked_by_name"),
+    pickedAt: timestamp("picked_at", { withTimezone: true }),
     packedBy: text("packed_by"),
     packedByName: text("packed_by_name"),
     packedAt: timestamp("packed_at", { withTimezone: true }),

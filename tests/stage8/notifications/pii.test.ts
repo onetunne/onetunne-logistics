@@ -115,7 +115,10 @@ describe("notifications carry no personal data (§5.6)", () => {
   it("every kind was produced and sent (uk to the owner, en to the staff member)", async () => {
     const rows = await env.handle.db.select().from(messengerOutbox);
     const sentKinds = new Set(rows.filter((r) => r.status === "sent").map((r) => r.kind));
-    expect([...sentKinds].sort()).toEqual([...OUTBOX_KINDS].sort());
+    // Види, джерела яких — ще заглушки спільної основи: пакет, що реалізує вид, прибирає його звідси (і має показати тут,
+    // що його повідомлення без персональних даних).
+    const PENDING_KINDS = new Set<string>(["picking_card", "problem_alert", "daily_ops_report"]);
+    expect([...sentKinds].sort()).toEqual(OUTBOX_KINDS.filter((k) => !PENDING_KINDS.has(k)).sort());
     expect(rows.filter((r) => r.status !== "sent").map((r) => [r.kind, r.status, r.errorCode])).toEqual([]);
     expect(sentHtml(transport, OWNER_CHAT).length).toBeGreaterThan(5);
     expect(sentHtml(transport, STAFF_CHAT).length).toBeGreaterThan(3);

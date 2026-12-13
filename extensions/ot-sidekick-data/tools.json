@@ -105,6 +105,7 @@
             "shopify",
             "delivery",
             "warehouse",
+            "system",
             "other"
           ]
         },
@@ -115,7 +116,8 @@
             "carrier",
             "shopify",
             "tracking",
-            "warehouse"
+            "warehouse",
+            "monitoring"
           ]
         },
         "severity": {

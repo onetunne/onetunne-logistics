@@ -46,6 +46,9 @@ const messages: MessageModule = {
     "bot.notify.type.refund": "Повернення коштів покупцям",
     "bot.notify.type.daily_finance_report": "Щоденний фінансовий звіт",
     "bot.notify.type.system_error": "Критичні помилки й проблеми з API",
+    "bot.notify.type.picking_card": "Картки комплектації нових замовлень",
+    "bot.notify.type.problem_alert": "Проблемні замовлення (контроль доставки)",
+    "bot.notify.type.daily_ops_report": "Щоденний короткий звіт",
 
     "bot.notify.msg.more": "… та ще {count}",
     "bot.notify.msg.new_order.one": "🆕 Нове замовлення",
@@ -151,6 +154,9 @@ const messages: MessageModule = {
     "bot.notify.type.refund": "Customer refunds",
     "bot.notify.type.daily_finance_report": "Daily finance report",
     "bot.notify.type.system_error": "Critical errors and API problems",
+    "bot.notify.type.picking_card": "Picking cards for new orders",
+    "bot.notify.type.problem_alert": "Problem orders (delivery control)",
+    "bot.notify.type.daily_ops_report": "Daily short report",
 
     "bot.notify.msg.more": "… and {count} more",
     "bot.notify.msg.new_order.one": "🆕 New order",

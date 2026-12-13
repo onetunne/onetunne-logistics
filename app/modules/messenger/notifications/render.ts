@@ -38,7 +38,12 @@ import type {
   RefundPayload,
   SystemErrorPayload,
   WaybillErrorPayload,
+  PickingCardPayload,
+  ProblemAlertPayload,
+  DailyOpsReportPayload,
 } from "./payloads";
+import { renderPickingCard } from "./render-picking";
+import { renderDailyOpsReport, renderProblemAlerts } from "./render-monitoring";
 import { kyivClock } from "./time";
 
 /** Рядків переліку в одному повідомленні; решта — «… та ще N». */
@@ -57,6 +62,8 @@ export const GROUPABLE_KINDS: ReadonlySet<OutboxKind> = new Set<OutboxKind>([
   "production_ready",
   "refund",
   "system_error",
+  // Зведення проблем: усі нові / погіршені / повторні проблеми проходу — одне повідомлення власнику.
+  "problem_alert",
 ]);
 
 export interface RenderContext {
@@ -70,6 +77,11 @@ export interface RenderContext {
 export interface RenderedNotification {
   html: string;
   buttons?: OutButton[][];
+  /**
+   * Фото перед повідомленням (картка комплектації: фото товарів Shopify за https-адресою, Telegram завантажує сам).
+   * Відправник надсилає їх ДО тексту; фото, яке канал не прийняв, не зупиняє повідомлення (текст надсилається завжди).
+   */
+  photos?: Array<{ url: string; caption: string }>;
 }
 
 const button = (text: string, callback: string): OutButton => ({ text, callback });
@@ -360,6 +372,12 @@ export function renderNotification<K extends OutboxKind>(kind: K, payloads: Read
       return renderActionResult(t, l, items[0] as ActionResultPayload);
     case "link_event":
       return renderLinkEvent(t, items[0] as LinkEventPayload, ctx.linkLabels);
+    case "picking_card":
+      return renderPickingCard(t, l, items[0] as PickingCardPayload);
+    case "problem_alert":
+      return renderProblemAlerts(t, l, items as ProblemAlertPayload[]);
+    case "daily_ops_report":
+      return renderDailyOpsReport(t, l, items[0] as DailyOpsReportPayload);
     default: {
       throw new Error(`messenger: unknown outbox kind ${String(kind)}`);
     }

@@ -1,6 +1,6 @@
 /**
  * Етап 8 (S8-0): міграція 0015 (таблиці messenger_*) — docs/stage8-design.md §4.
- * - остання міграція — 0015 після 0014; створює лише таблиці бота (старі таблиці не змінює);
+ * - міграція 0015 — після 0014; створює лише таблиці бота (старі таблиці не змінює);
  * - застосовується після 0000–0014, повторний запуск нічого не робить;
  * - CHECK-обмеження й індекси працюють як контракт: формат actor_id і адреси чату, одна активна прив'язка на чат і на
  *   користувача, один чинний код, дедуплікація update_id, кінцевий стан підтвердження ⇔ finished_at, ключ черги.
@@ -175,10 +175,11 @@ async function scenario(x: Exec): Promise<void> {
 }
 
 describe("migration 0015 (stage 8): files", () => {
-  it("0015_stage8_messenger is the latest migration, after 0014, and only creates the messenger tables", () => {
+  it("0015_stage8_messenger follows 0014 and only creates the messenger tables", () => {
     const entries = journalEntries();
-    const e15 = entries.at(-1)!;
-    const e14 = entries.at(-2)!;
+    const i15 = entries.findIndex((e) => e.tag === "0015_stage8_messenger");
+    const e15 = entries[i15]!;
+    const e14 = entries[i15 - 1]!;
     expect(e15).toMatchObject({ idx: 15, tag: "0015_stage8_messenger" });
     expect(e14.tag).toBe("0014_stage7_sidekick");
     expect(e15.when).toBeGreaterThan(e14.when);

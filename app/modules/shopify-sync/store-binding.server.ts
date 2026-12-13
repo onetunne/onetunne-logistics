@@ -54,6 +54,7 @@ export const STORE_DATA_TABLES = [
   "order_line_items",
   "order_changes",
   "issues",
+  "issue_events",
   "shipments",
   "shipment_events",
   "shipment_tracking_events",

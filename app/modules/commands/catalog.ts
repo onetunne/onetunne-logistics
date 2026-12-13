@@ -48,9 +48,9 @@ import {
 // ---------------------------------------------------------------------------------------------------------------
 
 /** = PROBLEM_CATEGORIES (modules/problems/categories.ts). */
-export const PROBLEM_CATEGORY_CODES = ["address", "phone", "contact", "customs", "carrier", "shopify", "delivery", "warehouse", "other"] as const;
+export const PROBLEM_CATEGORY_CODES = ["address", "phone", "contact", "customs", "carrier", "shopify", "delivery", "warehouse", "system", "other"] as const;
 /** = PROBLEM_SOURCES (modules/problems/categories.ts). */
-export const PROBLEM_SOURCE_CODES = ["validation", "carrier", "shopify", "tracking", "warehouse"] as const;
+export const PROBLEM_SOURCE_CODES = ["validation", "carrier", "shopify", "tracking", "warehouse", "monitoring"] as const;
 /** = QUEUE_TABS (modules/packing/queue-filters.ts). */
 export const PACKING_QUEUE_TAB_CODES = ["queue", "waybill_created", "awaiting_picking", "packed", "needs_waybill"] as const;
 /** = PACKING_STATUSES (db/schema.ts). */

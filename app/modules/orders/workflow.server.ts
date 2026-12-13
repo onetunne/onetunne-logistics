@@ -10,6 +10,8 @@ import { writeAudit } from "~/modules/audit/audit.server";
 import { getSetting, getSettings } from "~/modules/settings/settings.server";
 import { MANUALLY_CLOSABLE_ISSUE_CODES } from "~/modules/problems/categories";
 import { PACKING_ISSUE_CODES } from "~/modules/packing/lifecycle.server";
+import { PICKING_ISSUE_CODES } from "~/modules/packing/constants";
+import { MONITORING_ISSUE_CODES } from "~/modules/monitoring/codes";
 import { issueFingerprint, validateOrder, type ValidationOptions } from "~/modules/validation";
 import {
   SHIPPING_FIELDS,
@@ -35,7 +37,7 @@ import {
  * Проблеми сервісів без префікса CARRIER_/SHOPIFY_, які повторна перевірка даних не закриває: попередження складу
  * (пакування). Тип гарантує, що кожен код пакування зареєстровано в ISSUE_CODES (категорія, тексти, «Проблеми»).
  */
-const SERVICE_ISSUE_CODES: IssueCode[] = [...PACKING_ISSUE_CODES];
+const SERVICE_ISSUE_CODES: IssueCode[] = [...PACKING_ISSUE_CODES, ...PICKING_ISSUE_CODES, ...MONITORING_ISSUE_CODES];
 
 /** Статуси, у яких на етапі 1 дозволено перевірку та редагування даних (до створення накладної). */
 export const VALIDATABLE_STATUSES: readonly OrderStatus[] = ["paid", "awaiting_review", "needs_correction"];

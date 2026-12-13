@@ -53,6 +53,8 @@ import { categoryCodeFilter } from "~/modules/problems/categories";
 import { NOTIFICATION_SOURCES, type NotificationSource, type OutboxKind } from "../constants";
 import type { ActionResultPayload } from "./payloads";
 import { delayHours } from "./render";
+import { scanMonitoring } from "./source-monitoring.server";
+import { scanPicking } from "./source-picking.server";
 import { kyivClock } from "./time";
 
 /** Перекриття вікна: рядок, закомічений до 10 хв пізніше за момент своєї події, не губиться. */
@@ -624,6 +626,8 @@ export const SOURCE_SCANNERS: Readonly<Record<NotificationSource, (db: DbOrTx, w
   production: scanProduction,
   refunds: scanRefunds,
   system: scanSystem,
+  picking: scanPicking,
+  monitoring: scanMonitoring,
 };
 
 // ---------------------------------------------------------------------------------------------------------------

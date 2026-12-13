@@ -12,6 +12,28 @@ export type PackingQueueStatus = (typeof PACKING_QUEUE_STATUSES)[number];
 /** Статуси, з яких можна почати (або продовжити) комплектацію. */
 export const STARTABLE_STATUSES = ["waybill_created", "awaiting_picking"] as const satisfies readonly OrderStatus[];
 
+/**
+ * Комплектація ДО накладної (власник, 2026-12): працівник отримує оплачене замовлення одразу (Telegram / застосунок),
+ * збирає й пакує його, а накладну створюють потім — з фактичною коробкою й вагою. Статус замовлення до накладної не
+ * змінюється (стан комплектації — у order_packing); після створення накладної замовлення переходить до «Очікує
+ * комплектації» або одразу до «Запаковано» (shipments → advancePackingAfterWaybill).
+ */
+export const PRE_WAYBILL_PICKING_STATUSES = ["paid", "awaiting_review", "needs_correction"] as const satisfies readonly OrderStatus[];
+
+/** Повідомлення працівника під час комплектації (Telegram / застосунок) — коди «Проблеми», категорія «Склад». */
+export const PICKING_ISSUE_CODES = ["PICKING_ITEM_MISSING", "PICKING_PROBLEM"] as const;
+
+/** Причини «Інша проблема» комплектації (коди; коментар — окремо, обрізаний, без персональних даних у журналах). */
+export const PICKING_PROBLEM_REASONS = ["damaged", "wrong_item", "no_packaging", "other"] as const;
+export type PickingProblemReason = (typeof PICKING_PROBLEM_REASONS)[number];
+
+export function isPickingProblemReason(value: unknown): value is PickingProblemReason {
+  return typeof value === "string" && (PICKING_PROBLEM_REASONS as readonly string[]).includes(value);
+}
+
+/** Коментар працівника до проблеми комплектації — символів. */
+export const MAX_PICKING_NOTE_LENGTH = 300;
+
 /** Вкладка «Потрібна накладна»: перевірені замовлення без активної накладної. */
 export const NEEDS_WAYBILL_STATUSES = ["awaiting_review"] as const satisfies readonly OrderStatus[];
 
