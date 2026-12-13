@@ -648,5 +648,15 @@ Shopify»**. Нічого з цього (ні читання, ні картку,
 3) Render → `SCOPES` = `write_orders,read_products,read_inventory,read_all_orders` → Save; 4) «Порівняти з Shopify» —
 має з'явитися зелена позначка `read_all_orders`; 5) «Запустити повну синхронізацію» з потрібної дати.
 
+**`write_merchant_managed_fulfillment_orders`** (передача трек-номера в Shopify після фактичної передачі посилки
+перевізнику; без нього завдання `shopify.fulfill_shipment` завершується проблемою SHOPIFY_FULFILLMENT_FAILED, клієнту
+нічого не надсилається — `tracking.notifyCustomer = false` за замовчуванням). Додано в `shopify.app.main.toml` (грудень
+2026) разом із `read_all_orders`; `write_shipping` (тарифи Checkout) і `write_inventory` (передача залишків) НЕ додано —
+ці функції власник лишив вимкненими. Порядок: 1) `shopify app deploy --config main` (нова версія БЕЗ активації) →
+Dev Dashboard → Versions → **Release**; 2) в адмінці магазину підтвердити нові дозволи; 3) Render → `SCOPES` =
+`write_orders,read_products,read_inventory,read_all_orders,write_merchant_managed_fulfillment_orders` → Save (ЛИШЕ після
+кроку 2: дозвіл у `SCOPES`, якого магазин не надав, змушує обмін токена повторюватися на кожен запит);
+4) «Магазин Shopify» → «Порівняти з Shopify» — зелена позначка біля дозволу.
+
 Перевірено лише автотестами (PGlite і PostgreSQL, імітація Admin API: `tests/stage2/store-*.test.ts`); на справжньому
 Shopify і основному магазині — НЕ перевірено.
