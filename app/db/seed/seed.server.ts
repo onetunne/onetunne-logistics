@@ -62,6 +62,7 @@ import {
   inventoryBalances,
   inventoryConflicts,
   inventoryMovements,
+  issueEvents,
   issues,
   jobs,
   kitTemplateCollections,
@@ -473,6 +474,8 @@ export const DEMO_RESET_TABLES = [
   shipmentEvents,
   shipments,
   sandboxCarrierShipments,
+  // Центр проблем (2026-12): історія посилається на проблему — спершу вона.
+  issueEvents,
   issues,
   orderChanges,
   orderLineItems,

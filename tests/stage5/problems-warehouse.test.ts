@@ -9,6 +9,7 @@ import type { TrackingSnapshot } from "~/integrations/carriers/types";
 import { DICTIONARIES } from "~/i18n";
 import { validateOrderById } from "~/modules/orders/workflow.server";
 import { ORDER_CANCELLED_AFTER_PACKING, PACKING_ISSUE_CODES, PACKING_SKIPPED_AT_HANDOVER } from "~/modules/packing/lifecycle.server";
+import { PICKING_ISSUE_CODES } from "~/modules/packing/constants";
 import { startPacking } from "~/modules/packing/packing.server";
 import {
   PROBLEM_CATEGORIES,
@@ -142,8 +143,9 @@ describe("packing warning codes: category and source", () => {
       expect(problemCategory(code), code).toBe("warehouse");
       expect(problemSource(code), code).toBe("warehouse");
     }
-    // Категорія «Склад» — рівно коди пакування (без дублювання переліку в коді «Проблем»).
-    expect([...WAREHOUSE_CODES].sort()).toEqual([...PACKING_ISSUE_CODES].sort());
+    // Категорія «Склад» — рівно коди пакування й комплектації (без дублювання переліку в коді «Проблем»).
+    expect([...WAREHOUSE_CODES].sort()).toEqual([...PACKING_ISSUE_CODES, ...PICKING_ISSUE_CODES].sort());
+    for (const code of PICKING_ISSUE_CODES) expect(problemCategory(code), code).toBe("warehouse");
     expect(ISSUE_CATEGORIES).toContain("warehouse");
     expect(PROBLEM_CATEGORIES).toContain("warehouse");
     expect(PROBLEM_SOURCES).toContain("warehouse");
