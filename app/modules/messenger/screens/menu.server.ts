@@ -21,6 +21,7 @@ export const MENU_SECTIONS = [
   { ns: NS.picking, labelKey: "bot.menu.picking" },
   { ns: NS.orders, labelKey: "bot.menu.orders" },
   { ns: NS.waybills, labelKey: "bot.menu.waybills" },
+  { ns: NS.problems, labelKey: "bot.menu.problems" },
   { ns: NS.stock, labelKey: "bot.menu.stock" },
   { ns: NS.finance, labelKey: "bot.menu.finance" },
   { ns: NS.notify, labelKey: "bot.menu.notify" },
