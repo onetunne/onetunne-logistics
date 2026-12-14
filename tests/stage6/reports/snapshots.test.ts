@@ -9,15 +9,15 @@
  * - валюта поза валютами показу / неповний період / майбутній період — відмова; працівник і підроблений працівник — 403;
  * - зміна валюти звітності НЕ переписує знімків закритого місяця;
  * - журнал: finance.snapshot_saved без сум; історія змін — report_snapshot.
- * Усі дані вигадані. PGlite; TEST_DATABASE_URL — PostgreSQL.
+ * Усі дані вигадані. PGlite; TEST_DATABASE_URL — PostgreSQL. Годинник файлу — 2-ге число поточного місяця (FILE_NOW).
  */
 import { randomUUID } from "node:crypto";
 import { and, asc, eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { demoCalendar, type DemoCalendar } from "~/db/seed/demo-finance.server";
 import * as schema from "~/db/schema";
 import { ForbiddenError, type Actor } from "~/domain/permissions";
-import { addDays, monthEnd } from "~/lib/periods";
+import { addDays, businessDate, isoWeekStart, monthEnd, monthStart } from "~/lib/periods";
 import { createExpense } from "~/modules/expenses/expenses.server";
 import { canonicalJson, sha256Hex } from "~/modules/finance/core/snapshots.server";
 import { getFinanceSettings, saveFinanceSettings } from "~/modules/finance/core/settings.server";
@@ -40,14 +40,26 @@ import { createFinanceDemoEnv } from "../demo/helpers";
 
 const FORGED: Actor = { ...STAFF, id: "forged-snap", permissions: new Set([...STAFF.permissions, "finance.view", "finance.manage"]) };
 
+/**
+ * Годинник файлу (лише Date; now() PGlite іде за ним): 2-ге число поточного місяця за Києвом, 09:00 UTC. Демо-дані
+ * відносні до «сьогодні»: з 6-го числа в місяці, що триває, уже є визнані демо-замовлення, усі попередні (прогноз
+ * доставки й пакування), тож «Факт» прибутку місяця — «—» (§2.6) і Δ «Факт» — «—», а не −сума (R6-23 падав 6–31 числа).
+ * Місяць — поточний, а не сталий: на справжньому PostgreSQL generated_at знімка — now() сервера (його не підмінити), і
+ * місяць, що триває під час формування (periodRunningAt), має бути тим самим.
+ */
+const FILE_NOW = new Date(`${addDays(monthStart(businessDate(new Date())), 1)}T09:00:00.000Z`);
+
 let env: TestEnv;
 let cal: DemoCalendar;
 beforeAll(async () => {
+  vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+  vi.setSystemTime(FILE_NOW);
   cal = demoCalendar(new Date());
   env = await createFinanceDemoEnv();
 }, 300_000);
 afterAll(async () => {
   await env?.close();
+  vi.useRealTimers();
 });
 const db = () => env.handle.db;
 const m1 = () => ({ from: cal.m1, to: monthEnd(cal.m1) });
@@ -92,7 +104,9 @@ describe("manual snapshot («Зберегти звіт»)", () => {
   it("refuses a currency outside the display currencies, an incomplete calendar period and a period that has not started", async () => {
     await expect(saveManualSnapshot(env.ctx(OWNER), { kind: "month", period: m1(), currency: "CHF" })).rejects.toMatchObject({ code: "financeReports.error.currency" });
     await expect(saveManualSnapshot(env.ctx(OWNER), { kind: "month", period: { from: cal.m1, to: addDays(cal.m1, 14) }, currency: "UAH" })).rejects.toMatchObject({ code: "financeReports.error.period" });
-    await expect(saveManualSnapshot(env.ctx(OWNER), { kind: "week", period: { from: cal.m1, to: addDays(cal.m1, 6) }, currency: "UAH" })).rejects.toMatchObject({ code: expect.stringMatching(/financeReports\.error\.(period|futurePeriod)/) });
+    // 7 днів з вівторка (у минулому місяці) — ніколи не ISO-тиждень; {m1, m1 + 6} був ним, коли m1 — понеділок (напр. 2027-02-01).
+    const tuesday = addDays(isoWeekStart(cal.m1), 8);
+    await expect(saveManualSnapshot(env.ctx(OWNER), { kind: "week", period: { from: tuesday, to: addDays(tuesday, 6) }, currency: "UAH" })).rejects.toMatchObject({ code: expect.stringMatching(/financeReports\.error\.(period|futurePeriod)/) });
     const next = { from: addDays(cal.today, 1), to: addDays(cal.today, 1) };
     await expect(saveManualSnapshot(env.ctx(OWNER), { kind: "day", period: next, currency: "UAH" })).rejects.toMatchObject({ code: "financeReports.error.futurePeriod" });
   });
@@ -142,13 +156,15 @@ describe("«Змінено після формування» — recomputation a
   });
 
   it("R6-23: a running period (this month) saved today, nothing posted → tomorrow still «unchanged» (forecast and stock value are as of the viewing day, not compared)", async () => {
-    // Сьогодні 12:00 за Києвом і завтра 12:00 — той самий місяць або вже наступний: обидва випадки — «триває під час формування».
+    // Сьогодні й завтра 09:00 UTC — 2-ге і 3-тє число (FILE_NOW): місяць «триває під час формування».
     const noon = (d: string) => new Date(`${d}T09:00:00Z`);
     const today = { ...env.ctx(OWNER), now: () => noon(cal.today) };
     const tomorrow = { ...env.ctx(OWNER), now: () => noon(addDays(cal.today, 1)) };
     const period = { from: cal.m0, to: monthEnd(cal.m0) };
     const saved = await saveManualSnapshot(today, { kind: "month", period, currency: "UAH" });
     const snap = await getReportSnapshot(today, saved.id);
+    // Передумова Δ «Факт» = −сума: у місяці ще немає визнаних замовлень (з попередніми «Факт» — «—», §2.6).
+    expect(snap!.data!.completeness.orders).toBe(0);
     const liveTomorrow = await buildLiveReport(tomorrow, { kind: "month", period, currency: "UAH" });
     // Передумова сценарію рецензента: «станом на сьогодні» справді інше (інакше тест нічого не перевіряв би).
     expect(reportDataSha256(liveTomorrow.data)).not.toBe(saved.dataSha256);
