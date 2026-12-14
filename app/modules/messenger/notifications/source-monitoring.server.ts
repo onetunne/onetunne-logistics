@@ -181,6 +181,12 @@ export async function markMonitoringNotified(db: DbOrTx, events: readonly Notifi
     if (p) due.set(p.issueId, p);
   }
   const items = [...due.values()];
+  if (items.length === 0) return 0;
+  // Лише проблеми, що ДОСІ чекають сповіщення (умова readDue): паралельний прохід (другий екземпляр під час розгортання)
+  // міг щойно позначити їх сам — тоді без другої події історії «сповіщено» і без відкату notified_level до нижчого рівня
+  // (інакше наступний прохід надіслав би «погіршилась» про рівень, про який власник уже отримав повідомлення).
+  const { renotifyHours } = await getSetting(db, "monitoring");
+  const interval = sql`make_interval(hours => ${renotifyHours}::int)`;
   let marked = 0;
   for (let i = 0; i < items.length; i += 500) {
     const chunk = items.slice(i, i + 500);
@@ -193,6 +199,7 @@ export async function markMonitoringNotified(db: DbOrTx, events: readonly Notifi
         update ${issues} as i set notified_at = ${ts(now)}, notified_level = v.level
         from (values ${values}) as v(id, level)
         where i.id = v.id and i.status = 'open'
+          and (i.notified_at is null or i.notified_level is null or i.notified_level < v.level or i.notified_at <= ${ts(now)} - ${interval})
         returning i.id, i.order_id, v.level`),
     );
     marked += rows.length;

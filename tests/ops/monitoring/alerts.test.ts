@@ -4,6 +4,8 @@
  * - нова проблема → один рядок черги лише власнику; повторний прохід — без дубля; позначка «сповіщено» й подія історії;
  * - погіршення → одразу; без змін → повтор лише через «Повторювати через» (renotifyHours); вирішена / прихована → нічого;
  * - збій між чергою й позначкою → повторний прохід не дублює рядок (той самий ключ);
+ * - два проходи одночасно (два екземпляри) → одна подія «сповіщено»; запізніла позначка з нижчим рівнем не відкочує
+ *   notified_level (наступний прохід не надсилає «погіршилась» про вже відомий рівень);
  * - один прохід → ОДНЕ повідомлення-зведення від найвищого пріоритету з кнопками «Відкрити проблеми» й картками замовлень;
  *   без персональних даних (вигадані ПД замовлення, номери накладних, трек-номери);
  * - помилки інтеграцій — не зведенням (канал — system_error); вимкнений контроль → лише повідомлення комплектації;
@@ -15,7 +17,7 @@ import { issueEvents, issues } from "~/db/schema";
 import { enqueueEvents, loadRecipients, recipientsForKind } from "~/modules/messenger/notifications/enqueue.server";
 import { OUTBOX_PAYLOADS, parsePayload } from "~/modules/messenger/notifications/payloads";
 import { ALERT_BUTTONS_PER_ROW } from "~/modules/messenger/notifications/render-monitoring";
-import { problemAlertDedupeKey, PROBLEM_ALERT_CODES } from "~/modules/messenger/notifications/source-monitoring.server";
+import { markMonitoringNotified, problemAlertDedupeKey, PROBLEM_ALERT_CODES } from "~/modules/messenger/notifications/source-monitoring.server";
 import { scanSource } from "~/modules/messenger/notifications/sources.server";
 import { dismissProblem, resolveProblem } from "~/modules/problems/actions.server";
 import { createTestEnv, OWNER, type TestEnv } from "../../helpers";
@@ -163,6 +165,48 @@ describe("owner problem alerts", () => {
     expect(await alertsOf(ownerLink)).toHaveLength(1);
     const [issue] = await env.handle.db.select().from(issues).where(eq(issues.code, "MONITOR_NO_WAYBILL"));
     expect(issue!.notifiedLevel).toBe(1);
+  });
+
+  it("two passes at once (two instances) mark the same alert once: one «notified» history event", async () => {
+    const o = await addOrder(env, { placedAt: at(T0, -25 * HOUR) });
+    await detect(env, T0);
+    const t1 = at(T0, MIN);
+    // Обидва проходи прочитали ту саму «нову» проблему (до позначки іншого) — той самий ключ черги.
+    const scanA = await scanSource(env.handle.db, "monitoring", t1);
+    const scanB = await scanSource(env.handle.db, "monitoring", at(t1, 1000));
+    expect(scanA.events).toHaveLength(1);
+    expect(scanB.events.map((e) => e.dedupeKey)).toEqual(scanA.events.map((e) => e.dedupeKey));
+    expect(await markMonitoringNotified(env.handle.db, scanA.events, t1)).toBe(1);
+    expect(await markMonitoringNotified(env.handle.db, scanB.events, at(t1, 1000))).toBe(0);
+    const issue = (await openIssue(env, o.id, "MONITOR_NO_WAYBILL"))!;
+    const events = await env.handle.db.select().from(issueEvents).where(eq(issueEvents.issueId, issue.id));
+    expect(events.filter((e) => e.type === "notified")).toHaveLength(1);
+  });
+
+  it("a late mark of a parallel pass with an older level does not roll the level back: no second message about the same level", async () => {
+    const o = await addOrder(env, { placedAt: at(T0, -25 * HOUR) });
+    await detect(env, T0);
+    const db = env.handle.db;
+    const t1 = at(T0, MIN);
+    const t2 = at(T0, 24 * HOUR + MIN);
+    const recipients = recipientsForKind("problem_alert", await loadRecipients(db, { mode: "demo", ownerIds: OWNER_IDS, deliverable: () => true, now: t1 }));
+    const shape = (events: Awaited<ReturnType<typeof scanSource>>["events"]) =>
+      events.map((e) => ({ level: (e.payload as { level: number }).level, change: (e.payload as { change: string }).change }));
+    // Прохід A прочитав «нову» рівня 1; детектор підняв рівень до 2; прохід B прочитав «нову» рівня 2; обидва — у черзі.
+    const scanA = await scanSource(db, "monitoring", t1);
+    await detect(env, at(T0, 24 * HOUR));
+    const scanB = await scanSource(db, "monitoring", t2);
+    expect(shape(scanA.events)).toEqual([{ level: 1, change: "new" }]);
+    expect(shape(scanB.events)).toEqual([{ level: 2, change: "new" }]);
+    expect(await enqueueEvents(db, scanA.events, recipients, t1)).toBe(1);
+    expect(await enqueueEvents(db, scanB.events, recipients, t2)).toBe(1);
+    // Позначки у зворотному порядку: B (рівень 2), потім запізніла A (рівень 1) — рівень не відкочується.
+    expect(await markMonitoringNotified(db, scanB.events, t2)).toBe(1);
+    expect(await markMonitoringNotified(db, scanA.events, at(t2, 1000))).toBe(0);
+    expect((await openIssue(env, o.id, "MONITOR_NO_WAYBILL"))!.notifiedLevel).toBe(2);
+    // Наступний прохід: про рівень 2 власник уже знає — без «погіршилась».
+    expect((await pass(env, "demo", at(t2, 2 * MIN), ONLY)).enqueued.monitoring).toBe(0);
+    expect(await alertsOf(ownerLink)).toHaveLength(2);
   });
 
   it("one pass → ONE grouped message ordered by priority, «Open problems» and order-card buttons, no personal data; integration errors are not alerted here", async () => {
