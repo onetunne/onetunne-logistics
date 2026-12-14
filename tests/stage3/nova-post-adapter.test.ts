@@ -536,7 +536,8 @@ describe("NovaPostAdapter.getTracking", () => {
     expect(snaps).toHaveLength(2);
     expect(snaps[0]).toEqual({
       waybillNumber: A,
-      status: "customs",
+      // 120 «Customs clearance completed» — оформлення завершене: посилка вже не «на митниці».
+      status: "in_transit",
       carrierStatusCode: "120",
       carrierStatusText: "Customs clearance completed",
       statusAt: new Date("2026-11-24T15:30:00Z"),
@@ -544,7 +545,7 @@ describe("NovaPostAdapter.getTracking", () => {
         { status: "created", code: "1", occurredAt: new Date("2026-11-20T09:00:00Z"), location: "Kyiv", description: "Shipment ID created" },
         { status: "in_transit", code: "5", occurredAt: new Date("2026-11-21T08:00:00Z"), location: "Kyiv", description: "Dispatched" },
         { status: "customs", code: "119", occurredAt: new Date("2026-11-23T10:00:00Z"), location: "Leipzig", description: "Customs clearance in progress" },
-        { status: "customs", code: "120", occurredAt: new Date("2026-11-24T15:30:00Z"), location: "Leipzig", description: "Customs clearance completed" },
+        { status: "in_transit", code: "120", occurredAt: new Date("2026-11-24T15:30:00Z"), location: "Leipzig", description: "Customs clearance completed" },
       ],
     });
     expect(snaps[1]).toMatchObject({ waybillNumber: B, status: "delivered", carrierStatusCode: "9", events: [{ code: "1" }, { code: "9", location: "Warszawa, Test 1" }] });
@@ -564,7 +565,7 @@ describe("NovaPostAdapter.getTracking", () => {
       return { status: 200, json: { currentStatus: [FULL_TRACKING.currentStatus[0]], historyOnlineTracking: [] } };
     });
     const snaps = await adapter.getTracking([B, A]);
-    expect(snaps.map((s) => [s.waybillNumber, s.status, s.events.length])).toEqual([[A, "customs", 0]]);
+    expect(snaps.map((s) => [s.waybillNumber, s.status, s.events.length])).toEqual([[A, "in_transit", 0]]);
     expect(api.apiCalls()).toHaveLength(3);
   });
 

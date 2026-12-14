@@ -555,28 +555,54 @@ describe("tracking status codes", () => {
     created: ["1"],
     cancelled: ["2"],
     accepted: ["4"],
-    in_transit: ["5", "6", "13", "16", "17", "19", "80", "81", "121"],
-    out_for_delivery: ["7", "8", "101", "110", "135", "149"],
-    delivered: ["9", "10", "11"],
-    customs: ["30", "31", "114", "115", "119", "120", "122", "125", "126", "127", "128", "134", "197", "198", "199"],
+    in_transit: ["5", "6", "13", "16", "17", "19", "31", "80", "81", "120", "121"],
+    out_for_delivery: ["7", "8", "101", "107", "110", "135", "149"],
+    delivered: ["9", "10", "11", "106"],
+    customs: ["30", "114", "115", "119", "122", "125", "126", "127", "128", "134", "197", "198", "199"],
     failed_attempt: ["111", "112"],
     lost: ["117"],
-    exception: ["99", "102", "103", "104", "105", "106", "113", "116", "118", "123", "130", "131", "132", "133", "138", "141", "144", "155"],
+    exception: ["99", "102", "103", "104", "105", "113", "116", "118", "123", "130", "131", "132", "133", "138", "141", "144", "155"],
     returned: [],
-    unknown: ["999"],
+    unknown: ["70", "999"],
   };
+  /**
+   * Переліки кодів з офіційної документації (api-portal.novapost.com, грудень 2026): FullTracking `currentStatus.statusCode`
+   * (= `historyOnlineTracking.code`) і таблиця «Tracking status codes» вебхуків (без 80/81, але з 70 і 107).
+   */
+  const DOC_FULL_TRACKING = [
+    "1", "2", "4", "5", "6", "7", "8", "9", "10", "11", "13", "16", "17", "19", "30", "31", "80", "81", "99", "101", "102",
+    "103", "104", "105", "106", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122",
+    "123", "125", "126", "127", "128", "130", "131", "132", "133", "134", "135", "138", "141", "144", "149", "155", "197",
+    "198", "199", "999",
+  ];
+  const DOC_WEBHOOKS = [...DOC_FULL_TRACKING.filter((c) => c !== "80" && c !== "81"), "70", "107"];
 
-  it("maps every documented code (58) exactly once", () => {
+  it("maps every documented code (FullTracking 58 + webhooks 70/107 = 60) exactly once", () => {
+    expect(DOC_FULL_TRACKING).toHaveLength(58);
+    expect(DOC_WEBHOOKS).toHaveLength(58);
+    const documented = [...new Set([...DOC_FULL_TRACKING, ...DOC_WEBHOOKS])].sort();
     const all = Object.values(EXPECTED).flat();
-    expect(all).toHaveLength(58);
-    expect(new Set(all).size).toBe(58);
-    expect([...NOVA_POST_DOCUMENTED_TRACKING_CODES].sort()).toEqual([...all].sort());
+    expect(all).toHaveLength(60);
+    expect(new Set(all).size).toBe(60);
+    expect([...all].sort()).toEqual(documented);
+    expect([...NOVA_POST_DOCUMENTED_TRACKING_CODES].sort()).toEqual(documented);
     for (const [status, codes] of Object.entries(EXPECTED)) {
       for (const code of codes) {
         expect(mapNovaPostTrackingCode(code), `code ${code}`).toBe(status);
         expect(NOVA_POST_TRACKING_CODES[code]).toBe(status);
       }
     }
+  });
+
+  it("customs means clearance in progress; issued (Light Return: 9, 10, 11, 106) means delivered; stage-6 return signals stay exceptions", () => {
+    // «Departed from customs terminal», «Customs clearance completed», «Sent to destination city after customs» — вже не митниця.
+    for (const code of ["31", "120", "121"]) expect(mapNovaPostTrackingCode(code), code).toBe("in_transit");
+    for (const code of ["30", "114", "115", "119", "198"]) expect(mapNovaPostTrackingCode(code), code).toBe("customs");
+    for (const code of ["9", "10", "11", "106"]) expect(mapNovaPostTrackingCode(code), code).toBe("delivered");
+    // Відмова / повернення — не фінальний стан (DELIVERY_REFUSED / PARCEL_RETURNING за кодом), утилізація — проблема.
+    for (const code of ["102", "103", "131", "132", "105", "155"]) expect(mapNovaPostTrackingCode(code), code).toBe("exception");
+    // Втрата — лише коли перевізник її підтвердив (117).
+    expect(Object.entries(NOVA_POST_TRACKING_CODES).filter(([, s]) => s === "lost").map(([c]) => c)).toEqual(["117"]);
   });
 
   it("accepts numeric codes and maps unknown/empty codes to unknown", () => {
@@ -607,6 +633,128 @@ describe("tracking status codes", () => {
     ]);
     // Дата без зони трактується як UTC (документація: ISO 8601, UTC).
     expect(snaps[0]!.events[0]!.occurredAt.toISOString()).toBe("2026-11-20T10:00:00.000Z");
+  });
+});
+
+/**
+ * Відповіді FullTracking у формі документації (усі поля — рядки; currentStatus — записи detailsTracking з eventStatus
+ * Now, historyOnlineTracking — без Future). Номери, місця й відділення вигадані. Назви подій (`event`) — з документованого
+ * переліку, але їхня відповідність кодам не документована: логіка застосунку читає лише `code` / `statusCode`.
+ */
+describe("documented FullTracking payloads", () => {
+  type Rec = [code: string, event: string, eventName: string, date: string, eventStatus: "Passed" | "Now" | "Future", settlementName: string];
+  function payload(number: string, current: { statusCode: string; status: string; statusDate: string }, history: Rec[]) {
+    return {
+      currentStatus: [
+        {
+          number,
+          createdDate: "2026-11-20T08:00:00Z",
+          scheduledDate: "2026-11-30T00:00:00Z",
+          scheduledDateOriginal: "2026-11-30T00:00:00Z",
+          adjustedDate: "",
+          closingDate: "",
+          statusCode: current.statusCode,
+          status: current.status,
+          statusDate: current.statusDate,
+          deliveryType: "",
+          deliveryCountry: "DE",
+        },
+      ],
+      historyOnlineTracking: history.map(([code, event, eventName, date, eventStatus, settlementName]) => ({
+        number,
+        date,
+        event,
+        eventStatus,
+        countryCode: "UA",
+        code,
+        divisionName: "Test division 1",
+        postCode: "",
+        settlementName,
+        eventName,
+        postCode1: "",
+        postCode2: "",
+      })),
+    };
+  }
+  const N = "20450000000101";
+  const ACCEPTED: Rec[] = [
+    ["1", "CreateID", "Shipment ID created", "2026-11-20T08:00:00Z", "Passed", "Kyiv"],
+    ["4", "ArrivalSenderWarehouse", "Arrival at sender's warehouse", "2026-11-20T15:00:00Z", "Passed", "Kyiv"],
+    ["5", "DepartureSenderWarehouse", "Shipment dispatched from sender's warehouse", "2026-11-21T06:00:00Z", "Passed", "Kyiv"],
+  ];
+
+  it("customs clearance completed (120) ends the customs episode: in_transit, customs events kept with carrier times", () => {
+    const [s] = buildTrackingSnapshots(
+      payload(N, { statusCode: "120", status: "Customs clearance completed", statusDate: "2026-11-24T15:30:00Z" }, [
+        ...ACCEPTED,
+        ["30", "ArrivalCustomTerminal", "Arrived at customs terminal", "2026-11-22T09:00:00Z", "Passed", "Leipzig"],
+        ["119", "DeclarationCustomsClearanceInitiated", "Customs clearance in progress", "2026-11-23T10:00:00Z", "Passed", "Leipzig"],
+        ["120", "DeclarationCustomClearanceIsCompleted", "Customs clearance completed", "2026-11-24T15:30:00Z", "Now", "Leipzig"],
+        ["121", "SentToDestinationCountry", "Sent to destination city after customs", "2026-11-25T08:00:00Z", "Future", "Leipzig"],
+      ]),
+      [N],
+    );
+    expect(s).toMatchObject({ status: "in_transit", carrierStatusCode: "120", carrierStatusText: "Customs clearance completed", statusAt: new Date("2026-11-24T15:30:00Z") });
+    expect(s!.events.map((e) => [e.code, e.status, e.occurredAt.toISOString()])).toEqual([
+      ["1", "created", "2026-11-20T08:00:00.000Z"],
+      ["4", "accepted", "2026-11-20T15:00:00.000Z"],
+      ["5", "in_transit", "2026-11-21T06:00:00.000Z"],
+      ["30", "customs", "2026-11-22T09:00:00.000Z"],
+      ["119", "customs", "2026-11-23T10:00:00.000Z"],
+      ["120", "in_transit", "2026-11-24T15:30:00.000Z"],
+    ]);
+  });
+
+  it("clearance in progress (119) and departed from the customs terminal (31)", () => {
+    const customs = buildTrackingSnapshots(
+      payload(N, { statusCode: "119", status: "Customs clearance in progress", statusDate: "2026-11-23T10:00:00Z" }, [
+        ...ACCEPTED,
+        ["30", "ArrivalCustomTerminal", "Arrived at customs terminal", "2026-11-22T09:00:00Z", "Passed", "Leipzig"],
+        ["119", "DeclarationCustomsClearanceInitiated", "Customs clearance in progress", "2026-11-23T10:00:00Z", "Now", "Leipzig"],
+      ]),
+      [N],
+    );
+    expect(customs[0]).toMatchObject({ status: "customs", carrierStatusCode: "119" });
+    const departed = buildTrackingSnapshots(
+      payload(N, { statusCode: "31", status: "Departed from customs terminal", statusDate: "2026-11-24T18:00:00Z" }, [
+        ["30", "ArrivalCustomTerminal", "Arrived at customs terminal", "2026-11-22T09:00:00Z", "Passed", "Leipzig"],
+        ["31", "DepartureTerminal", "Dispatch from terminal", "2026-11-24T18:00:00Z", "Now", "Leipzig"],
+      ]),
+      [N],
+    );
+    expect(departed[0]).toMatchObject({ status: "in_transit", carrierStatusCode: "31" });
+    expect(departed[0]!.events.map((e) => e.status)).toEqual(["customs", "in_transit"]);
+  });
+
+  it("106 (issued, return of documents created) is delivered; 107 (at pickup point) awaits the recipient", () => {
+    const issued = buildTrackingSnapshots(
+      payload(N, { statusCode: "106", status: "Received and created return shipment of Documents/Document Subtypes", statusDate: "2026-11-28T12:00:00Z" }, [
+        ...ACCEPTED,
+        ["106", "ReceivedWarehouse", "Received at warehouse", "2026-11-28T12:00:00Z", "Now", "Berlin"],
+      ]),
+      [N],
+    );
+    expect(issued[0]).toMatchObject({ status: "delivered", carrierStatusCode: "106", statusAt: new Date("2026-11-28T12:00:00Z") });
+    const pickup = buildTrackingSnapshots(
+      payload(N, { statusCode: "107", status: "At pickup point", statusDate: "2026-11-27T09:00:00Z" }, [
+        ...ACCEPTED,
+        ["107", "MovingPoint", "At pickup point", "2026-11-27T09:00:00Z", "Now", "Berlin"],
+      ]),
+      [N],
+    );
+    expect(pickup[0]).toMatchObject({ status: "out_for_delivery", carrierStatusCode: "107" });
+  });
+
+  it("added to manifest (70) before acceptance is neither a handover nor a movement", () => {
+    const [s] = buildTrackingSnapshots(
+      payload(N, { statusCode: "70", status: "Added to manifest", statusDate: "2026-11-20T10:00:00Z" }, [
+        ["1", "CreateID", "Shipment ID created", "2026-11-20T08:00:00Z", "Passed", "Kyiv"],
+        ["70", "DeclarationAddedToManifest", "Added to the manifest", "2026-11-20T10:00:00Z", "Now", "Kyiv"],
+      ]),
+      [N],
+    );
+    expect(s).toMatchObject({ status: "unknown", carrierStatusCode: "70" });
+    expect(s!.events.map((e) => e.status)).toEqual(["created", "unknown"]);
   });
 });
 
