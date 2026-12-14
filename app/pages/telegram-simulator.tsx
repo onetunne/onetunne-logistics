@@ -247,6 +247,16 @@ export type SimMessageView =
       downloadable: boolean;
       deleted: boolean;
     })
+  | (SimBase & {
+      dir: "out";
+      kind: "photo";
+      /** Адреса фото лише https:// (safeHttpsUrl); null — немає / видалено (показується лише підпис). */
+      url: string | null;
+      caption: SimNode[];
+      buttons: SimButtonView[][];
+      protect: boolean;
+      deleted: boolean;
+    })
   | (SimBase & { dir: "out"; kind: "answer"; text: string; alert: boolean });
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -350,6 +360,19 @@ export function buildChatView(rows: readonly SimMessage[]): SimChatView {
         caption: deleted ? [] : sanitizeSimHtml(p.caption),
         protect: p.protect === true,
         downloadable: stored && !deleted,
+        deleted,
+      });
+    } else if (p.kind === "photo") {
+      const buttons = buttonsOf(p.buttons);
+      outById.set(row.messageId, buttons);
+      messages.push({
+        ...base,
+        dir: "out",
+        kind: "photo",
+        url: deleted ? null : safeHttpsUrl(typeof p.url === "string" ? p.url : null),
+        caption: deleted ? [] : sanitizeSimHtml(p.caption),
+        buttons: deleted ? [] : buttons,
+        protect: p.protect === true,
         deleted,
       });
     } else if (p.kind === "answer") {
@@ -732,6 +755,24 @@ function SimMessageRow({ message: m, fetcher, download, busy }: { message: SimMe
       </div>
     );
   }
+  if (m.kind === "photo") {
+    // Фото товару (комплектація): зображення лише за адресою https://; у демо фото зазвичай немає — лише підпис.
+    return (
+      <div className="ot-sim-out">
+        <div className="ot-sim-bubble ot-sim-bubble--out ot-sim-photo">
+          {m.url ? <img className="ot-sim-photo__img" src={m.url} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="ot-sim-photo__none" aria-hidden="true">📷</span>}
+          {m.caption.length > 0 ? (
+            <span className="ot-sim-text">
+              <SimNodes nodes={m.caption} />
+            </span>
+          ) : null}
+          {m.protect ? <span className="ot-sim-protect">{t("telegramPage.sim.protected")}</span> : null}
+          {time}
+        </div>
+        <SimInlineButtons messageId={m.messageId} buttons={m.buttons} fetcher={fetcher} busy={busy} />
+      </div>
+    );
+  }
   return (
     <div className="ot-sim-out">
       <div className="ot-sim-bubble ot-sim-bubble--out">
@@ -744,28 +785,34 @@ function SimMessageRow({ message: m, fetcher, download, busy }: { message: SimMe
           {formatDateTime(m.at, locale).slice(-5)}
         </span>
       </div>
-      {m.buttons.length > 0 ? (
-        <fetcher.Form method="post" className="ot-sim-inline">
-          <input type="hidden" name="intent" value="press" />
-          <input type="hidden" name="messageId" value={String(m.messageId)} />
-          {m.buttons.map((row, i) => (
-            <div className="ot-sim-kb-row" key={i}>
-              {row.map((b, j) =>
-                b.url ? (
-                  <a key={j} className="ot-sim-key" href={b.url} target="_blank" rel="noopener noreferrer nofollow">
-                    {b.text} ↗
-                  </a>
-                ) : (
-                  <button key={j} type="submit" name="data" value={b.callback ?? ""} className="ot-sim-key" disabled={busy || b.callback === null}>
-                    {b.text}
-                  </button>
-                ),
-              )}
-            </div>
-          ))}
-        </fetcher.Form>
-      ) : null}
+      <SimInlineButtons messageId={m.messageId} buttons={m.buttons} fetcher={fetcher} busy={busy} />
     </div>
+  );
+}
+
+/** Inline-кнопки під повідомленням / фото бота (натискання — та сама дія press, що й у Telegram). */
+function SimInlineButtons({ messageId, buttons, fetcher, busy }: { messageId: number; buttons: SimButtonView[][]; fetcher: SimFetcher; busy: boolean }) {
+  if (buttons.length === 0) return null;
+  return (
+    <fetcher.Form method="post" className="ot-sim-inline">
+      <input type="hidden" name="intent" value="press" />
+      <input type="hidden" name="messageId" value={String(messageId)} />
+      {buttons.map((row, i) => (
+        <div className="ot-sim-kb-row" key={i}>
+          {row.map((b, j) =>
+            b.url ? (
+              <a key={j} className="ot-sim-key" href={b.url} target="_blank" rel="noopener noreferrer nofollow">
+                {b.text} ↗
+              </a>
+            ) : (
+              <button key={j} type="submit" name="data" value={b.callback ?? ""} className="ot-sim-key" disabled={busy || b.callback === null}>
+                {b.text}
+              </button>
+            ),
+          )}
+        </div>
+      ))}
+    </fetcher.Form>
   );
 }
 
@@ -850,6 +897,9 @@ const SIM_CSS = `
 .ot-sim-key:disabled{opacity:.55;cursor:default}
 .ot-sim-key:focus-visible,.ot-sim-send:focus-visible,.ot-sim-voice__button:focus-visible{outline:2px solid var(--ot-color-focus);outline-offset:2px}
 .ot-sim-doc{gap:6px}
+.ot-sim-photo{gap:6px}
+.ot-sim-photo__img{display:block;width:100%;max-width:280px;height:auto;border-radius:10px;background:var(--ot-color-surface-subdued)}
+.ot-sim-photo__none{font-size:28px;line-height:1}
 .ot-sim-doc__name{font-weight:600;overflow-wrap:anywhere}
 .ot-sim-doc__meta{font-size:12px;color:var(--ot-color-text-subdued)}
 .ot-sim-input{flex:0 0 auto;display:flex;gap:6px;padding:8px;border-top:1px solid var(--ot-color-border);background:var(--ot-color-surface);margin:0}

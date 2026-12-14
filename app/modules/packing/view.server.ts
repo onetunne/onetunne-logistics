@@ -42,6 +42,8 @@ import {
 } from "./packing.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import { parcelPrefill } from "./parcel-form";
+import { pickingActionsFor, type PickingActions, type PickingState } from "./picking-actions";
+import { pickingItemOptions, pickingStateOf, type PickingItemOption } from "./picking.server";
 import { checklistProgress, packedQty, type ChecklistProgress } from "./scan";
 
 export interface PackingLineView {
@@ -75,8 +77,13 @@ export interface PackingInfo {
   version: number;
   generation: number;
   boxMaterialId: string | null;
+  /** Хто взяв у роботу (id актора — порівняння «моє» на сторінках комплектації). */
+  startedBy: string | null;
   startedByName: string | null;
   startedAt: Date | null;
+  /** «Зібрано» (комплектація, picking.server.ts). */
+  pickedByName: string | null;
+  pickedAt: Date | null;
   packedByName: string | null;
   packedAt: Date | null;
 }
@@ -197,6 +204,8 @@ export interface PackingScreen {
    * полицю, потім «Повернуто на склад» (закриває попередження ORDER_CANCELLED_AFTER_PACKING).
    */
   cancelledAfterPacking: { previousStatus: string; materialsConsumed: boolean } | null;
+  /** Комплектація (picking.server.ts): хто взяв / зібрав / запакував, дії поточного актора, позиції для «Немає товару». */
+  picking: { state: PickingState; actions: PickingActions; items: PickingItemOption[] };
 }
 
 const toPackingInfo = (p: PackingRow): PackingInfo => ({
@@ -205,8 +214,11 @@ const toPackingInfo = (p: PackingRow): PackingInfo => ({
   version: p.version,
   generation: p.generation,
   boxMaterialId: p.boxMaterialId,
+  startedBy: p.startedBy,
   startedByName: p.startedByName,
   startedAt: p.startedAt,
+  pickedByName: p.pickedByName,
+  pickedAt: p.pickedAt,
   packedByName: p.packedByName,
   packedAt: p.packedAt,
 });
@@ -342,11 +354,13 @@ export async function loadPackingScreen(ctx: Pick<ServiceContext, "db" | "carrie
   const fulfilledInShopify = isOrderFulfilledInShopify(order) && order.status !== "cancelled";
   const cancelled = order.status === "cancelled" ? await openCancelledAfterPacking(db, id) : null;
   const materials = await planPackingMaterials(db, id, currentBoxId);
+  const pickingState = await pickingStateOf(db, order, packing, shipment);
   const consumedBefore = packing ? await consumedMaterialsFor(db, packing.id) : [];
   const previousBoxes = consumedBefore
     .filter((m) => (m.kind === "box" || m.kind === "mailer") && m.materialId !== currentBoxId)
     .map((m) => ({ code: m.code, name: m.name }));
-  const packingParcelStatuses: readonly OrderStatus[] = ["awaiting_review", "waybill_created", "awaiting_picking", "packed"];
+  // Пакування до накладної (комплектація, picking.server.ts) — у статусах до накладної теж форма пакування.
+  const packingParcelStatuses: readonly OrderStatus[] = [...PRE_WAYBILL_PARCEL_STATUSES, "waybill_created", "awaiting_picking", "packed"];
   const parcelTarget: PackingScreen["parcelTarget"] = packing
     ? packingParcelStatuses.includes(order.status)
       ? "packing"
@@ -424,6 +438,7 @@ export async function loadPackingScreen(ctx: Pick<ServiceContext, "db" | "carrie
     shopifyLinesPending: linesPending,
     fulfilledInShopify,
     cancelledAfterPacking: cancelled ? { previousStatus: cancelled.previousStatus, materialsConsumed: cancelled.materialsConsumed } : null,
+    picking: { state: pickingState, actions: pickingActionsFor(ctx.actor, pickingState), items: pickingItemOptions(items) },
   };
 }
 
@@ -455,6 +470,15 @@ export interface PackingSummary {
    * екрані пакування (saveOrderParcel; їх використає нова накладна).
    */
   parcelBeforeWaybill: boolean;
+  /**
+   * Комплектація (picking.server.ts): стан (кнопки — pickingActionsFor з актором сторінки; сервер перевіряє кожну дію),
+   * позиції для «Немає товару» і — для пакування в роботі до накладної — матеріали, які спише «Запаковано» (відбиток).
+   */
+  picking: {
+    state: PickingState;
+    items: PickingItemOption[];
+    pack: { materialsKey: string; materials: Array<{ name: string; required: number; isBox: boolean }>; boxName: string | null } | null;
+  };
 }
 
 /** Картка «Пакування» на сторінці замовлення. */
@@ -471,6 +495,9 @@ export async function loadPackingSummary(db: DbOrTx, orderId: string): Promise<P
     boxName = m?.name ?? null;
   }
   const packable = isPackableShipment(shipment);
+  const pickingState = await pickingStateOf(db, order, packing, shipment);
+  // «Запаковано» з картки замовлення — лише пакування в роботі до накладної (з накладною — екран пакування).
+  const plan = pickingState.stage === "before_waybill" && packing?.status === "in_progress" ? await planPackingMaterials(db, id, packing.boxMaterialId) : null;
   return {
     priority: order.priority as OrderPriority,
     status: order.status,
@@ -491,5 +518,12 @@ export async function loadPackingSummary(db: DbOrTx, orderId: string): Promise<P
     fulfilledInShopify: isOrderFulfilledInShopify(order) && order.status !== "cancelled",
     cancelledAfterPacking: order.status === "cancelled" && (await openCancelledAfterPacking(db, id)) !== null,
     parcelBeforeWaybill: !packing && !shipment && (PRE_WAYBILL_PARCEL_STATUSES as readonly OrderStatus[]).includes(order.status),
+    picking: {
+      state: pickingState,
+      items: pickingItemOptions(items),
+      pack: plan
+        ? { materialsKey: materialsPlanKey(plan), materials: plan.map((m) => ({ name: m.name, required: m.required, isBox: m.isBox })), boxName }
+        : null,
+    },
   };
 }

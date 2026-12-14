@@ -11,7 +11,7 @@
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { messengerCursors, orders, warehouses } from "~/db/schema";
+import { messengerCursors, orderLineItems, orders, warehouses } from "~/db/schema";
 import { logger } from "~/lib/logger.server";
 import { NOTIFICATION_SOURCES } from "~/modules/messenger/constants";
 import { readCursor, scanSource, SOURCE_SCAN_LIMIT } from "~/modules/messenger/notifications/sources.server";
@@ -171,8 +171,11 @@ describe("D1: a notification cursor never stalls on events that share one timest
     const expected: Record<string, number> = {};
     const mk = (opts: Partial<Parameters<typeof insertOrder>[1]> = {}) => insertOrder(env, { createdAt: plus(at, -DAY_MS), ...opts });
 
-    await insertTiedOrders(N, at, 0);
+    const tiedOrders = await insertTiedOrders(N, at, 0);
     expected.orders = N;
+    // Комплектація (picking): ті самі нові оплачені замовлення, з позиціями до відправлення — картка на кожне.
+    await db.insert(orderLineItems).values(tiedOrders.map((orderId) => ({ orderId, title: "Fictional item", quantity: 1, unitPrice: "10.00", currency: "EUR", position: 0 })));
+    expected.picking = N;
     for (let i = 0; i < N; i++) await insertIssue(env, (await mk()).id, { code: "PHONE_INVALID", createdAt: at });
     expected.issues = N;
     for (let i = 0; i < N; i++) await insertShipment(env, (await mk()).id, { status: "failed", at, events: ["rejected"] });
@@ -199,8 +202,8 @@ describe("D1: a notification cursor never stalls on events that share one timest
     expected.system = 2 * N;
 
     // Джерела, що ще не мають подій (заглушки спільної основи): пакет, що реалізує джерело, прибирає його звідси й додає
-    // власні події в expected (комплектація — picking, контроль доставки — monitoring).
-    const PENDING_SOURCES = new Set<string>(["picking", "monitoring"]);
+    // власні події в expected (контроль доставки — monitoring; комплектація — picking — уже реалізована).
+    const PENDING_SOURCES = new Set<string>(["monitoring"]);
     expect(Object.keys(expected).sort()).toEqual(NOTIFICATION_SOURCES.filter((s) => !PENDING_SOURCES.has(s)).sort());
     for (const source of NOTIFICATION_SOURCES) {
       if (PENDING_SOURCES.has(source)) continue;

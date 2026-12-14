@@ -13,7 +13,8 @@ import { ActionBanner, type ActionResult } from "~/components/action-banner";
 import { CarrierDocumentButtons } from "~/components/carrier-documents";
 import { CustomerRequestPanel, type CustomerRequestDraftView } from "~/components/customer-request-panel";
 import { buildCustomerRequestDraft, type IssueLike } from "~/modules/customer-requests/requests";
-import { useCan, useHref } from "~/components/shell";
+import { PickingSteps } from "~/components/picking-steps";
+import { useCan, useHref, useShell } from "~/components/shell";
 import { OverriddenBadge, VariantCustomsForm } from "~/components/variant-customs-form";
 import { OrderStatusBadge, SeverityBadge, ShipmentStatusBadge, TestBadge } from "~/components/status-badge";
 import { TrackingStatusBadge, isTrackingStatus, trackingTimelineTone } from "~/components/tracking-badge";
@@ -47,6 +48,7 @@ import { confirmShippedOutsideApp, shippedOutsideState } from "~/modules/orders/
 import { manualWeightIgnoredOf } from "~/modules/packaging/parcel";
 import { MAX_OVERRIDE_REASON_LENGTH, PRIORITIES, PRIORITY_KEYS, parsePriority } from "~/modules/packing/constants";
 import { mismatchNeedsReissue } from "~/modules/packing/parcel-compare";
+import { pickingActionsFor } from "~/modules/packing/picking-actions";
 import { setOrderPriority } from "~/modules/packing/packing.server";
 import { loadPackingSummary } from "~/modules/packing/view.server";
 import { MANUALLY_CLOSABLE_ISSUE_CODES } from "~/modules/problems/categories";
@@ -2506,14 +2508,21 @@ function PackingCard({ data }: { data: Data }) {
   const can = useCan();
   const href = useHref();
   const busy = useBusy();
+  const { actor } = useShell();
   const { packing: summary, order } = data;
   const p = summary.packing;
   const canPriority = can("orders.edit") && !isShipped(order.status) && order.status !== "cancelled";
   // Етап 5: вагу/габарити посилки можна задати до накладної (екран пакування, saveOrderParcel) — шлях туди з картки.
   const parcelBeforeWaybill = summary.parcelBeforeWaybill && can("packing.perform");
-  if (!p && !summary.inQueue && !summary.packedWithoutWaybill && !summary.cancelledAfterPacking && !canPriority && !parcelBeforeWaybill && !summary.weightCheck) {
+  // Комплектація: кроки «Узято / Зібрано / Запаковано» з працівником і часом; дії — ті самі, що в Telegram (кнопки —
+  // підказка за дозволами оболонки; сервер перевіряє кожну дію в дії екрана пакування).
+  const picking = summary.picking;
+  const pickingActions = pickingActionsFor(actor, picking.state);
+  const pickingOpen = picking.state.stage !== null && can("packing.perform");
+  if (!p && !summary.inQueue && !summary.packedWithoutWaybill && !summary.cancelledAfterPacking && !canPriority && !parcelBeforeWaybill && !summary.weightCheck && !pickingOpen) {
     return null;
   }
+  const showSteps = p !== null || pickingOpen;
   const dims = summary.parcel.dimsMm ? summary.parcel.dimsMm.join(" × ") : null;
   const items: KeyValueItem[] = [
     {
@@ -2521,12 +2530,7 @@ function PackingCard({ data }: { data: Data }) {
       label: t("packing.summary.state"),
       value: p ? t(`packing.summary.status.${p.status}`) : t("packing.summary.notStarted"),
     },
-    ...(p?.startedByName
-      ? [{ key: "started", label: t("packing.screen.startedBy"), value: `${p.startedByName} · ${formatDateTime(p.startedAt, locale)}` }]
-      : []),
-    ...(p?.packedByName
-      ? [{ key: "packed", label: t("packing.screen.packedBy"), value: `${p.packedByName} · ${formatDateTime(p.packedAt, locale)}` }]
-      : []),
+    // Хто взяв / зібрав / запакував (з часом) — у кроках комплектації нижче (показуються, щойно є пакування).
     ...(p && summary.progress.requiredUnits > 0
       ? [{ key: "progress", label: t("packing.summary.checklist"), value: t("packing.progress.short", { packed: summary.progress.packedUnits, required: summary.progress.requiredUnits }) }]
       : []),
@@ -2547,6 +2551,16 @@ function PackingCard({ data }: { data: Data }) {
     <Card title={t("packing.summary.title")}>
       <Stack gap={3}>
         <KeyValueList items={items} />
+        {showSteps ? (
+          <PickingSteps
+            state={picking.state}
+            actions={pickingActions}
+            items={picking.items}
+            actionHref={href(`picking/${order.id}`)}
+            pack={picking.pack}
+            main={picking.state.stage === "before_waybill"}
+          />
+        ) : null}
         {summary.mismatch ? (
           <Banner tone="warning" title={t("packing.mismatch.title")}>
             {summary.mismatch.weight ? (
@@ -2626,6 +2640,12 @@ function PackingCard({ data }: { data: Data }) {
               <Button to={href(`picking/${order.id}`)}>{t("packing.summary.openParcel")}</Button>
             </div>
           </Stack>
+        ) : pickingOpen && picking.state.stage === "before_waybill" ? (
+          <div>
+            <Button to={href(`picking/${order.id}`)} variant="plain">
+              {t("packing.picking.btn.openPacking")}
+            </Button>
+          </div>
         ) : null}
         {canPriority ? (
           <Form method="post">

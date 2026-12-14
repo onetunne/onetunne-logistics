@@ -63,6 +63,7 @@ export function fakeClient(handlers: Partial<Record<keyof TelegramBotClient, Han
     deleteMessage: () => true,
     answerCallbackQuery: () => true,
     sendDocument: () => sentMessage(++nextId),
+    sendPhoto: () => sentMessage(++nextId),
     sendChatAction: () => true,
   };
   const client = {} as Record<string, (params?: unknown) => Promise<unknown>>;

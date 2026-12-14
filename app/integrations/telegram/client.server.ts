@@ -202,6 +202,24 @@ export interface SendDocumentParams {
   reply_markup?: ReplyMarkup;
 }
 
+/**
+ * sendPhoto (Bot API, https://core.telegram.org/bots/api#sendphoto): photo — адреса HTTP(S), за якою Telegram сам
+ * завантажує фото (T62: за адресою — до 5 МБ); підпис 0–1024 символи після розбору сутностей. Лише https:// — інше
+ * клієнт не надсилає.
+ */
+export interface SendPhotoParams {
+  chat_id: number;
+  photo: string;
+  caption?: string;
+  parse_mode?: ParseMode;
+  disable_notification?: boolean;
+  protect_content?: boolean;
+  reply_markup?: ReplyMarkup;
+}
+
+/** Адреса фото для sendPhoto: лише https:// без пробілів і керівних символів. */
+export const TELEGRAM_PHOTO_URL_RE = /^https:\/\/[^\s"<>\u0000-\u001f]+$/i;
+
 /** T85 / T86. */
 export interface SendChatActionParams {
   chat_id: number;
@@ -225,6 +243,8 @@ export interface TelegramBotClient {
   answerCallbackQuery(params: AnswerCallbackQueryParams): Promise<true>;
   /** Завантаження multipart/form-data (тайм-аут завантаження — 30 с). */
   sendDocument(params: SendDocumentParams): Promise<Message>;
+  /** Фото за адресою https:// (Telegram завантажує сам; JSON-запит, тайм-аут — як у інших методів). */
+  sendPhoto(params: SendPhotoParams): Promise<Message>;
   sendChatAction(params: SendChatActionParams): Promise<true>;
 }
 
@@ -436,6 +456,12 @@ class HttpTelegramBotClient implements TelegramBotClient {
     if (params.protect_content !== undefined) form.append("protect_content", String(params.protect_content));
     if (params.reply_markup !== undefined) form.append("reply_markup", JSON.stringify(params.reply_markup));
     return this.request("sendDocument", form, undefined, this.uploadTimeoutMs, parseMessage);
+  }
+
+  sendPhoto(params: SendPhotoParams): Promise<Message> {
+    // Адреса фото — не секрет, але й не для журналів: у помилці лише назва методу й код (як в інших методах).
+    if (!TELEGRAM_PHOTO_URL_RE.test(params.photo)) throw new Error("telegram: sendPhoto accepts https:// photo URLs only");
+    return this.json("sendPhoto", params, parseMessage);
   }
 
   sendChatAction(params: SendChatActionParams): Promise<true> {

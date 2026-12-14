@@ -125,7 +125,7 @@ export function isDeletedAtCarrier(s: Pick<ShipmentRow, "status" | "handedOverAt
  *   кількостями: лише власник (почати — бачачи попередження; «Запаковано» — з причиною), інакше
  *   packing.error.shopifyLinesPending. Шлях — скасувати накладну (застосунок перечитає замовлення з Shopify).
  */
-function assertShopifyAllowsPacking(order: OrderRow, actor: ServiceContext["actor"], ownerDecision: boolean): void {
+export function assertShopifyAllowsPacking(order: OrderRow, actor: ServiceContext["actor"], ownerDecision: boolean): void {
   if (isOrderFulfilledInShopify(order)) {
     throw new DomainError("packing.error.fulfilledInShopify", 409, { fulfillment: order.fulfillmentStatus ?? "" });
   }
@@ -134,8 +134,8 @@ function assertShopifyAllowsPacking(order: OrderRow, actor: ServiceContext["acto
   }
 }
 
-/** Перехід статусу замовлення compare-and-set. false — статус уже інший (паралельний запит). */
-async function casOrderStatus(tx: Tx, ctx: ServiceContext, order: OrderRow, from: OrderStatus, to: OrderStatus): Promise<boolean> {
+/** Перехід статусу замовлення compare-and-set. false — статус уже інший (паралельний запит). Також для picking.server.ts. */
+export async function casOrderStatus(tx: Tx, ctx: ServiceContext, order: OrderRow, from: OrderStatus, to: OrderStatus): Promise<boolean> {
   const [row] = await tx
     .update(orders)
     .set({ status: to, version: sql`${orders.version} + 1`, updatedAt: ctx.now() })
@@ -156,7 +156,7 @@ export async function materialsConsumedFor(db: DbOrTx, packingId: string): Promi
 }
 
 /** Коробка-матеріал (box | mailer) або null. */
-async function loadBox(db: DbOrTx, materialId: string): Promise<typeof packagingMaterials.$inferSelect | null> {
+export async function loadBox(db: DbOrTx, materialId: string): Promise<typeof packagingMaterials.$inferSelect | null> {
   const [m] = await db.select().from(packagingMaterials).where(eq(packagingMaterials.id, materialId));
   return m && BOX_KINDS.includes(m.kind) ? m : null;
 }
@@ -234,7 +234,7 @@ export async function parcelMismatchFor(
  * ручна передача перевізнику блокують накладну FOR UPDATE, а потім замовлення; без попереднього KEY SHARE вставка
  * події після блокування замовлення чекала б на накладну → взаємоблокування.
  */
-async function lockForPacking(
+export async function lockForPacking(
   tx: Tx,
   orderId: string,
   opts: { withShipment?: boolean } = {},
@@ -643,14 +643,14 @@ const PARCEL_FIELDS = [
   ["heightMm", "parcelHeightMm"],
 ] as const;
 
-type ParsedParcelInput = z.infer<typeof parcelInputSchema>;
+export type ParsedParcelInput = z.infer<typeof parcelInputSchema>;
 
 /**
  * Ручне коригування посилки на рівні замовлення (orders.parcel_*: коробка, вага, габарити) з історією order_changes
  * (поля parcel.*, джерело manual) і журналом order.parcel_updated. Викликати під блокуванням рядка замовлення.
  * currentBoxId — уже вибрана коробка (її можна лишити навіть неактивною); нова — лише активна box | mailer.
  */
-async function applyOrderParcel(
+export async function applyOrderParcel(
   tx: Tx,
   ctx: ServiceContext,
   order: OrderRow,

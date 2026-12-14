@@ -12,12 +12,13 @@ import {
 } from "react-router";
 import { ActionBanner, type ActionResult } from "~/components/action-banner";
 import { CarrierDocumentButtons } from "~/components/carrier-documents";
+import { PICKING_INTENTS, PickingSteps } from "~/components/picking-steps";
 import { useCan, useHref } from "~/components/shell";
 import { OrderStatusBadge, TestBadge } from "~/components/status-badge";
 import type { OrderPriority } from "~/db/schema";
 import { isShipped } from "~/domain/order-status";
 import { requirePermission } from "~/domain/permissions";
-import { useLocale, useT, type TFunction } from "~/i18n";
+import { useLocale, useT, type Locale, type TFunction } from "~/i18n";
 import { countryName, formatDateTime, formatWeight } from "~/lib/format";
 import { NotFoundError } from "~/lib/errors";
 import {
@@ -29,6 +30,7 @@ import {
   PRIORITIES,
   PRIORITY_KEYS,
   isManualAdjustReason,
+  isPickingProblemReason,
   parsePriority,
 } from "~/modules/packing/constants";
 import {
@@ -45,6 +47,19 @@ import {
   type ConfirmPackedResult,
   type ScanResult,
 } from "~/modules/packing/packing.server";
+import {
+  confirmPicked,
+  packPicking,
+  releasePicking,
+  reportPickingMissing,
+  reportPickingProblem,
+  takePicking,
+  unpackPicking,
+  type ConfirmPickedResult,
+  type PackPickingResult,
+  type PickingIssueResult,
+  type TakePickingResult,
+} from "~/modules/packing/picking.server";
 import { CameraScanGate, type CameraFrameResult } from "~/modules/packing/camera-gate";
 import { mismatchNeedsReissue } from "~/modules/packing/parcel-compare";
 import { INITIAL_SCAN_FEEDBACK, scanFeedbackReducer } from "~/modules/packing/scan-feedback";
@@ -181,6 +196,52 @@ function confirmResult(r: ConfirmPackedResult): PackingActionResult {
   };
 }
 
+// --- Комплектація (picking.server.ts): ті самі дії, що в Telegram -------------------------------------------------
+
+/** Ім'я й час кроку для повідомлення (Київ). */
+function whoWhen(name: string | null, at: Date | null, locale: Locale): Record<string, string> {
+  return { name: name ?? "—", time: formatDateTime(at, locale) };
+}
+
+function takeResult(r: TakePickingResult, locale: Locale): PackingActionResult {
+  switch (r.kind) {
+    case "taken":
+      return { ok: true, message: "packing.picking.result.taken", tone: "success" };
+    case "already_mine":
+      return { ok: true, message: "packing.picking.result.alreadyMine", tone: "info" };
+    case "taken_over":
+      return { ok: true, message: "packing.picking.result.takenOver", params: { name: r.previousName ?? "—" }, tone: "success" };
+    case "taken_by_other":
+      return { ok: true, message: "packing.picking.result.takenByOther", params: whoWhen(r.name, r.at, locale), tone: "warning" };
+    case "already_packed":
+      return { ok: true, message: "packing.picking.result.alreadyPacked", params: whoWhen(r.name, r.at, locale), tone: "info" };
+  }
+}
+
+function pickedResult(r: ConfirmPickedResult, locale: Locale): PackingActionResult {
+  return r.kind === "picked"
+    ? { ok: true, message: "packing.picking.result.picked", tone: "success" }
+    : { ok: true, message: "packing.picking.result.alreadyPicked", params: whoWhen(r.name, r.at, locale), tone: "info" };
+}
+
+function packResult(r: PackPickingResult, locale: Locale): PackingActionResult {
+  if (r.kind === "already_packed") return { ok: true, message: "packing.picking.result.alreadyPacked", params: whoWhen(r.name, r.at, locale), tone: "info" };
+  const shortage = r.materials.totalShortage;
+  return {
+    ok: true,
+    message: r.stage === "before_waybill" ? "packing.picking.result.packed" : "packing.picking.result.packedAfterWaybill",
+    params: { count: shortage },
+    extra: shortage > 0 ? ["packing.picking.result.shortage"] : [],
+    tone: shortage > 0 ? "warning" : "success",
+  };
+}
+
+function issueResult(r: PickingIssueResult): PackingActionResult {
+  return r.kind === "opened"
+    ? { ok: true, message: "packing.picking.result.reported", tone: "success" }
+    : { ok: true, message: "packing.picking.result.repeated", tone: "info" };
+}
+
 export async function action({ request, params }: ActionFunctionArgs): Promise<PackingActionResult> {
   const ctx = await getRequestContext(request);
   const orderId = orderIdFrom(params);
@@ -293,6 +354,36 @@ export async function action({ request, params }: ActionFunctionArgs): Promise<P
         const r = await setOrderPriority(ctx, orderId, priority);
         return { ok: true, message: r.changed ? "packing.priority.saved" : "packing.priority.unchanged", tone: r.changed ? "success" : "info" };
       }
+      // Комплектація: ті самі сервіси, що й бот (кожен перевіряє packing.perform і стан; працівник і час — у пакуванні).
+      case PICKING_INTENTS.take:
+        return takeResult(await takePicking(ctx, orderId, { takeOver: form.has("takeOver"), via: "app" }), ctx.locale);
+      case PICKING_INTENTS.picked:
+        return pickedResult(await confirmPicked(ctx, orderId, { via: "app" }), ctx.locale);
+      case PICKING_INTENTS.pack:
+        // Відбиток переліку матеріалів, який бачив працівник: інший план на сервері → packing.error.materialsChanged.
+        return packResult(await packPicking(ctx, orderId, { expectedMaterials: formString(form, "materialsKey"), via: "app" }), ctx.locale);
+      case PICKING_INTENTS.release: {
+        const r = await releasePicking(ctx, orderId, { via: "app" });
+        return r.kind === "released"
+          ? { ok: true, message: "packing.picking.result.released", tone: "success" }
+          : { ok: true, message: "packing.picking.result.notTaken", tone: "info" };
+      }
+      case PICKING_INTENTS.unpack: {
+        const r = await unpackPicking(ctx, orderId, { via: "app" });
+        return r.kind === "unpacked"
+          ? { ok: true, message: "packing.picking.result.unpacked", tone: "success" }
+          : { ok: true, message: "packing.picking.result.notPacked", tone: "info" };
+      }
+      case PICKING_INTENTS.missing: {
+        const raw = formString(form, "lineId");
+        const lineId = raw === "" || raw === "any" ? null : raw;
+        return issueResult(await reportPickingMissing(ctx, orderId, { lineId, note: formString(form, "note"), via: "app" }));
+      }
+      case PICKING_INTENTS.problem: {
+        const reason = formString(form, "reason");
+        if (!isPickingProblemReason(reason)) return { ok: false, error: "error.validation" };
+        return issueResult(await reportPickingProblem(ctx, orderId, { reason, note: formString(form, "note"), via: "app" }));
+      }
       default:
         return { ok: false, error: "error.generic" };
     }
@@ -343,6 +434,8 @@ export default function PackingOrderPage() {
   const packed = order.status === "packed" && packing?.status === "packed";
   /** Передано перевізнику або скасовано — пакування завершене, лише перегляд. */
   const closed = isShipped(order.status) || order.status === "cancelled";
+  /** Комплектація до накладної (стан — лише в пакуванні, статус замовлення не змінюється; «Запаковано» — картка «Комплектація»). */
+  const beforeWaybill = data.picking.state.stage === "before_waybill";
 
   return (
     <Page
@@ -378,6 +471,8 @@ export default function PackingOrderPage() {
           <Banner tone="warning" title={t("packing.screen.packedNoWaybill.title")} action={<Button to={href(`orders/${order.id}`)}>{t("packing.screen.toOrder")}</Button>}>
             {t("packing.screen.packedNoWaybill.body")}
           </Banner>
+        ) : beforeWaybill ? (
+          <Banner tone="info">{t("packing.picking.beforeWaybill")}</Banner>
         ) : !shipment?.packable && !packed ? (
           <Banner tone="warning" title={t("packing.screen.noWaybill.title")} action={<Button to={href(`orders/${order.id}`)}>{t("packing.screen.toOrder")}</Button>}>
             {t("packing.screen.noWaybill.body")}
@@ -398,6 +493,7 @@ export default function PackingOrderPage() {
         {data.mismatch ? <MismatchBanner data={data} /> : null}
         <Grid columns={{ xs: 1, lg: 2 }} gap={4}>
           <Stack gap={4}>
+            {showsPickingCard(data) ? <PickingCard data={data} /> : null}
             <StatusCard data={data} />
             {open ? <ScanCard /> : null}
             <ChecklistCard data={data} open={open} />
@@ -405,11 +501,46 @@ export default function PackingOrderPage() {
           <Stack gap={4}>
             <MaterialsCard data={data} />
             <ParcelCard data={data} />
-            {closed ? null : <ConfirmCard data={data} open={open} packed={packed} />}
+            {closed || beforeWaybill ? null : <ConfirmCard data={data} open={open} packed={packed} />}
           </Stack>
         </Grid>
       </Stack>
     </Page>
+  );
+}
+
+/** Картка «Комплектація» — поки пакування не завершене передачею / скасуванням (кроки до або після накладної). */
+function showsPickingCard(data: Data): boolean {
+  const closed = isShipped(data.order.status) || data.order.status === "cancelled";
+  return !closed && (data.picking.state.stage !== null || data.picking.state.packed !== null);
+}
+
+/** Комплектація: кроки з працівником і часом, наступний крок і повідомлення про проблему (спільний компонент). */
+function PickingCard({ data }: { data: Data }) {
+  const t = useT();
+  const href = useHref();
+  const { picking, packing } = data;
+  const beforeWaybill = picking.state.stage === "before_waybill";
+  // Що спише «Запаковано» до накладної (уже списане для цього пакування — ні; відбиток — увесь перелік, як на сервері).
+  const pack =
+    beforeWaybill && packing?.status === "in_progress"
+      ? {
+          materialsKey: data.materialsKey,
+          materials: data.materials.filter((m) => !data.consumedMaterialIds.includes(m.materialId)),
+          boxName: data.boxes.find((b) => b.id === packing.boxMaterialId)?.name ?? null,
+        }
+      : null;
+  return (
+    <Card title={t("packing.picking.title")} description={beforeWaybill ? undefined : t("packing.picking.afterWaybill")}>
+      <PickingSteps
+        state={picking.state}
+        actions={picking.actions}
+        items={picking.items}
+        actionHref={href(`picking/${data.order.id}`)}
+        pack={pack}
+        main={beforeWaybill}
+      />
+    </Card>
   );
 }
 
@@ -448,14 +579,19 @@ function StatusCard({ data }: { data: Data }) {
         "—"
       ),
     },
-    {
-      key: "started",
-      label: t("packing.screen.startedBy"),
-      value: packing?.startedByName ? `${packing.startedByName} · ${formatDateTime(packing.startedAt, locale)}` : t("packing.screen.notStarted"),
-    },
-    ...(packing?.packedByName
-      ? [{ key: "packed", label: t("packing.screen.packedBy"), value: `${packing.packedByName} · ${formatDateTime(packing.packedAt, locale)}` }]
-      : []),
+    // Хто взяв / зібрав / запакував — у картці «Комплектація» (тут — лише коли її немає: передано / скасовано).
+    ...(showsPickingCard(data)
+      ? []
+      : [
+          {
+            key: "started",
+            label: t("packing.screen.startedBy"),
+            value: packing?.startedByName ? `${packing.startedByName} · ${formatDateTime(packing.startedAt, locale)}` : t("packing.screen.notStarted"),
+          },
+          ...(packing?.packedByName
+            ? [{ key: "packed", label: t("packing.screen.packedBy"), value: `${packing.packedByName} · ${formatDateTime(packing.packedAt, locale)}` }]
+            : []),
+        ]),
   ];
   return (
     <Card title={t("packing.screen.statusTitle")}>

@@ -112,7 +112,7 @@ describe("messenger core: inbound pipeline", () => {
     d = makeDeps(env, { transport, now: time.now });
     useScreen(FAKE_ORDERS);
     // Розділи інших пакетів (S8-2A / S8-2B / S8-3) у цьому файлі прибрано — перевіряємо поведінку ядра без них.
-    for (const ns of ["w", "s", "f", "n"]) unregisterScreen(ns);
+    for (const ns of ["w", "s", "f", "n", "pk"]) unregisterScreen(ns);
     await linkChat(d, DEMO_OWNER, OWNER_CHAT);
     await linkChat(d, DEMO_STAFF, STAFF_CHAT);
   }, 120_000);

@@ -84,7 +84,8 @@ describe("notification recipients (production mode)", () => {
   it("by role: staff never get refunds or system errors; the owner gets every type", async () => {
     const { owner, staff } = await kindsAfter(everything);
     expect(owner).toEqual(["low_stock", "new_order", "production_ready", "refund", "system_error"]);
-    expect(staff).toEqual(["low_stock", "new_order", "production_ready"]);
+    // picking_card (комплектація): працівник із packing.perform отримує картку нового оплаченого замовлення; власник — типово ні.
+    expect(staff).toEqual(["low_stock", "new_order", "picking_card", "production_ready"]);
   });
 
   it("the «staff linked Telegram» event (link_event) is queued for the owner only", async () => {
@@ -103,7 +104,8 @@ describe("notification recipients (production mode)", () => {
     await addStaff(env, STAFF_SUB, { revoke: ["warehouse.view"] });
     const { owner, staff } = await kindsAfter(everything);
     expect(owner).toContain("low_stock");
-    expect(staff).toEqual(["new_order"]);
+    // Картка комплектації залежить від packing.perform, а не від warehouse.view.
+    expect(staff).toEqual(["new_order", "picking_card"]);
   });
 
   it("a type switched off in the link's settings → nothing of that type for that link (others unaffected)", async () => {
@@ -113,7 +115,7 @@ describe("notification recipients (production mode)", () => {
       await insertOrder(env, { createdAt: at });
     });
     expect(owner).toEqual([]);
-    expect(staff).toEqual(["new_order"]);
+    expect(staff).toEqual(["new_order", "picking_card"]);
     await updateNotificationPrefs({ ...env.ctx(SHOP_OWNER), now: time.now }, ownerLink, { enabled: { new_order: true } }, { expectedVersion: await version() });
   });
 
@@ -122,19 +124,26 @@ describe("notification recipients (production mode)", () => {
     await pass(env, "production", t0);
     await insertOrder(env, { createdAt: plus(t0, MIN_MS) });
     await pass(env, "production", plus(t0, 2 * MIN_MS));
-    expect((await outbox(env, { linkId: staffLink })).map((r) => r.status)).toEqual(["pending"]);
+    // Працівнику — нове замовлення й картка комплектації (picking_card).
+    expect((await outbox(env, { linkId: staffLink })).map((r) => [r.kind, r.status])).toEqual([
+      ["new_order", "pending"],
+      ["picking_card", "pending"],
+    ]);
     await disableLink(env.ctx(OWNER), staffLink);
     try {
       await insertOrder(env, { createdAt: plus(t0, 3 * MIN_MS) });
       await pass(env, "production", plus(t0, 4 * MIN_MS));
-      expect(await outbox(env, { linkId: staffLink })).toHaveLength(1);
+      expect(await outbox(env, { linkId: staffLink })).toHaveLength(2);
       const transport = new RecordingTransport();
       const r = await send(env, "production", plus(t0, 5 * MIN_MS), transport);
       const staffRows = await outbox(env, { linkId: staffLink });
-      expect(staffRows.map((x) => [x.status, x.errorCode])).toEqual([["skipped", "link_inactive"]]);
+      expect(staffRows.map((x) => [x.status, x.errorCode])).toEqual([
+        ["skipped", "link_inactive"],
+        ["skipped", "link_inactive"],
+      ]);
       expect(transport.sent(STAFF_CHAT)).toHaveLength(0);
       expect(transport.sent(OWNER_CHAT).length).toBeGreaterThan(0);
-      expect(r.skipped).toBe(1);
+      expect(r.skipped).toBe(2);
       const journal = await env.handle.db.select().from(messengerJournal).where(eq(messengerJournal.kind, "notification"));
       const skipped = journal.find((j) => j.targetId === staffRows[0]!.id)!;
       expect(skipped).toMatchObject({ action: "notify.new_order", outcome: "ignored", targetType: "outbox", linkId: staffLink });
@@ -151,9 +160,13 @@ describe("notification recipients (production mode)", () => {
     await addStaff(env, STAFF_SUB, { active: false });
     await insertOrder(env, { createdAt: plus(t0, 3 * MIN_MS) });
     await pass(env, "production", plus(t0, 4 * MIN_MS));
-    expect(await outbox(env, { linkId: staffLink })).toHaveLength(1);
+    // Нове замовлення й картка комплектації першого замовлення; другого — нічого (працівник вимкнений).
+    expect(await outbox(env, { linkId: staffLink })).toHaveLength(2);
     await send(env, "production", plus(t0, 5 * MIN_MS), new RecordingTransport());
-    expect((await outbox(env, { linkId: staffLink })).map((x) => [x.status, x.errorCode])).toEqual([["skipped", "actor_inactive"]]);
+    expect((await outbox(env, { linkId: staffLink })).map((x) => [x.status, x.errorCode])).toEqual([
+      ["skipped", "actor_inactive"],
+      ["skipped", "actor_inactive"],
+    ]);
   });
 
   it("bot policy: enabled = false → nothing queued and nothing sent (pending → skipped); allowStaff = false → staff skipped", async () => {
@@ -161,7 +174,8 @@ describe("notification recipients (production mode)", () => {
     await pass(env, "production", t0);
     await insertOrder(env, { createdAt: plus(t0, MIN_MS) });
     await pass(env, "production", plus(t0, 2 * MIN_MS));
-    expect(await outbox(env)).toHaveLength(2);
+    // Власнику й працівнику — нове замовлення, працівнику ще картка комплектації.
+    expect(await outbox(env)).toHaveLength(3);
     await setPolicy(env, { enabled: false });
     await insertOrder(env, { createdAt: plus(t0, 3 * MIN_MS) });
     const off = await pass(env, "production", plus(t0, 4 * MIN_MS));
@@ -173,11 +187,12 @@ describe("notification recipients (production mode)", () => {
     expect((await outbox(env)).map((x) => [x.status, x.errorCode])).toEqual([
       ["skipped", "bot_disabled"],
       ["skipped", "bot_disabled"],
+      ["skipped", "bot_disabled"],
     ]);
     // Події, що сталися, поки бот вимкнено, не надсилаються й після ввімкнення.
     await setPolicy(env, { enabled: true, allowStaff: false });
     await pass(env, "production", plus(t0, 6 * MIN_MS));
-    expect(await outbox(env)).toHaveLength(2);
+    expect(await outbox(env)).toHaveLength(3);
     await insertOrder(env, { createdAt: plus(t0, 7 * MIN_MS) });
     await pass(env, "production", plus(t0, 8 * MIN_MS));
     const fresh = (await outbox(env)).filter((x) => x.status === "pending");

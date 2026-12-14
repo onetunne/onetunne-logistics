@@ -14,6 +14,7 @@ import { enqueueJob } from "~/modules/jobs/queue.server";
 import { loadOrderRow, shippingAddressOf, type OrderRow } from "~/modules/orders/repository.server";
 import { VALIDATABLE_STATUSES, validateOrderInTx } from "~/modules/orders/workflow.server";
 import { cancelOrder, processPaidOrder } from "~/modules/shipments/waybill.server";
+import { resetPickingOnLinesChange } from "~/modules/packing/picking-lifecycle.server";
 import { syncOrderReservations } from "~/modules/inventory/reservations.server";
 import { enqueueFinanceOrderSync } from "~/modules/finance-sync/schedule.server";
 import { scheduleReconcileForInventoryWebhook } from "~/modules/inventory-sync/schedule.server";
@@ -774,6 +775,8 @@ async function applyOrderInTx(tx: Tx, ctx: ServiceContext, m: MappedOrder, mode:
   }
   // Позиції оновлюються зі збереженням id; резерв складу — різницею (syncOrderReservations у upsertOrder).
   if (replaceLines) await replaceLineItems(tx, existing.id, m, { addedOnUpdate: true });
+  // Комплектація до накладної для старих позицій недійсна — назад у чергу «До збору» (picking-lifecycle.server.ts).
+  if (replaceLines && lineDiff.changed) await resetPickingOnLinesChange(tx, existing.id, ctx.now());
   // Позначка неперенесених позицій: ставиться, поки Shopify і застосунок розходяться, а застосувати не можна;
   // знімається, коли позиції застосовано або вони знову збігаються.
   const linesPendingNow = lineDiff.changed && !replaceLines && open;

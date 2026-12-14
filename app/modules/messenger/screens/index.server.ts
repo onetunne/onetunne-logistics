@@ -11,6 +11,7 @@ import { HELP_SCREEN } from "./help.server";
 import { MENU_SCREEN } from "./menu.server";
 import * as notify from "./notify-registry.server";
 import * as orders from "./orders-registry.server";
+import * as picking from "./picking.server";
 import { SETTINGS_ACTIONS, SETTINGS_SCREEN } from "./settings.server";
 import * as warehouse from "./warehouse-registry.server";
 
@@ -22,8 +23,8 @@ let registered = false;
 
 export function registerBuiltinScreens(): void {
   if (registered) return;
-  for (const screen of [...CORE_SCREENS, ...orders.SCREENS, ...warehouse.SCREENS, ...notify.SCREENS]) registerScreen(screen);
-  for (const action of [...CORE_ACTIONS, ...orders.ACTIONS, ...warehouse.ACTIONS, ...notify.ACTIONS]) registerAction(action);
+  for (const screen of [...CORE_SCREENS, ...orders.SCREENS, ...warehouse.SCREENS, ...notify.SCREENS, ...picking.SCREENS]) registerScreen(screen);
+  for (const action of [...CORE_ACTIONS, ...orders.ACTIONS, ...warehouse.ACTIONS, ...notify.ACTIONS, ...picking.ACTIONS]) registerAction(action);
   for (const { name, step } of [...orders.PUMP_STEPS, ...warehouse.PUMP_STEPS, ...notify.PUMP_STEPS]) registerPumpStep(name, step);
   registered = true;
 }

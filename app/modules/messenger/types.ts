@@ -150,6 +150,18 @@ export interface OutDocument {
   buttons?: OutButton[][];
 }
 
+/**
+ * Фото за адресою https:// (комплектація: справжні фото товарів Shopify; канал сам завантажує файл за адресою — Telegram
+ * sendPhoto, T62). Підпис — HTML (≤ maxCaptionLength), без персональних даних. Адреса фото НЕ потрапляє в журнали.
+ */
+export interface OutPhoto {
+  kind: "photo";
+  url: string;
+  caption?: string;
+  protect?: boolean;
+  silent?: boolean;
+  buttons?: OutButton[][];
+}
 /** Обов'язкова відповідь на натискання кнопки (Telegram answerCallbackQuery). */
 export interface OutAnswer {
   kind: "answer";
@@ -175,7 +187,7 @@ export interface OutTyping {
   action: "typing" | "upload_document";
 }
 
-export type OutAction = OutMessage | OutEdit | OutDocument | OutAnswer | OutDelete | OutTyping;
+export type OutAction = OutMessage | OutEdit | OutDocument | OutPhoto | OutAnswer | OutDelete | OutTyping;
 
 /** Що записати в журнал бота про обробку (без тексту, персональних даних і сум). */
 export interface JournalNote {

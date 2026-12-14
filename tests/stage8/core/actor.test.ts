@@ -43,7 +43,7 @@ const keyboard = (actions: readonly OutAction[]): string[] => {
   return m && m.kind === "message" && m.replyKeyboard && m.replyKeyboard !== "remove" ? m.replyKeyboard.rows.flat() : [];
 };
 
-const ALL_SECTIONS = ["📦 Замовлення", "🚚 Накладні", "🏭 Склад", "💰 Фінанси", "🔔 Сповіщення", "⚙️ Налаштування", "❓ Допомога"];
+const ALL_SECTIONS = ["📦 Комплектація", "📦 Замовлення", "🚚 Накладні", "🏭 Склад", "💰 Фінанси", "🔔 Сповіщення", "⚙️ Налаштування", "❓ Допомога"];
 
 describe("messenger core: actor re-resolution and menu visibility (production mode)", () => {
   let env: TestEnv;

@@ -171,12 +171,14 @@ describe("waybill cancelled after «Packed» (regression)", () => {
     );
     expect((await queue("tab=needs_waybill")).rows.find((r) => r.id === id)).toMatchObject({ status: "awaiting_review" });
 
-    // Нова накладна → «Продовжити пакування» (те саме пакування, чекліст збережено) → «Запаковано» без повторного списання.
+    // Нова накладна → те саме пакування в роботі (чекліст збережено) → «Запаковано» без повторного списання.
+    // Комплектація (пакет B): пакування, узяте в роботу без накладної, з новою накладною одразу переходить до «Очікує
+    // комплектації» (advancePackingAfterWaybill у markCreated) — окремий крок «Продовжити пакування» більше не потрібен.
     const next = await createWaybill(env.ctx(OWNER), id, { source: "manual" });
     expect(next.kind).toBe("created");
-    expect(await orderStatus(id)).toBe("waybill_created");
-    expect(await numbersOf("tab=waybill_created")).toContain("#1001");
-    expect((await loadPackingScreen(env.ctx(), id)).canStart).toBe(true);
+    expect(await orderStatus(id)).toBe("awaiting_picking");
+    expect(await numbersOf("tab=awaiting_picking")).toContain("#1001");
+    expect(await activePacking(id)).toMatchObject({ id: packing.id, status: "in_progress" });
     expect(await startPacking(env.ctx(STAFF), id)).toMatchObject({ kind: "already_started", packingId: packing.id });
     expect(await orderStatus(id)).toBe("awaiting_picking");
     const again = await confirmPacked(env.ctx(STAFF), id, (await activePacking(id)).version);

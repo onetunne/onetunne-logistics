@@ -12,6 +12,9 @@
  *   «Не змінено» (той самий вміст) — успіх. Інша відмова 400 (повідомлення видалене / недоступне — T46, з постійною
  *   клавіатурою — T72) → результат надсилається НОВИМ повідомленням (захищеним: невідомо, чи був захищений оригінал).
  * - document → sendDocument multipart (T61, T80 ≤ 50 МБ), підпис — HTML, обрізаний до 1024 (T82), protect_content.
+ * - photo → sendPhoto за адресою https:// (Telegram завантажує фото сам, T62 — до 5 МБ): підпис — HTML, обрізаний до
+ *   1024, protect_content / disable_notification, inline-кнопки. Комплектація: для cdn.shopify.com — менше фото
+ *   (width=800, pickingPhotoUrl). Адреса фото не журналюється.
  * - answer → answerCallbackQuery (T47, текст ≤ 200 — T78); delete → deleteMessage (T76: лише молодші за 48 год; відмова
  *   400 + fallbackHtml → editMessageText цим текстом без кнопок — «🙈 Приховано.» замість даних, D5; документ так не
  *   змінити — відмову лише журналюємо кодом); typing → sendChatAction (T85 / T86). Ці три — «за можливості»: помилка API
@@ -37,6 +40,7 @@ import type {
   OutDocument,
   OutEdit,
   OutMessage,
+  OutPhoto,
   OutReplyKeyboard,
 } from "~/modules/messenger/types";
 
@@ -137,6 +141,8 @@ export class TelegramTransport implements MessengerTransport {
         return this.edit(chatId, action);
       case "document":
         return this.sendDocument(chatId, action);
+      case "photo":
+        return this.sendPhoto(chatId, action);
       case "answer": {
         const text = action.text ? truncatePlain(action.text, TELEGRAM_LIMITS.callbackAnswerMax) : undefined;
         await this.bestEffort("answer", () =>
@@ -272,6 +278,22 @@ export class TelegramTransport implements MessengerTransport {
     if (parts.length === 1) return null;
     // Текст понад 4096: перша частина — у відредагованому повідомленні, решта — новими (кнопки — під останнім).
     return this.sendParts(chatId, parts.slice(1), { last: markup, protect: true });
+  }
+
+  private async sendPhoto(chatId: number, p: OutPhoto): Promise<number | null> {
+    const caption = p.caption ? truncateCaption(p.caption, TELEGRAM_LIMITS.captionMax) : "";
+    const inline = inlineKeyboard(p.buttons);
+    const sent = await this.retry(() =>
+      this.client.sendPhoto({
+        chat_id: chatId,
+        photo: p.url,
+        ...(caption ? { caption, parse_mode: "HTML" as const } : {}),
+        ...(p.protect ? { protect_content: true } : {}),
+        ...(p.silent ? { disable_notification: true } : {}),
+        ...(inline ? { reply_markup: { inline_keyboard: inline } satisfies InlineKeyboardMarkup } : {}),
+      }),
+    );
+    return usableId(sent);
   }
 
   private async sendDocument(chatId: number, d: OutDocument): Promise<number | null> {

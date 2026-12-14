@@ -47,6 +47,7 @@ import {
 } from "~/modules/packaging/parcel";
 import { isParcelWeightOwnerVerified, planParcelBox } from "~/modules/packaging/parcel.server";
 import { closePackingOnOrderCancel, openCancelledAfterPackingIssue } from "~/modules/packing/lifecycle.server";
+import { advancePackingAfterWaybill } from "~/modules/packing/picking-lifecycle.server";
 import { enqueueOrderResync, shopifyLinesPending, type ResyncQueueResult } from "~/modules/shopify-sync/pending-lines.server";
 import { recordCarrierEstimate } from "~/modules/shipping-costs/estimates.server";
 
@@ -616,6 +617,7 @@ async function markCreated(
     }
     if (order.status === "awaiting_review") await setOrderStatus(tx, order, "waybill_created");
     await addEvent(tx, shipmentId, eventType, null, { waybillNumber: created.waybillNumber });
+    await advancePackingAfterWaybill(tx, current.orderId, ctx.now());
     await resolveCarrierIssues(tx, current.orderId, ctx.actor.id, eventType);
     await writeAudit(tx, ctx.actor, `waybill.${eventType}`, { type: "shipment", id: shipmentId }, {
       orderId: current.orderId,

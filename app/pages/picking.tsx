@@ -38,6 +38,7 @@ import {
   type QueueTab,
 } from "~/modules/packing/queue-filters";
 import { listPackingQueue } from "~/modules/packing/queue.server";
+import { countPickingQueue, listPickingQueue } from "~/modules/packing/picking.server";
 import { BulkEntryLinks } from "~/components/bulk-entry-links";
 import { BULK_ENTRY_KINDS, bulkEntryLinks, pickingPageBulkFilter } from "~/modules/bulk-operations/entry-links.server";
 import { getRequestContext } from "~/server/context.server";
@@ -72,8 +73,14 @@ import {
  * країна, модель, колір, працівник), масові дії (почати пакування, пріоритет, друк пакувальних листів та інвойсів,
  * зведений лист комплектації picking/pick-list, об'єднаний PDF етикеток перевізника) і вкладка «Потрібна накладна»
  * (звідти — вага й габарити посилки до накладної на екрані пакування). Пакування замовлення — picking/:orderId.
+ * Перша вкладка «До збору» (?tab=pick) — комплектація оплачених замовлень ДО накладної (picking.server.ts: узяти, зібрати,
+ * запакувати; статус замовлення не змінюється): короткі рядки для телефона — номер, товари, коробка, пріоритет, хто
+ * взяв і коли. Типова вкладка — черга з накладною (як і раніше).
  * Дозволи перевіряє сервер: черга й пакування — packing.perform; пріоритет — orders.edit.
  */
+
+/** Вкладка «До збору» (не входить у QUEUE_TABS: інше джерело — listPickingQueue). */
+const PICK_TAB = "pick";
 
 const BULK_FORM_ID = "packing-bulk-form";
 const SELECTION_NAME = "orderIds";
@@ -86,15 +93,23 @@ export async function loader({ request }: LoaderFunctionArgs) {
   } catch {
     throw new Response("Forbidden", { status: 403 });
   }
-  const filters = parseQueueFilters(new URL(request.url).searchParams);
-  const result = await listPackingQueue(ctx, filters);
+  const search = new URL(request.url).searchParams;
+  const filters = parseQueueFilters(search);
+  const pickTab = search.get("tab") === PICK_TAB;
+  // «До збору»: рядки — комплектація до накладної; черга з накладною — лише лічильники вкладок (один рядок).
+  const [result, pickCount, pick] = await Promise.all([
+    listPackingQueue(ctx, filters, pickTab ? { pageSize: 1 } : {}),
+    countPickingQueue(ctx, "before_waybill"),
+    pickTab ? listPickingQueue(ctx, { scope: "before_waybill", page: filters.page }) : null,
+  ]);
   const collator = new Intl.Collator(ctx.locale === "uk" ? "uk" : "en");
   const countries = result.options.countries
     .map((code) => ({ code, name: countryName(code, ctx.locale) }))
     .sort((a, b) => collator.compare(a.name, b.name));
   return {
     filters: { ...filters, page: result.page },
-    rows: result.rows,
+    // На вкладці «До збору» рядки черги з накладною не показуються — і не надсилаються (лише лічильники вкладок).
+    rows: pickTab ? [] : result.rows,
     total: result.total,
     page: result.page,
     pages: result.pages,
@@ -106,6 +121,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
     isDemo: ctx.mode === "demo",
     // Етап 7: «Масові дії» — друк документів частинами з фільтром черги, якщо він має точний відповідник.
     bulkLinks: bulkEntryLinks(ctx.actor, BULK_ENTRY_KINDS.picking, pickingPageBulkFilter(filters)),
+    /** Вкладка «До збору»: замовлення до накладної (null — відкрита інша вкладка) і їх кількість. */
+    pick,
+    pickCount,
   };
 }
 
@@ -200,12 +218,15 @@ export default function PickingPage() {
 
   const listHref = (f: Partial<QueueFilters>) => `${basePath}${buildQueueSearch(f)}`;
   const keep: Partial<QueueFilters> = { priority: filters.priority, country: filters.country, model: filters.model, color: filters.color, worker: filters.worker, q: filters.q };
-  const tabs: TabItem[] = QUEUE_TABS.map((tab: QueueTab) => ({
-    key: tab,
-    label: t(`packing.tab.${tab}`),
-    href: listHref({ ...keep, tab }),
-    count: data.counts[tab],
-  }));
+  const tabs: TabItem[] = [
+    { key: PICK_TAB, label: t("packing.tab.pick"), href: `${basePath}?tab=${PICK_TAB}`, count: data.pickCount },
+    ...QUEUE_TABS.map((tab: QueueTab) => ({
+      key: tab,
+      label: t(`packing.tab.${tab}`),
+      href: listHref({ ...keep, tab }),
+      count: data.counts[tab],
+    })),
+  ];
 
   // Попередній підрахунок для масових дій (за даними рядків поточної сторінки).
   const selectedRows = rows.filter((r) => selected.includes(r.id));
@@ -364,6 +385,18 @@ export default function PickingPage() {
         action={<Button to={href("orders")}>{t("packing.empty.toOrders")}</Button>}
       />
     );
+
+  if (data.pick) {
+    return (
+      <Page title={t("nav.picking")} subtitle={t("packing.pick.subtitle")}>
+        <Stack gap={4}>
+          <ActionBanner data={actionData} />
+          <Tabs items={tabs} selected={PICK_TAB} ariaLabel={t("packing.tabs.label")} />
+          <PickList pick={data.pick} />
+        </Stack>
+      </Page>
+    );
+  }
 
   const active = activeFilterCount(filters);
   const from = data.total === 0 ? 0 : (data.page - 1) * data.pageSize + 1;
@@ -616,6 +649,105 @@ export default function PickingPage() {
         ) : null}
       </Stack>
     </Page>
+  );
+}
+
+type PickData = NonNullable<Data["pick"]>;
+type PickRow = PickData["rows"][number];
+
+/** «До збору»: оплачені замовлення без накладної — компактні рядки (телефон — картки), посилання на екран пакування. */
+function PickList({ pick }: { pick: PickData }) {
+  const t = useT();
+  const locale = useLocale();
+  const href = useHref();
+  const basePath = href("picking");
+  const columns: Array<DataTableColumn<PickRow>> = [
+    {
+      key: "order",
+      header: t("packing.pick.col.order"),
+      primary: true,
+      render: (r) => (
+        <Stack as="span" direction="horizontal" gap={2} align="center" wrap>
+          <span>{r.orderNumber}</span>
+          <PriorityBadge priority={r.priority} />
+          {r.test ? <TestBadge /> : null}
+          {r.countryCode ? <InlineCode>{r.countryCode}</InlineCode> : null}
+        </Stack>
+      ),
+    },
+    {
+      key: "items",
+      header: t("packing.pick.col.items"),
+      render: (r) => (
+        <Stack as="span" direction="horizontal" gap={1} align="center" wrap>
+          <span>{t("packing.pick.items", { units: r.units, lines: r.lines })}</span>
+          {r.shopifyLinesPending ? (
+            <Badge tone="critical" size="sm">
+              {t("packing.pick.linesPending")}
+            </Badge>
+          ) : null}
+        </Stack>
+      ),
+    },
+    {
+      key: "box",
+      header: t("packing.pick.col.box"),
+      render: (r) => r.box ?? <Text as="span" tone="subdued">{t("packing.pick.noBox")}</Text>,
+    },
+    {
+      key: "worker",
+      header: t("packing.pick.col.worker"),
+      render: (r) =>
+        r.takenAt ? (
+          <Stack as="span" direction="horizontal" gap={1} align="center" wrap>
+            <span>{r.takenByMe ? t("packing.pick.mine", { time: formatDateTime(r.takenAt, locale) }) : t("packing.pick.taken", { name: r.takenByName ?? "—", time: formatDateTime(r.takenAt, locale) })}</span>
+            {r.picked ? (
+              <Badge tone="success" size="sm">
+                {t("packing.pick.picked")}
+              </Badge>
+            ) : null}
+          </Stack>
+        ) : (
+          <Text as="span" tone="subdued">
+            {t("packing.pick.free")}
+          </Text>
+        ),
+    },
+  ];
+  const from = pick.total === 0 ? 0 : (pick.page - 1) * pick.pageSize + 1;
+  const to = from === 0 ? 0 : from + pick.rows.length - 1;
+  const pageHref = (page: number) => `${basePath}?tab=${PICK_TAB}${page > 1 ? `&page=${page}` : ""}`;
+  return (
+    <Stack gap={4}>
+      <Text variant="body-sm" tone="subdued">
+        {t("packing.pick.hint")}
+      </Text>
+      <Card padded={false}>
+        <DataTable<PickRow>
+          caption={t("packing.pick.caption")}
+          rows={pick.rows}
+          rowKey={(r) => r.id}
+          rowHref={(r) => href(`picking/${r.id}`)}
+          columns={columns}
+          emptyState={<EmptyState title={t("packing.pick.empty")} description={t("packing.pick.emptyHint")} />}
+        />
+      </Card>
+      {pick.total > 0 ? (
+        <Stack direction="horizontal" gap={3} align="center" justify="between" wrap>
+          <Text variant="body-sm" tone="subdued">
+            {t("packing.list.range", { from, to, total: pick.total })}
+          </Text>
+          <Pagination
+            prevHref={pick.page > 1 ? pageHref(pick.page - 1) : null}
+            nextHref={pick.page < pick.pages ? pageHref(pick.page + 1) : null}
+            label={t("common.pageOf", { page: pick.page, pages: pick.pages })}
+            prevLabel={t("common.previous")}
+            nextLabel={t("common.next")}
+            ariaLabel={t("common.pagination")}
+          />
+        </Stack>
+      ) : null}
+    </Stack>
   );
 }
 

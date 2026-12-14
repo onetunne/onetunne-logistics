@@ -4,6 +4,8 @@
  * (зростає, як message_id Telegram), редагування / видалення змінюють рядок, відповіді на кнопку з текстом — рядок
  * виду "answer" (сповіщення-підказка), документи — base64 у payload лише до 2 МБ (інакше опис із розміром і
  * "too_large"). Видалення («🙈 Приховати») позначає рядок і стирає збережений вміст (текст, підпис, base64 файлу — B8).
+ * Фото (комплектація) — рядок виду "photo": адреса https:// і підпис (файл не завантажується — у демо фото товарів зазвичай
+ * немає, сторінка тоді показує лише підпис).
  * Ніколи не звертається до мережі. Межі — ті самі числа, що в Telegram (§2).
  */
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -11,7 +13,7 @@ import type { DbOrTx } from "~/db/client.server";
 import { messengerSimMessages } from "~/db/schema";
 import { TELEGRAM_CAPABILITIES } from "~/integrations/telegram/limits";
 import type { MessengerChannel } from "../constants";
-import type { ChannelCapabilities, MessengerTransport, OutAction, OutDocument, OutEdit, OutMessage } from "../types";
+import type { ChannelCapabilities, MessengerTransport, OutAction, OutDocument, OutEdit, OutMessage, OutPhoto } from "../types";
 
 /** Адреса чату симулятора (той самий шаблон, що CHECK messenger_sim_messages_address_chk). */
 export const SIM_ADDRESS_RE = /^sim-[a-z0-9-]{1,40}$/;
@@ -71,6 +73,20 @@ function messagePayload(a: OutMessage): Record<string, unknown> {
   };
 }
 
+/** Фото: адреса лише https:// (інша — не зберігається, лише підпис), підпис ≤ межі каналу. */
+function photoPayload(a: OutPhoto, caps: ChannelCapabilities): Record<string, unknown> {
+  const url = /^https:\/\/[^\s"<>]+$/i.test(a.url) && a.url.length <= 2000 ? a.url : null;
+  const caption = a.caption ? Array.from(a.caption).slice(0, caps.maxCaptionLength).join("") : null;
+  return {
+    kind: "photo",
+    url,
+    caption,
+    protect: Boolean(a.protect),
+    silent: Boolean(a.silent),
+    buttons: a.buttons ?? [],
+  };
+}
+
 function documentPayload(a: OutDocument, caps: ChannelCapabilities): Record<string, unknown> {
   const size = a.file.bytes.byteLength;
   const inline = size <= SIM_DOCUMENT_INLINE_MAX_BYTES && size <= caps.maxDocumentBytes;
@@ -111,6 +127,9 @@ export class SimulatorTransport implements MessengerTransport {
         case "document":
           ids.push(await appendSimMessage(this.db, address, "out", documentPayload(a, this.caps), this.now()));
           break;
+        case "photo":
+          ids.push(await appendSimMessage(this.db, address, "out", photoPayload(a, this.caps), this.now()));
+          break;
         case "answer":
           if (a.text) await appendSimMessage(this.db, address, "out", { kind: "answer", text: a.text, alert: Boolean(a.alert) }, this.now());
           ids.push(null);
@@ -145,6 +164,7 @@ export class SimulatorTransport implements MessengerTransport {
     const blanked: Record<string, unknown> = { ...p };
     if ("html" in p) blanked.html = "";
     if ("caption" in p) blanked.caption = null;
+    if ("url" in p) blanked.url = null;
     if ("data" in p) blanked.data = null;
     if ("text" in p) blanked.text = "";
     await this.db

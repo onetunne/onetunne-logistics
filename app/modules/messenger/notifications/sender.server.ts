@@ -24,6 +24,11 @@
  *     з кодом помилки.
  *  7. Журнал бота kind "notification" на КОЖЕН надісланий / невдалий / пропущений рядок: вид, результат, прив'язка, актор,
  *     ціль outbox (uuid) — БЕЗ тексту.
+ *  8. Фото (картка комплектації, RenderedNotification.photos) — ДО тексту, кожне окремим повідомленням без звуку (звук —
+ *     лише в тексті, тихі години — як для інших видів), з тим самим темпом і бюджетом. Фото, яке канал не прийняв (не
+ *     завантажив за адресою тощо), — попередження в журналі (вид і код, БЕЗ адреси) і далі; 429 — як для тексту (рядок
+ *     відкладено, спроба не витрачається). Хід зберігається в error_code рядка («photos.<n>» — n фото вже оброблено): повтор
+ *     після 429, бюджету чи помилки тексту не надсилає ті самі фото вдруге; надісланий рядок код очищає.
  */
 import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 import { runtimeErrorLogFields, type DbOrTx } from "~/db/client.server";
@@ -219,8 +224,25 @@ type Finish =
   | { status: "skipped"; code: string }
   | { status: "failed"; code: string }
   | { status: "retry"; code: string }
-  | { status: "rate_limited"; until: Date }
-  | { status: "released" };
+  /** code — хід фото («photos.<n>»), інакше "rate_limited". */
+  | { status: "rate_limited"; until: Date; code?: string }
+  /** code — хід фото («photos.<n>»): записується, щоб наступний прохід продовжив з наступного фото. */
+  | { status: "released"; code?: string };
+
+/** Хід надсилання фото рядка: «photos.<n>[.<код помилки>]» в error_code — n фото вже оброблено. */
+const PHOTO_PROGRESS_RE = /^photos\.(\d{1,2})(?:\.|$)/;
+
+/** Скільки фото рядка вже оброблено (попередні спроби); 0 — жодного. */
+export function photoProgress(errorCode: string | null | undefined): number {
+  const m = PHOTO_PROGRESS_RE.exec(errorCode ?? "");
+  return m ? Number(m[1]) : 0;
+}
+
+/** Код ходу фото (з кодом помилки тексту для повтору). */
+export function photoProgressCode(done: number, code?: string): string {
+  const base = `photos.${Math.max(0, Math.min(99, Math.trunc(done)))}`;
+  return code ? `${base}.${code}` : base;
+}
 
 type FinalState = "sent" | "skipped" | "failed" | "deferred";
 
@@ -292,7 +314,9 @@ export async function sendOutboxBatch(deps: SenderDeps): Promise<SendResult> {
       }
       const held = holdUntil.get(group.linkId);
       if (held) {
-        await settle(group.rows, { status: "rate_limited", until: held });
+        // Хід фото (рядок картки комплектації, частину фото вже надіслано) зберігається.
+        const done = group.rows.length === 1 ? photoProgress(group.rows[0]!.errorCode) : 0;
+        await settle(group.rows, { status: "rate_limited", until: held, ...(done > 0 ? { code: photoProgressCode(done) } : {}) });
         continue;
       }
       const reason = skipReason(group.kind, link, actor, policy, nowFn());
@@ -336,15 +360,62 @@ export async function sendOutboxBatch(deps: SenderDeps): Promise<SendResult> {
       }
 
       const isPaced = paced(link.address);
-      if (isPaced) {
+      /** Пауза темпу перед повідомленням у чат прив'язки; false — бюджет проходу вичерпано (нічого не надіслано). */
+      const pace = async (): Promise<boolean> => {
+        if (!isPaced) return true;
         const nowMs = clockMs();
         const wait = Math.max(0, lastSendMs + OUTBOX_PACING.minGapMs - nowMs, (lastByChat.get(link.address) ?? Number.NEGATIVE_INFINITY) + OUTBOX_PACING.perChatGapMs - nowMs);
-        if (nowMs + wait - startedMs > budget) {
-          budgetSpent = true;
-          await settle(sending, { status: "released" });
-          continue;
-        }
+        if (nowMs + wait - startedMs > budget) return false;
         if (wait > 0) await sleep(wait);
+        return true;
+      };
+      const markSent = () => {
+        if (isPaced) {
+          lastSendMs = clockMs();
+          lastByChat.set(link.address, lastSendMs);
+        }
+      };
+
+      // Фото перед текстом (лише картка комплектації — вид поза переліками, рядок один). Хід — у error_code рядка.
+      const photos = rendered.photos ?? [];
+      let photosDone = photos.length > 0 && sending.length === 1 ? Math.min(photoProgress(sending[0]!.errorCode), photos.length) : 0;
+      let stopped = false;
+      while (photosDone < photos.length) {
+        if (!(await pace())) {
+          budgetSpent = true;
+          await settle(sending, { status: "released", code: photoProgressCode(photosDone) });
+          stopped = true;
+          break;
+        }
+        const photo = photos[photosDone]!;
+        try {
+          await transport.deliver(link.address, [{ kind: "photo", url: photo.url, caption: photo.caption, silent: true }]);
+          photosDone += 1;
+        } catch (e) {
+          const c = classifySendError(e);
+          if (c.retryAfterMs !== null) {
+            // 429: це фото — наступним проходом (спроба не витрачається), решта рядків цього чату — теж.
+            logger.warn("messenger.notify_send_failed", { kind: group.kind, code: c.code, retryAfterMs: c.retryAfterMs });
+            const until = new Date(nowFn().getTime() + c.retryAfterMs);
+            holdUntil.set(group.linkId, until);
+            await settle(sending, { status: "rate_limited", until, code: photoProgressCode(photosDone) });
+            stopped = true;
+            break;
+          }
+          // Фото не прийнято (адреса, формат, мережа): лише вид і код — без адреси фото; далі наступне фото й текст.
+          logger.warn("messenger.notify_photo_failed", { kind: group.kind, code: c.code });
+          photosDone += 1;
+        } finally {
+          markSent();
+        }
+      }
+      if (stopped) continue;
+      const progress = photos.length > 0 ? photoProgressCode(photosDone) : null;
+
+      if (!(await pace())) {
+        budgetSpent = true;
+        await settle(sending, { status: "released", ...(progress ? { code: progress } : {}) });
+        continue;
       }
 
       const sentAtMs = clockMs();
@@ -366,15 +437,15 @@ export async function sendOutboxBatch(deps: SenderDeps): Promise<SendResult> {
         if (c.retryAfterMs !== null) {
           const until = new Date(nowFn().getTime() + c.retryAfterMs);
           holdUntil.set(group.linkId, until);
-          await settle(sending, { status: "rate_limited", until });
+          await settle(sending, { status: "rate_limited", until, ...(progress ? { code: progress } : {}) });
+        } else if (c.permanent) {
+          await settle(sending, { status: "failed", code: c.code }, clockMs() - sentAtMs);
         } else {
-          await settle(sending, c.permanent ? { status: "failed", code: c.code } : { status: "retry", code: c.code }, clockMs() - sentAtMs);
+          // Повтор: фото, уже надіслані цією спробою, наступна не повторює (хід + код помилки).
+          await settle(sending, { status: "retry", code: progress ? photoProgressCode(photosDone, c.code) : c.code }, clockMs() - sentAtMs);
         }
       } finally {
-        if (isPaced) {
-          lastSendMs = clockMs();
-          lastByChat.set(link.address, lastSendMs);
-        }
+        markSent();
       }
     }
   }
@@ -426,10 +497,13 @@ async function applyFinish(db: DbOrTx, rows: readonly OutboxRow[], f: Finish, no
       return all("failed");
     case "rate_limited":
       // 429 — не невдача рядка: спроба не витрачається.
-      await db.update(messengerOutbox).set({ nextAttemptAt: f.until, errorCode: "rate_limited" }).where(pendingOnly);
+      await db.update(messengerOutbox).set({ nextAttemptAt: f.until, errorCode: safeCode(f.code ?? "rate_limited") }).where(pendingOnly);
       return all("deferred");
     case "released":
-      await db.update(messengerOutbox).set({ nextAttemptAt: now }).where(pendingOnly);
+      await db
+        .update(messengerOutbox)
+        .set({ nextAttemptAt: now, ...(f.code ? { errorCode: safeCode(f.code) } : {}) })
+        .where(pendingOnly);
       return all("deferred");
     case "retry": {
       // Спроби кожного рядка рахуються окремо (у групі можуть бути рядки з різною кількістю спроб).

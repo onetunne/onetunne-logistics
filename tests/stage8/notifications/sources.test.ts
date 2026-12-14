@@ -107,12 +107,14 @@ describe("notification sources (demo mode)", () => {
     const rows = await outbox(env);
     const owner = rows.filter((x) => x.linkId === ownerLink);
     const staff = rows.filter((x) => x.linkId === staffLink);
-    // Власник — усі 9 типів джерел; працівник — без повернення коштів і критичних помилок.
+    // Власник — усі 9 типів джерел (картка комплектації — типово вимкнена); працівник — без повернення коштів і критичних
+    // помилок, зате з карткою комплектації нового оплаченого замовлення (packing.perform).
     expect(owner.map((x) => [x.kind, x.dedupeKey]).sort()).toEqual(Object.entries(keys).sort());
     expect(staff.map((x) => [x.kind, x.dedupeKey]).sort()).toEqual(
-      Object.entries(keys)
-        .filter(([k]) => k !== "refund" && k !== "system_error")
-        .sort(),
+      [
+        ...Object.entries(keys).filter(([k]) => k !== "refund" && k !== "system_error"),
+        ["picking_card", keys.new_order.replace(/^new_order:/, "picking:")],
+      ].sort(),
     );
     expect(r.total).toBe(rows.length);
     expect(rows.every((x) => x.status === "pending" && x.attempts === 0 && x.channel === "telegram")).toBe(true);

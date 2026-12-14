@@ -32,20 +32,25 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("notifications on PostgreSQL: co
     const t0 = nextDay();
     await Promise.all([pass(env, "demo", t0), pass(env, "demo", t0), pass(env, "demo", t0)]);
     let events = 0;
+    let paidOrders = 0;
     for (let round = 1; round <= 4; round++) {
       const at = plus(t0, round * MIN_MS);
       for (let i = 0; i < 8; i++) {
         const o = await insertOrder(env, { createdAt: at });
         await insertIssue(env, o.id, { code: "PHONE_INVALID", createdAt: at });
         events += 2;
+        paidOrders += 1;
       }
       await Promise.all(Array.from({ length: 4 }, () => pass(env, "demo", plus(at, 30_000))));
     }
     const rows = await outbox(env);
-    expect(rows).toHaveLength(events * 2);
+    // Працівник (packing.perform) отримує ще й картку комплектації кожного нового оплаченого замовлення (picking_card,
+    // власнику типово вимкнено) — теж рівно одну.
+    expect(rows).toHaveLength(events * 2 + paidOrders);
     expect(new Set(rows.map((r) => `${r.linkId}|${r.dedupeKey}`)).size).toBe(rows.length);
     expect(rows.filter((r) => r.linkId === ownerLink)).toHaveLength(events);
-    expect(rows.filter((r) => r.linkId === staffLink)).toHaveLength(events);
+    expect(rows.filter((r) => r.linkId === staffLink)).toHaveLength(events + paidOrders);
+    expect(rows.filter((r) => r.kind === "picking_card").map((r) => r.linkId)).toEqual(Array.from({ length: paidOrders }, () => staffLink));
   });
 
   it("concurrent senders → every row is sent exactly once", async () => {

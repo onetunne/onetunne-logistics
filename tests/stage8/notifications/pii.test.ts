@@ -117,7 +117,7 @@ describe("notifications carry no personal data (§5.6)", () => {
     const sentKinds = new Set(rows.filter((r) => r.status === "sent").map((r) => r.kind));
     // Види, джерела яких — ще заглушки спільної основи: пакет, що реалізує вид, прибирає його звідси (і має показати тут,
     // що його повідомлення без персональних даних).
-    const PENDING_KINDS = new Set<string>(["picking_card", "problem_alert", "daily_ops_report"]);
+    const PENDING_KINDS = new Set<string>(["problem_alert", "daily_ops_report"]);
     expect([...sentKinds].sort()).toEqual(OUTBOX_KINDS.filter((k) => !PENDING_KINDS.has(k)).sort());
     expect(rows.filter((r) => r.status !== "sent").map((r) => [r.kind, r.status, r.errorCode])).toEqual([]);
     expect(sentHtml(transport, OWNER_CHAT).length).toBeGreaterThan(5);
@@ -128,7 +128,9 @@ describe("notifications carry no personal data (§5.6)", () => {
   it("no rendered notification contains any personal data, waybill / tracking number or carrier free text", async () => {
     const html = [...sentHtml(transport, OWNER_CHAT), ...sentHtml(transport, STAFF_CHAT)];
     const buttons = transport.sent().flatMap((a) => (a.kind === "message" && a.buttons ? a.buttons.flat().map((b) => `${b.text} ${b.callback ?? ""} ${b.url ?? ""}`) : []));
-    const all = [...html, ...buttons].join("\n");
+    // Фото товарів (картка комплектації): підписи й адреси — теж лише каталог.
+    const photos = transport.sent().flatMap((a) => (a.kind === "photo" ? [a.caption ?? "", a.url] : []));
+    const all = [...html, ...buttons, ...photos].join("\n");
     const leaks = (await forbidden()).filter((v) => all.includes(v) || all.includes(esc(v)));
     expect(leaks).toEqual([]);
     expect(all.length).toBeGreaterThan(1000);
