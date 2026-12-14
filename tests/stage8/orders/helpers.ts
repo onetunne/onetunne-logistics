@@ -12,9 +12,22 @@ import type { CoreDeps } from "~/modules/messenger/core.server";
 import { createLinkCode } from "~/modules/messenger/links.server";
 import { listSimMessages, simulateInbound } from "~/modules/messenger/simulator/chat.server";
 import { SimulatorTransport } from "~/modules/messenger/simulator/transport.server";
-import type { ChannelCapabilities, InboundEvent, InboundResult } from "~/modules/messenger/types";
+import type { ChannelCapabilities, InboundEvent, InboundResult, OutAction } from "~/modules/messenger/types";
 import type { TestEnv } from "../../helpers";
-import { OWNER_IDS, SENDER, clock } from "../core/helpers";
+import { OWNER_IDS, SENDER, assertTelegramSafeActions, clock } from "../core/helpers";
+
+/** Симулятор, який додатково перевіряє дії за правилами Telegram (HTML, дані кнопок) — те саме ядро піде й у Telegram. */
+class CheckedSimulatorTransport extends SimulatorTransport {
+  override async deliver(address: string, actions: readonly OutAction[]): Promise<Array<number | null>> {
+    try {
+      assertTelegramSafeActions(actions);
+    } catch (e) {
+      console.error(`TELEGRAM_RULE_VIOLATION: ${e instanceof Error ? e.message : String(e)}`);
+      throw e;
+    }
+    return super.deliver(address, actions);
+  }
+}
 
 /** Вихідне повідомлення симулятора (payload рядка messenger_sim_messages). */
 export interface SimOut {
@@ -104,7 +117,7 @@ export function harness(
   opts: { carriers?: CarrierRegistry; time?: ReturnType<typeof clock>; caps?: ChannelCapabilities } = {},
 ): OrdersHarness {
   const time = opts.time ?? clock();
-  const transport = new SimulatorTransport(env.handle.db, { now: time.now, ...(opts.caps ? { caps: opts.caps } : {}) });
+  const transport = new CheckedSimulatorTransport(env.handle.db, { now: time.now, ...(opts.caps ? { caps: opts.caps } : {}) });
   const base = env.ctx(SYSTEM_ACTOR);
   const deps: CoreDeps = {
     ctx: { ...base, mode: "demo", now: time.now, ...(opts.carriers ? { carriers: opts.carriers } : {}) },

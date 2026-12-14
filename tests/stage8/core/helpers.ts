@@ -25,6 +25,7 @@ import type {
 import { updateSetting } from "~/modules/settings/settings.server";
 import type { AppMode } from "~/server/types";
 import { OWNER, type TestEnv } from "../../helpers";
+import { parseTelegramHtml } from "../telegram/bot-api-rules";
 
 export const DEMO_OWNER = makeActor({ id: "demo-owner", displayName: "Demo Owner", role: "owner" });
 export const DEMO_STAFF = makeActor({ id: "demo-staff", displayName: "Demo Staff", role: "staff" });
@@ -38,7 +39,26 @@ export const SHOP_STAFF = makeActor({ id: `shopify:${STAFF_SUB}`, displayName: "
 
 export const SENDER: InboundSender = { externalId: "700000001", label: "@fictional_user", languageCode: "uk" };
 
-/** Транспорт, що лише записує доставлені дії (id повідомлень — зростаючі числа). */
+/**
+ * Те, що справжній Telegram відхилив би в діях ядра (незалежно від транспорту): HTML тексту / підпису, який не розбирається
+ * за правилами parse_mode HTML (не екрановані «<», «&», «>», непідтримувані теги), дані кнопки поза 1–64 байтами.
+ * Довжину тексту не перевіряємо — транспорт Telegram ділить довгий текст (≤ 4096) і обрізає підпис (≤ 1024).
+ */
+export function assertTelegramSafeActions(actions: readonly OutAction[]): void {
+  for (const a of actions) {
+    const html = a.kind === "message" || a.kind === "edit" ? a.html : a.kind === "photo" || a.kind === "document" ? a.caption : undefined;
+    if (html) parseTelegramHtml(html);
+    const buttons = a.kind === "message" || a.kind === "edit" || a.kind === "photo" || a.kind === "document" ? (a.buttons ?? []) : [];
+    for (const b of buttons.flat()) {
+      if (typeof b.callback === "string") {
+        const bytes = Buffer.byteLength(b.callback, "utf8");
+        if (bytes < 1 || bytes > 64) throw new Error(`callback data of «${b.text}» is ${bytes} bytes (Telegram: 1-64)`);
+      }
+    }
+  }
+}
+
+/** Транспорт, що лише записує доставлені дії (id повідомлень — зростаючі числа); дії — суворо за правилами Telegram. */
 export class RecordingTransport implements MessengerTransport {
   readonly channel = "telegram" as const;
   deliveries: Array<{ address: string; actions: OutAction[] }> = [];
@@ -50,6 +70,13 @@ export class RecordingTransport implements MessengerTransport {
     if (this.failNext) {
       this.failNext = false;
       throw new Error("transport down (test)");
+    }
+    try {
+      assertTelegramSafeActions(actions);
+    } catch (e) {
+      // Ядро ковтає помилки доставки (safeDeliver) — порушення має бути видно в звіті тестів.
+      console.error(`TELEGRAM_RULE_VIOLATION: ${e instanceof Error ? e.message : String(e)}`);
+      throw e;
     }
     this.deliveries.push({ address, actions: [...actions] });
     return actions.map((a) => (a.kind === "message" || a.kind === "document" ? ++this.next : null));

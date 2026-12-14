@@ -6,6 +6,7 @@
 import { vi } from "vitest";
 import { TelegramApiError, type TelegramBotClient } from "~/integrations/telegram/client.server";
 import type { Message } from "~/integrations/telegram/types";
+import { BotApiRuleError, checkCallbackAnswerText, checkCaption, checkKnownParams, checkMessageText, checkReplyMarkup } from "./bot-api-rules";
 
 /** Вигаданий токен у форматі T7 (`123456:ABC-DEF…`). */
 export const TOKEN = "7000000001:AAFakeTestTokenOnly-not_real_0123456789";
@@ -41,13 +42,63 @@ export interface ClientCall {
 
 type Handler = (params: unknown, call: number) => unknown;
 
+type SentKind = "text" | "photo" | "document";
+
 /**
- * Підроблений клієнт: записує виклики; відповідь методу — з handlers (функція може кинути TelegramApiError), інакше
+ * Суворі правила Bot API (bot-api-rules.ts) для параметрів, які транспорт передає клієнту: те, що справжній Telegram
+ * відхилив би (400) або мовчки відкинув (параметр, якого метод не має), — помилка TelegramApiError, як від справжнього
+ * клієнта. editMessageText на фото / документі, надісланому цим клієнтом, → 400 «there is no text in the message to edit».
+ */
+function strictCheck(method: keyof TelegramBotClient, params: unknown, kinds: ReadonlyMap<number, SentKind>): void {
+  const p = (params ?? {}) as Record<string, unknown>;
+  switch (method) {
+    case "sendMessage":
+      checkKnownParams(method, p);
+      checkMessageText(p.text, p.parse_mode);
+      checkReplyMarkup(p.reply_markup, "send");
+      return;
+    case "sendPhoto":
+    case "sendDocument":
+      checkKnownParams(method, p);
+      checkCaption(p.caption, p.parse_mode);
+      checkReplyMarkup(p.reply_markup, "send");
+      return;
+    case "editMessageText": {
+      checkKnownParams(method, p);
+      const kind = typeof p.message_id === "number" ? kinds.get(p.message_id) : undefined;
+      if (kind !== undefined && kind !== "text") throw new BotApiRuleError(400, "Bad Request: there is no text in the message to edit");
+      checkMessageText(p.text, p.parse_mode);
+      checkReplyMarkup(p.reply_markup, "edit");
+      return;
+    }
+    case "editMessageReplyMarkup":
+      checkKnownParams(method, p);
+      checkReplyMarkup(p.reply_markup, "edit");
+      return;
+    case "answerCallbackQuery":
+      checkKnownParams(method, p);
+      checkCallbackAnswerText(p.text);
+      return;
+    case "deleteMessage":
+    case "sendChatAction":
+      checkKnownParams(method, p);
+      return;
+    default:
+      return;
+  }
+}
+
+const SENT_KIND: Partial<Record<keyof TelegramBotClient, SentKind>> = { sendMessage: "text", sendPhoto: "photo", sendDocument: "document" };
+
+/**
+ * Підроблений клієнт: записує виклики; спершу — суворі правила Bot API (strictCheck: порушення → TelegramApiError
+ * api_400, як від справжнього Telegram); відповідь методу — з handlers (функція може кинути TelegramApiError), інакше
  * типова (повідомлення з наступним id / true / BotFullInfo / WebhookInfo).
  */
 export function fakeClient(handlers: Partial<Record<keyof TelegramBotClient, Handler>> = {}) {
   const calls: ClientCall[] = [];
   let nextId = 100;
+  const kinds = new Map<number, SentKind>();
   const counters = new Map<string, number>();
   const defaults: Record<keyof TelegramBotClient, () => unknown> = {
     getMe: () => ({ id: 7000000001, is_bot: true, first_name: "OT Test", username: "OneTunneTestBot", can_join_groups: false }),
@@ -72,8 +123,18 @@ export function fakeClient(handlers: Partial<Record<keyof TelegramBotClient, Han
       calls.push({ method, params });
       const n = (counters.get(method) ?? 0) + 1;
       counters.set(method, n);
+      try {
+        strictCheck(method, params, kinds);
+      } catch (e) {
+        if (!(e instanceof BotApiRuleError)) throw e;
+        throw new TelegramApiError({ code: `api_${e.errorCode}`, method, description: e.description, httpStatus: e.errorCode });
+      }
       const handler = handlers[method];
-      return handler ? handler(params, n) : defaults[method]();
+      const result = handler ? handler(params, n) : defaults[method]();
+      const kind = SENT_KIND[method];
+      const id = (result as Partial<Message> | null)?.message_id;
+      if (kind && typeof id === "number") kinds.set(id, kind);
+      return result;
     };
   }
   return { client: client as unknown as TelegramBotClient, calls };
