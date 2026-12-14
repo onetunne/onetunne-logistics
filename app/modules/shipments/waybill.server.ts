@@ -1009,6 +1009,11 @@ export async function cancelOrder(ctx: ServiceContext, orderId: string): Promise
   if (active?.status === "created") await cancelWaybill(ctx, active.id, { purpose: "order_cancelled" });
   await ctx.db.transaction(async (tx) => {
     const fresh = await loadOrderRow(tx, orderId, { forUpdate: true });
+    // Перевірка вище — без блокування: між нею й цією транзакцією паралельний запит (масова дія, автоматизація, бот,
+    // «Переоформити») міг почати НОВУ накладну (запис «creating» — під тим самим блокуванням замовлення в createWaybill).
+    // Скасоване замовлення з живою накладною в перевізника — ні: повторна перевірка під блокуванням, рішення — менеджеру
+    // (синхронізація Shopify відкриває SHOPIFY_CANCELLED_AFTER_SHIPMENT).
+    if (await findActiveShipment(tx, orderId)) throw new DomainError("waybill.resolveFirst", 409);
     // Етап 5: активне пакування закривається (порядок блокувань: замовлення → пакування → баланси резерву нижче).
     const packing = await closePackingOnOrderCancel(tx, ctx.actor, orderId, ctx.now());
     await setOrderStatus(tx, fresh, "cancelled", { cancelledAt: ctx.now() });
