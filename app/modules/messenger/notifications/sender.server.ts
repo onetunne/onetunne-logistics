@@ -27,7 +27,8 @@
  *  8. Фото (картка комплектації, RenderedNotification.photos) — ДО тексту, кожне окремим повідомленням без звуку (звук —
  *     лише в тексті, тихі години — як для інших видів), з тим самим темпом і бюджетом. Фото, яке канал не прийняв (не
  *     завантажив за адресою тощо), — попередження в журналі (вид і код, БЕЗ адреси) і далі; 429 — як для тексту (рядок
- *     відкладено, спроба не витрачається). Хід зберігається в error_code рядка («photos.<n>» — n фото вже оброблено): повтор
+ *     відкладено, спроба не витрачається); відмова для всього чату (4xx, крім 400 і 429: 403 — бота заблоковано) — рядок
+ *     failed одразу, без решти фото й тексту. Хід зберігається в error_code рядка («photos.<n>» — n фото вже оброблено): повтор
  *     після 429, бюджету чи помилки тексту не надсилає ті самі фото вдруге; надісланий рядок код очищає.
  */
 import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
@@ -399,6 +400,14 @@ export async function sendOutboxBatch(deps: SenderDeps): Promise<SendResult> {
             const until = new Date(nowFn().getTime() + c.retryAfterMs);
             holdUntil.set(group.linkId, until);
             await settle(sending, { status: "rate_limited", until, code: photoProgressCode(photosDone) });
+            stopped = true;
+            break;
+          }
+          if (c.permanent && c.code !== "api_400") {
+            // Відмова для всього чату (403 — працівник заблокував бота, 401 / 404 — токен): решта фото й текст так само
+            // не дійдуть — рядок завершується одразу, без марних запитів (так само, як відмова на тексті).
+            logger.warn("messenger.notify_send_failed", { kind: group.kind, code: c.code, retryAfterMs: null });
+            await settle(sending, { status: "failed", code: c.code });
             stopped = true;
             break;
           }

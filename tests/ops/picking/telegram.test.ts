@@ -9,6 +9,7 @@ import { TELEGRAM_API_BASE, TelegramApiError, createTelegramClient, type FetchLi
 import { htmlVisibleLength } from "~/integrations/telegram/html";
 import { listSimMessages } from "~/modules/messenger/simulator/chat.server";
 import { SIMULATOR_CAPS, SimulatorTransport } from "~/modules/messenger/simulator/transport.server";
+import type { OutAction } from "~/modules/messenger/types";
 import { TelegramTransport } from "~/modules/telegram/transport.server";
 import { buildChatView } from "~/pages/telegram-simulator";
 import { createTestEnv, type TestEnv } from "../../helpers";
@@ -121,6 +122,44 @@ describe("TelegramTransport: photo", () => {
     expect(fake.calls).toHaveLength(2);
     const slow = fakeClient({ sendPhoto: () => { throw apiFailure("api_429", "Too Many Requests", 30); } });
     await expect(new TelegramTransport(slow.client, { sleep }).deliver("111222333", [{ kind: "photo", url: PHOTO }])).rejects.toMatchObject({ code: "api_429", retryAfter: 30 });
+  });
+
+  // Регресія: фото, яке Telegram не зміг завантажити (400) або тайм-аут, кидало помилку з deliver і обривало решту дій —
+  // у «📷 Фото товарів» губилися наступні фото й копія картки з кнопками.
+  it("a photo Telegram cannot fetch (400: wrong file identifier / failed to get HTTP URL content / wrong type, or a timeout) is skipped: null, only the code is logged, the next actions are delivered", async () => {
+    const descriptions = [
+      "Bad Request: wrong file identifier/HTTP URL specified",
+      "Bad Request: failed to get HTTP URL content",
+      "Bad Request: wrong type of the web page content",
+    ];
+    const fake = fakeClient({
+      sendPhoto: (_p, n) => {
+        if (n <= 3) throw apiFailure("api_400", descriptions[n - 1]!);
+        if (n === 4) throw apiFailure("timeout");
+        return sentMessage(90 + n);
+      },
+    });
+    const { logger } = await import("~/lib/logger.server");
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      const t = new TelegramTransport(fake.client, { sleep });
+      const photos = Array.from({ length: 5 }, (): OutAction => ({ kind: "photo", url: PHOTO, caption: "<b>x</b>", silent: true }));
+      const ids = await t.deliver("111222333", [...photos, { kind: "message", html: "<b>Картка</b>", buttons: [[{ text: "✋ Взяти в роботу", callback: "pk:take:x" }]] }]);
+      expect(ids).toEqual([null, null, null, null, 95, 101]);
+      expect(fake.calls.map((c) => c.method)).toEqual(["sendPhoto", "sendPhoto", "sendPhoto", "sendPhoto", "sendPhoto", "sendMessage"]);
+      expect(warn.mock.calls.filter(([e]) => e === "telegram.photo_skipped").map(([, d]) => d)).toEqual([{ code: "api_400" }, { code: "api_400" }, { code: "api_400" }, { code: "timeout" }]);
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/cdn\.shopify|wrong|HTTP URL/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("chat-level failures on a photo (403 blocked, network) are still thrown to the caller", async () => {
+    const blocked = fakeClient({ sendPhoto: () => { throw apiFailure("api_403", "Forbidden: bot was blocked by the user"); } });
+    await expect(new TelegramTransport(blocked.client, { sleep }).deliver("111222333", [{ kind: "photo", url: PHOTO }, { kind: "message", html: "x" }])).rejects.toMatchObject({ code: "api_403" });
+    expect(blocked.calls.map((c) => c.method)).toEqual(["sendPhoto"]);
+    const offline = fakeClient({ sendPhoto: () => { throw apiFailure("network"); } });
+    await expect(new TelegramTransport(offline.client, { sleep }).deliver("111222333", [{ kind: "photo", url: PHOTO }])).rejects.toMatchObject({ code: "network" });
   });
 });
 

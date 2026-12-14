@@ -13,8 +13,12 @@
  *   клавіатурою — T72) → результат надсилається НОВИМ повідомленням (захищеним: невідомо, чи був захищений оригінал).
  * - document → sendDocument multipart (T61, T80 ≤ 50 МБ), підпис — HTML, обрізаний до 1024 (T82), protect_content.
  * - photo → sendPhoto за адресою https:// (Telegram завантажує фото сам, T62 — до 5 МБ): підпис — HTML, обрізаний до
- *   1024, protect_content / disable_notification, inline-кнопки. Комплектація: для cdn.shopify.com — менше фото
- *   (width=800, pickingPhotoUrl). Адреса фото не журналюється.
+ *   1024, protect_content / disable_notification, inline-кнопки. Комплектація: для cdn.shopify.com — менше фото JPEG
+ *   (width=800, format=pjpg для JPEG — pickingPhotoUrl). Фото лише ілюструє: відмову Telegram завантажити його (400 —
+ *   «wrong file identifier/HTTP URL specified», «failed to get HTTP URL content», «wrong type of the web page content»
+ *   тощо) і тайм-аут (Telegram завантажує файл, поки ми чекаємо; повтор міг би дати дубль) транспорт ПРОПУСКАЄ (null,
+ *   у журналі — лише код), і решта дій — зокрема картка з кнопками після фото — доставляється. 429 (після політики
+ *   повторів), 403 та інші збої — викликачу, як для інших дій. Адреса фото не журналюється.
  * - answer → answerCallbackQuery (T47, текст ≤ 200 — T78); delete → deleteMessage (T76: лише молодші за 48 год; відмова
  *   400 + fallbackHtml → editMessageText цим текстом без кнопок — «🙈 Приховано.» замість даних, D5; документ так не
  *   змінити — відмову лише журналюємо кодом); typing → sendChatAction (T85 / T86). Ці три — «за можливості»: помилка API
@@ -100,6 +104,9 @@ export function isNotModifiedError(e: unknown): boolean {
 
 /** Відмова Telegram виконати запит із такими даними (400): повідомлення не можна редагувати / видалити тощо. */
 const isBadRequest = (e: unknown): e is TelegramApiError => e instanceof TelegramApiError && e.code === "api_400";
+
+/** Фото не доставлено через саме фото (400 — адреса / вміст / тип файлу) або результат невідомий (тайм-аут). */
+const isSkippablePhotoError = (e: unknown): e is TelegramApiError => isBadRequest(e) || (e instanceof TelegramApiError && e.code === "timeout");
 
 interface PartsMarkup {
   /** Розмітка першої частини (лише постійна клавіатура разом з inline-кнопками — див. опис модуля). */
@@ -283,17 +290,24 @@ export class TelegramTransport implements MessengerTransport {
   private async sendPhoto(chatId: number, p: OutPhoto): Promise<number | null> {
     const caption = p.caption ? truncateCaption(p.caption, TELEGRAM_LIMITS.captionMax) : "";
     const inline = inlineKeyboard(p.buttons);
-    const sent = await this.retry(() =>
-      this.client.sendPhoto({
-        chat_id: chatId,
-        photo: p.url,
-        ...(caption ? { caption, parse_mode: "HTML" as const } : {}),
-        ...(p.protect ? { protect_content: true } : {}),
-        ...(p.silent ? { disable_notification: true } : {}),
-        ...(inline ? { reply_markup: { inline_keyboard: inline } satisfies InlineKeyboardMarkup } : {}),
-      }),
-    );
-    return usableId(sent);
+    try {
+      const sent = await this.retry(() =>
+        this.client.sendPhoto({
+          chat_id: chatId,
+          photo: p.url,
+          ...(caption ? { caption, parse_mode: "HTML" as const } : {}),
+          ...(p.protect ? { protect_content: true } : {}),
+          ...(p.silent ? { disable_notification: true } : {}),
+          ...(inline ? { reply_markup: { inline_keyboard: inline } satisfies InlineKeyboardMarkup } : {}),
+        }),
+      );
+      return usableId(sent);
+    } catch (e) {
+      // Фото, яке Telegram не зміг завантажити, не зупиняє решту дій (картку з кнопками під фото) — див. опис модуля.
+      if (!isSkippablePhotoError(e)) throw e;
+      logger.warn("telegram.photo_skipped", { code: e.code });
+      return null;
+    }
   }
 
   private async sendDocument(chatId: number, d: OutDocument): Promise<number | null> {

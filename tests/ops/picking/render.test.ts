@@ -11,7 +11,7 @@ import { PICKING_CARD_LIMITS, PICKING_CARD_PAYLOAD, type PickingCardPayload } fr
 import { renderNotification } from "~/modules/messenger/notifications/render";
 import { PICKING_CAPTION_MAX, pickingItemLine, pickingPhotoCaption, pickingPhotos } from "~/modules/messenger/notifications/render-picking";
 import { makeT } from "~/i18n";
-import { PICKING_PHOTO_URL_MAX, PICKING_PHOTO_WIDTH, pickingPhotoUrl } from "~/modules/packing/picking-photo";
+import { PICKING_PHOTO_JPEG_FORMAT, PICKING_PHOTO_URL_MAX, PICKING_PHOTO_WIDTH, pickingPhotoUrl } from "~/modules/packing/picking-photo";
 import { FICTIONAL_PII } from "../../stage8/notifications/helpers";
 
 const ORDER_ID = "11111111-2222-4333-8444-555555555555";
@@ -148,6 +148,23 @@ describe("pickingPhotoUrl (Telegram downloads the photo by URL itself)", () => {
     const b = new URL(pickingPhotoUrl("https://CDN.SHOPIFY.COM/x.jpg?width=4000")!);
     expect(b.searchParams.getAll("width")).toEqual(["800"]);
     expect(pickingPhotoUrl("https://images.example.invalid/p.png?x=1")).toBe("https://images.example.invalid/p.png?x=1");
+  });
+
+  // CDN Shopify обирає формат за Accept завантажувача (WebP / AVIF, якщо їх оголошено); Telegram гарантує лише JPEG.
+  // format=pjpg фіксує JPEG для JPEG-оригіналу (перевірено справжніми запитами до cdn.shopify.com); для PNG — не діє.
+  it("JPEG originals on cdn.shopify.com also get format=pjpg (JPEG whatever the fetcher's Accept); PNG / other hosts — no format; idempotent", () => {
+    expect(PICKING_PHOTO_JPEG_FORMAT).toBe("pjpg");
+    for (const raw of ["https://cdn.shopify.com/s/files/1/0000/0001/products/x.jpg?v=1700000000", "https://cdn.shopify.com/s/files/1/0000/0001/files/Y.JPEG", "https://cdn.shopify.com/x.jpg?format=webp"]) {
+      const u = new URL(pickingPhotoUrl(raw)!);
+      expect([u.searchParams.get("width"), u.searchParams.getAll("format")], raw).toEqual(["800", ["pjpg"]]);
+      expect(pickingPhotoUrl(u.href), raw).toBe(u.href);
+    }
+    expect(pickingPhotoUrl("https://cdn.shopify.com/s/files/1/0000/0001/products/x.jpg?v=1700000000")).toBe(
+      "https://cdn.shopify.com/s/files/1/0000/0001/products/x.jpg?v=1700000000&width=800&format=pjpg",
+    );
+    const png = new URL(pickingPhotoUrl("https://cdn.shopify.com/s/files/1/0000/0001/files/p.png?v=2")!);
+    expect([png.searchParams.get("width"), png.searchParams.get("format")]).toEqual(["800", null]);
+    expect(pickingPhotoUrl("https://images.example.invalid/p.jpg")).toBe("https://images.example.invalid/p.jpg");
   });
 
   it("not https, relative demo images, credentials, spaces / control characters, too long → null (caption only)", () => {
