@@ -41,12 +41,22 @@ function list(values: readonly string[]): SQL {
 /** Активна накладна замовлення (той самий набір станів, що ACTIVE_SHIPMENT_STATUSES накладних). */
 export const hasActiveShipment = sql`exists (select 1 from ${shipments} s where s.order_id = ${orders.id} and s.status in ('creating', 'created', 'unknown'))`;
 
+/**
+ * Shopify ще не виконав замовлення (те саме правило, що isOrderFulfilledInShopify, детектор контролю доставки
+ * MONITOR_NO_WAYBILL і щоденний звіт): «fulfilled» або часткове виконання, що зачепило позиції з доставкою.
+ * Часткове виконання лише позицій без доставки (shopify_shippable_fulfilled = false: подарункова картка) — ще не виконано.
+ * Замовлення, відправлене іншим застосунком (виконане в Shopify), не «чекає накладну»: createWaybill однаково його
+ * блокує (fulfilled_in_shopify), а сповіщення «накладної немає» було б хибним.
+ */
+const notFulfilledInShopify = sql`not (coalesce(${orders.fulfillmentStatus}, '') = 'fulfilled'
+  or (coalesce(${orders.fulfillmentStatus}, '') = 'partially_fulfilled' and coalesce(${orders.shopifyShippableFulfilled}, true)))`;
+
 /** Умова затримки виду (now — ctx.now()). */
 export function delayCondition(kind: DelayKind, now: Date): SQL {
   const before = (hours: number) => new Date(now.getTime() - hours * HOUR_MS).toISOString();
   switch (kind) {
     case "waiting_waybill":
-      return sql`(${orders.status} in ${list(WAITING_WAYBILL_STATUSES)} and not ${hasActiveShipment}
+      return sql`(${orders.status} in ${list(WAITING_WAYBILL_STATUSES)} and not ${hasActiveShipment} and ${notFulfilledInShopify}
         and ${orders.placedAt} < ${before(DELAY_THRESHOLD_HOURS.waiting_waybill)}::timestamptz)`;
     case "waiting_handover":
       return sql`(${orders.status} in ${list(WAITING_HANDOVER_STATUSES)} and exists (

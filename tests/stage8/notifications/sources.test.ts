@@ -8,7 +8,7 @@
  */
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { messengerCursors } from "~/db/schema";
+import { messengerCursors, orders } from "~/db/schema";
 import { NOTIFICATION_SOURCES } from "~/modules/messenger/constants";
 import { readCursor, scanSource, SOURCE_OVERLAP_MS } from "~/modules/messenger/notifications/sources.server";
 import { kyivClock } from "~/modules/messenger/notifications/time";
@@ -212,6 +212,9 @@ describe("notification sources (demo mode)", () => {
     // Скасована накладна пізніше за поріг: замовлення знову без накладної — затримка з моменту скасування.
     const reentered = await insertOrder(env, { createdAt: plus(t0, -5 * DAY_MS), placedAt: plus(t0, -4 * DAY_MS) });
     await insertShipment(env, reentered.id, { status: "cancelled", at: crossing, createdAt: plus(t0, -3 * DAY_MS) });
+    // Відправлено іншим застосунком (виконано в Shopify, накладної в нас немає) — не «чекає накладну»: сповіщення немає.
+    const elsewhere = await insertOrder(env, { createdAt: plus(crossing, -3 * DAY_MS), placedAt: plus(crossing, -48 * 60 * MIN_MS) });
+    await env.handle.db.update(orders).set({ fulfillmentStatus: "fulfilled", shopifyShippableFulfilled: true }).where(eq(orders.id, elsewhere.id));
 
     await pass(env, "demo", plus(t0, 2 * MIN_MS));
     const day = kyivClock(crossing).date;
@@ -228,6 +231,7 @@ describe("notification sources (demo mode)", () => {
       ].sort(),
     );
     expect(keys.some((k) => k.includes(longAgo.id))).toBe(false);
+    expect(keys.some((k) => k.includes(elsewhere.id))).toBe(false);
     expect((await pass(env, "demo", plus(t0, 5 * MIN_MS))).total).toBe(0);
     const row = (await outbox(env, { linkId: staffLink, kind: "delivery_delay" })).find((x) => x.dedupeKey.includes(waybill.id))!;
     expect(row.payload).toEqual({ orderId: waybill.id, orderNumber: waybill.number, country: "DE", delay: "waiting_waybill", hours: 48 });

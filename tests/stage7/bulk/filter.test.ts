@@ -68,11 +68,36 @@ describe("bulk filter → SQL", () => {
           inArray(orders.status, ["paid", "awaiting_review", "needs_correction"]),
           sql`${orders.placedAt} < ${cutoff.toISOString()}::timestamptz`,
           sql`not exists (select 1 from shipments s where s.order_id = ${orders.id} and s.status in ('creating','created','unknown'))`,
+          sql`not (coalesce(${orders.fulfillmentStatus}, '') = 'fulfilled' or (coalesce(${orders.fulfillmentStatus}, '') = 'partially_fulfilled' and coalesce(${orders.shopifyShippableFulfilled}, true)))`,
         ),
       );
     expect(delayed).toEqual(rows.map((r) => r.n).sort());
     expect(delayed.length).toBeGreaterThan(0);
     expect(await numbers({ delay: "waiting_waybill" }, new Date("2026-11-01T00:00:00Z"))).toEqual([]);
+  });
+
+  it("delay waiting_waybill: an order shipped by another app (fulfilled in Shopify) is not waiting for a waybill", async () => {
+    const now = new Date("2026-12-10T12:00:00Z");
+    const before = await numbers({ delay: "waiting_waybill" }, now);
+    const target = before[0]!;
+    const [row] = await env.handle.db
+      .select({ id: orders.id, f: orders.fulfillmentStatus, s: orders.shopifyShippableFulfilled })
+      .from(orders)
+      .where(eq(orders.orderNumber, target));
+    const set = (f: string | null, s: boolean | null) =>
+      env.handle.db.update(orders).set({ fulfillmentStatus: f, shopifyShippableFulfilled: s }).where(eq(orders.id, row!.id));
+    try {
+      await set("fulfilled", true);
+      expect(await numbers({ delay: "waiting_waybill" }, now)).not.toContain(target);
+      await set("partially_fulfilled", null);
+      expect(await numbers({ delay: "waiting_waybill" }, now)).not.toContain(target);
+      // Виконано лише позиції без доставки (подарункова картка) — посилку ще не відправлено: досі чекає накладну.
+      await set("partially_fulfilled", false);
+      expect(await numbers({ delay: "waiting_waybill" }, now)).toContain(target);
+    } finally {
+      await set(row!.f, row!.s);
+    }
+    expect(await numbers({ delay: "waiting_waybill" }, now)).toEqual(before);
   });
 
   it("query string round trip: invalid values are refused (never 'all orders')", async () => {
