@@ -45,3 +45,74 @@ export function isIssuePriority(value: unknown): value is IssuePriority {
 export function isMonitoringCode(code: string): boolean {
   return (MONITORING_ISSUE_CODES as readonly string[]).includes(code);
 }
+
+export type MonitoringCode = DeliveryMonitorCode | (typeof INTEGRATION_MONITOR_CODES)[number];
+
+export function isMonitoredIntegration(value: unknown): value is MonitoredIntegration {
+  return typeof value === "string" && (MONITORED_INTEGRATIONS as readonly string[]).includes(value);
+}
+
+/** Стабільний ключ відкритої проблеми контролю (issues.fingerprint): одна відкрита проблема на умову. */
+export function monitorFingerprint(code: DeliveryMonitorCode, orderId: string): string {
+  return `monitor:${code}:${orderId}`;
+}
+
+export function integrationFingerprint(integration: MonitoredIntegration): string {
+  return `monitor:INTEGRATION_ERROR:${integration}`;
+}
+
+/** Інтеграція проблеми INTEGRATION_ERROR — з її fingerprint (назва інтеграції в params не зберігається). */
+export function integrationOfFingerprint(fingerprint: string): MonitoredIntegration | null {
+  const m = /^monitor:INTEGRATION_ERROR:([a-z]+)$/.exec(fingerprint);
+  return m && isMonitoredIntegration(m[1]) ? m[1] : null;
+}
+
+/**
+ * Інтеграція фонового завдання за його типом (помилки інтеграцій — детектор): Shopify (синхронізація замовлень,
+ * товарів, колекцій, залишків), перевізник (відстеження), Telegram (відправник черги сповіщень). Інші завдання
+ * (масові операції, фінанси, очищення, сам детектор) — не інтеграції: null.
+ */
+export function integrationOfJobType(type: string): MonitoredIntegration | null {
+  if (type.startsWith("shopify.") || type.startsWith("inventory.")) return "shopify";
+  if (type.startsWith("tracking.")) return "carrier";
+  if (type === "messenger.outbox") return "telegram";
+  return null;
+}
+
+/**
+ * Коди статусів перевізника, що означають відмову одержувача / повернення відправнику (лише перевізники з
+ * документованими кодами; nova_post — integrations/carriers/nova-post/tracking-codes.ts: 103 «Refusal of shipment»;
+ * 102 «Returns», 131 «Return of uncleared cargo», 132 «Preparing for return»). Втрата — статус відстеження `lost`
+ * (підтверджена перевізником; для nova_post — код 117).
+ */
+export const CARRIER_REFUSAL_CODES: Readonly<Record<string, readonly string[]>> = { nova_post: ["103"] };
+export const CARRIER_RETURN_CODES: Readonly<Record<string, readonly string[]>> = { nova_post: ["102", "131", "132"] };
+
+/** Проблеми комплектації (повідомлення працівника) — у центрі проблем мають щонайменше «Високий» пріоритет. */
+export const PICKING_ALERT_CODES = ["PICKING_ITEM_MISSING", "PICKING_PROBLEM"] as const satisfies readonly IssueCode[];
+
+/** Коди, які центр проблем дозволяє закрити кнопкою «Вирішено» (детектор і повідомлення комплектації). */
+export const RESOLVABLE_ISSUE_CODES: readonly IssueCode[] = [...MONITORING_ISSUE_CODES, ...PICKING_ALERT_CODES];
+
+export function isResolvableCode(code: string): boolean {
+  return (RESOLVABLE_ISSUE_CODES as readonly string[]).includes(code);
+}
+
+/** Одиниця значення умови: години (накладна) або дні (доставка). */
+export type MonitorUnit = "h" | "d";
+export const MONITOR_UNITS: Readonly<Record<Exclude<MonitoringCode, "INTEGRATION_ERROR" | "DELIVERY_REFUSED" | "PARCEL_RETURNING" | "PARCEL_LOST">, MonitorUnit>> = {
+  MONITOR_NO_WAYBILL: "h",
+  MONITOR_NOT_HANDED_OVER: "h",
+  MONITOR_CUSTOMS_STUCK: "d",
+  MONITOR_TRACKING_STALE: "d",
+  MONITOR_DELIVERY_OVERDUE: "d",
+};
+
+/** Одиниця значення коду (null — умова без тривалості: відмова, повернення, втрата, інтеграція). */
+export function unitOfCode(code: string): MonitorUnit | null {
+  return (MONITOR_UNITS as Readonly<Record<string, MonitorUnit>>)[code] ?? null;
+}
+
+/** Вікно збоїв інтеграцій (год) і кількість збоїв, з якої відкривається INTEGRATION_ERROR (рівні 2 і 3 — ×2 і ×3). */
+export const INTEGRATION_WINDOW_HOURS = 6;
+export const INTEGRATION_FAILURE_THRESHOLD = 3;

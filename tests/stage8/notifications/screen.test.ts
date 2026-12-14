@@ -56,8 +56,9 @@ describe("bot screen «🔔 Сповіщення» (n)", () => {
     const ob = buttonsOf(o.actions);
     const oToggles = ob.filter((b) => b.callback?.startsWith("n:t:"));
     expect(oToggles).toHaveLength(NOTIFICATION_TYPES.length);
-    // Картки комплектації — працівникам складу; власнику типово вимкнено (може ввімкнути).
-    expect(oToggles.filter((b) => !b.text.startsWith("✅ ")).map((b) => b.callback)).toEqual(["n:t:picking_card"]);
+    // Картки комплектації — працівникам складу; затримки — працівникам (власнику — зведення проблем, problem_alert);
+    // власнику обидва типово вимкнено (може ввімкнути).
+    expect(oToggles.filter((b) => !b.text.startsWith("✅ ")).map((b) => b.callback).sort()).toEqual(["n:t:delivery_delay", "n:t:picking_card"]);
     expect(ob.some((b) => b.callback === "n:time")).toBe(true);
     expect(joined(o.actions)).toContain("Щоденний фінансовий звіт");
     expect(joined(o.actions)).toContain("21:00, за сьогодні");

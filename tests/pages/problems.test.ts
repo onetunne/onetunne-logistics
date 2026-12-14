@@ -84,6 +84,7 @@ const allIssues = (data: Data) => data.groups.flatMap((g) => g.issues);
 describe("problems loader", () => {
   it("groups open issues by order, errors first, with matching totals and chip counts", async () => {
     const data = await load();
+    // Центр проблем: фільтри пріоритету, перевізника й причини (за замовчуванням — не вибрані).
     expect(data.filters).toEqual({
       tab: "open",
       category: null,
@@ -92,6 +93,9 @@ describe("problems loader", () => {
       source: null,
       suggestion: false,
       q: "",
+      priority: null,
+      carrier: null,
+      code: null,
       page: 1,
     });
     expect(data.isFiltered).toBe(false);

@@ -54,6 +54,8 @@ import {
   type SettingsValue,
 } from "~/modules/settings/schema";
 import { loadSettings, updateSetting, type UpdateSettingResult } from "~/modules/settings/settings.server";
+import { monitoringSettingsView, saveMonitoringForm } from "~/modules/monitoring/settings-form.server";
+import { MonitoringSettings } from "~/components/monitoring-settings";
 import { saveWarehouseSettings } from "~/modules/warehouse/settings.server";
 import { STORE_INTENTS, runStoreIntent, type StoreIntent } from "~/modules/shopify-sync/store-actions.server";
 import { storeStatus, type CountComparison, type StoreStatus } from "~/modules/shopify-sync/store-binding.server";
@@ -133,6 +135,7 @@ const INTENTS = [
   "saveTracking",
   "saveWarehouse",
   "saveTestCarrier",
+  "saveMonitoring",
   "resetDemo",
   "importSettings",
   "exportSettings",
@@ -304,6 +307,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
     checkoutServiceName: DEFAULT_CARRIER_SERVICE_NAME,
     tracking: { value: values.tracking, version: versions.tracking },
     warehouse: { value: values.warehouse, version: versions.warehouse },
+    /** Пороги контролю доставки (вкладка «Сповіщення»; зберігає лише власник). */
+    monitoring: monitoringSettingsView(ctx, values.monitoring, versions.monitoring),
     /** Магазин Shopify: підключений магазин, синхронізація, перехід (лише власник у робочому режимі; без ключів доступу). */
     store: await loadStoreSection(ctx),
     storeOptions: { dimensionUnits: [...SHOPIFY_DIMENSION_UNITS] },
@@ -687,6 +692,8 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
       const input = { simulation: formString(form, "simulation") };
       return saved(await updateSetting(ctx.db, ctx.actor, "testCarrier", await withStored(ctx, "testCarrier", input), version));
     }
+    case "saveMonitoring":
+      return saveMonitoringForm(ctx, form);
     case "resetDemo": {
       if (ctx.mode !== "demo") throw new Response("Not Found", { status: 404 });
       requirePermission(ctx.actor, "demo.reset");
@@ -1038,12 +1045,15 @@ export default function SettingsPage() {
       break;
     case "notifications":
       content = (
-        <LinkCard
-          title={t("settingsTabs.notifications.title")}
-          body={t("settingsTabs.notifications.body")}
-          to="/telegram"
-          label={t("settingsTabs.notifications.open")}
-        />
+        <>
+          <MonitoringSettings view={data.monitoring} result={resultFor("saveMonitoring")} pending={pendingIntent === "saveMonitoring"} />
+          <LinkCard
+            title={t("settingsTabs.notifications.title")}
+            body={t("settingsTabs.notifications.body")}
+            to="/telegram"
+            label={t("settingsTabs.notifications.open")}
+          />
+        </>
       );
       break;
     case "integrations":

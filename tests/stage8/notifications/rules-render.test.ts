@@ -114,8 +114,10 @@ describe("who receives what (types.ts)", () => {
   });
 
   it("effective settings: the link's values over the role defaults; a type the actor cannot receive is always off", () => {
-    // Власнику типово все, крім карток комплектації (їх отримують працівники складу; власник може ввімкнути).
-    expect(effectivePrefs(PREFS, OWNER).enabled).toEqual(Object.fromEntries(NOTIFICATION_TYPES.map((t) => [t, t !== "picking_card"])));
+    // Власнику типово все, крім карток комплектації (їх отримують працівники складу; власник може ввімкнути) і затримок
+    // (delivery_delay): ті самі ситуації з порогами власника приходять зведенням проблем (problem_alert).
+    const ownerOff = new Set(["picking_card", "delivery_delay"]);
+    expect(effectivePrefs(PREFS, OWNER).enabled).toEqual(Object.fromEntries(NOTIFICATION_TYPES.map((t) => [t, !ownerOff.has(t)])));
     const staff = effectivePrefs({ ...PREFS, enabled: { new_order: false, refund: true } }, STAFF);
     expect(staff.enabled.new_order).toBe(false);
     expect(staff.enabled.refund).toBe(false);

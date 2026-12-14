@@ -11,17 +11,24 @@
  * прив'язки); надісланий пізніше ніж через 3 год після моменту звіту — з позначкою «із запізненням» (безкоштовний Render
  * «засинає», §10: звіт за пропущений вечір приходить після пробудження).
  * Фінансові дані — лише через сервіси власника (НІКОЛИ внутрішні модулі фінансів F8 і finance-reports/jobs.server).
+ *
+ * Поруч — щоденний КОРОТКИЙ звіт (daily_ops_report: замовлення, накладні, доставка, проблеми; лише кількості): той самий
+ * час і день звіту прив'язки (dueDailySlot), лише коли monitoring.dailyReport (налаштування власника) і тип увімкнено;
+ * рядок черги `daily_ops:<прив'язка>:<дата>` (ON CONFLICT DO NOTHING); дата останнього надісланого — з ключів черги
+ * (окремого стовпця прив'язки немає: last_daily_report_on — фінансового звіту).
  */
-import { and, eq, isNull, lt, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { runtimeErrorLogFields, type DbOrTx } from "~/db/client.server";
 import { messengerLinks, messengerOutbox } from "~/db/schema";
 import { logger } from "~/lib/logger.server";
 import { getFinanceSettings } from "~/modules/finance/core/settings.server";
 import { buildLiveReport } from "~/modules/finance-reports/snapshots.server";
+import { buildDailyOpsReport } from "~/modules/monitoring/daily-ops.server";
+import { getSetting } from "~/modules/settings/settings.server";
 import type { ServiceContext } from "~/server/types";
 import type { DailyReportDay } from "../constants";
 import type { Recipient } from "./enqueue.server";
-import type { DailyReportPayload } from "./payloads";
+import type { DailyOpsReportPayload, DailyReportPayload } from "./payloads";
 import { addDaysIso, kyivClock, kyivMoment } from "./time";
 import { typeEnabledFor } from "./types";
 
@@ -108,6 +115,64 @@ export async function runDailyReports(opts: DailyReportsOptions): Promise<number
       // Наступний прохід (≈ 2 хв) спробує ще раз; у журналі — лише тип і код помилки.
       logger.warn("messenger.daily_report_failed", runtimeErrorLogFields(e));
     }
+  }
+  return queued + (await runDailyOpsReports(opts));
+}
+
+/** Дата останнього короткого звіту кожної прив'язки — з ключів черги daily_ops:<прив'язка>:<дата> (один запит). */
+async function lastOpsReportDates(db: DbOrTx, linkIds: readonly string[]): Promise<Map<string, string>> {
+  const rows = await db
+    .select({ linkId: messengerOutbox.linkId, key: sql<string>`max(${messengerOutbox.dedupeKey})` })
+    .from(messengerOutbox)
+    .where(and(eq(messengerOutbox.kind, "daily_ops_report"), inArray(messengerOutbox.linkId, [...linkIds])))
+    .groupBy(messengerOutbox.linkId);
+  const out = new Map<string, string>();
+  for (const r of rows) {
+    const date = /:(\d{4}-\d{2}-\d{2})$/.exec(r.key ?? "")?.[1];
+    if (r.linkId && date) out.set(r.linkId, date);
+  }
+  return out;
+}
+
+/** Щоденні короткі звіти, час яких настав (monitoring.dailyReport). Повертає кількість нових рядків черги. */
+export async function runDailyOpsReports(opts: DailyReportsOptions): Promise<number> {
+  const db = opts.ctx.db;
+  const targets = opts.recipients.filter((r) => typeEnabledFor(r.prefs, r.actor, "daily_ops_report"));
+  if (targets.length === 0) return 0;
+  let queued = 0;
+  try {
+    if (!(await getSetting(db, "monitoring")).dailyReport) return 0;
+    const last = await lastOpsReportDates(db, targets.map((r) => r.linkId));
+    const cache = new Map<string, DailyOpsReportPayload>();
+    for (const r of targets) {
+      const lastOn = last.get(r.linkId) ?? null;
+      const slot = dueDailySlot(opts.now, r.prefs.dailyReportTime, r.prefs.dailyReportDay, r.linkedAt, lastOn);
+      if (!slot || !dailyReportDue(lastOn, slot.reportDate)) continue;
+      let payload = cache.get(slot.reportDate);
+      if (!payload) {
+        payload = await buildDailyOpsReport(db, slot.reportDate, opts.now);
+        cache.set(slot.reportDate, payload);
+      }
+      const rows = await db
+        .insert(messengerOutbox)
+        .values({
+          channel: r.channel,
+          linkId: r.linkId,
+          kind: "daily_ops_report",
+          dedupeKey: `daily_ops:${r.linkId}:${slot.reportDate}`,
+          payload: payload as unknown as Record<string, unknown>,
+          status: "pending",
+          attempts: 0,
+          nextAttemptAt: opts.now,
+          createdAt: opts.now,
+        })
+        .onConflictDoNothing({ target: [messengerOutbox.linkId, messengerOutbox.dedupeKey] })
+        .returning({ id: messengerOutbox.id });
+      queued += rows.length;
+    }
+  } catch (e) {
+    // Наступний прохід (≈ 2 хв) спробує ще раз; у журналі — лише тип і код помилки.
+    logger.warn("messenger.daily_ops_report_failed", runtimeErrorLogFields(e));
   }
   return queued;
 }

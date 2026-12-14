@@ -5,7 +5,8 @@
  * Тепер — повтор із затримкою (5 с, удвічі більша, до 5 хв); цикл обробника запускається рівно один раз.
  * Мережевих запитів немає: база, Shopify і всі планувальники підмінено (етап 7 — також щоденне очищення журналу команд
  * `scheduleCommandsPurge`: без підміни справжній enqueueJob на фіктивній базі кидав TypeError і старт повторювався;
- * етап 8 — так само щоденне очищення таблиць бота `scheduleMessengerPurge` і ланцюжок сповіщень `scheduleMessengerNotify`).
+ * етап 8 — так само щоденне очищення таблиць бота `scheduleMessengerPurge` і ланцюжок сповіщень `scheduleMessengerNotify`;
+ * контроль проблем — ланцюжок детектора `scheduleMonitoringDetect`).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -39,6 +40,8 @@ const schedules = {
   scheduleMessengerNotify: vi.fn(async () => true),
   // Перехід на основний магазин: щоденна повна синхронізація товарів (shopify.catalog_scheduled).
   scheduleCatalogSyncCheck: vi.fn(async () => {}),
+  // Контроль проблем: ланцюжок детектора (monitoring.detect).
+  scheduleMonitoringDetect: vi.fn(async () => true),
 };
 
 vi.mock("~/db/client.server", async (importOriginal) => ({
@@ -99,6 +102,10 @@ vi.mock("~/modules/messenger/jobs.server", async (importOriginal) => ({
 vi.mock("~/modules/shopify-sync/store-binding.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/modules/shopify-sync/store-binding.server")>()),
   scheduleCatalogSyncCheck: schedules.scheduleCatalogSyncCheck,
+}));
+vi.mock("~/modules/monitoring/jobs.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/monitoring/jobs.server")>()),
+  scheduleMonitoringDetect: schedules.scheduleMonitoringDetect,
 }));
 
 const g = globalThis as unknown as { __otProdRuntimeInit?: unknown };

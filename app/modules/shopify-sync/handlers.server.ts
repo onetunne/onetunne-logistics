@@ -9,6 +9,7 @@ import { createInventorySyncHandlers } from "~/modules/inventory-sync/handlers.s
 import { createFinanceJobHandlers } from "~/modules/finance/jobs.server";
 import { createBulkJobHandlers } from "~/modules/bulk-operations/jobs.server";
 import { createMessengerJobHandlers } from "~/modules/messenger/jobs.server";
+import { createMonitoringJobHandlers } from "~/modules/monitoring/jobs.server";
 import type { MessengerTransport } from "~/modules/messenger/types";
 import { createTelegramClient } from "~/integrations/telegram/client.server";
 import { telegramBotToken } from "~/modules/telegram/setup.server";
@@ -233,6 +234,8 @@ export function createSyncHandlers(deps: SyncDeps): JobHandlers {
     // Етап 8: дії Telegram-бота після підтвердження (messenger.action — від імені прив'язаного користувача) і щоденне
     // очищення таблиць бота (messenger.purge).
     ...createMessengerJobHandlers({ db: deps.db, baseCtx: deps.serviceContext, transport: telegramJobTransport }),
+    // Контроль проблем: детектор monitoring.detect (ланцюжок кожні 10 хв, від імені системи).
+    ...createMonitoringJobHandlers({ db: deps.db, serviceContext: deps.serviceContext }),
   };
 }
 

@@ -122,6 +122,7 @@ describe("B7: personal data in confirmation payloads is cleared at the final sta
       "order.resync", // orderId
       "order.validate", // orderId
       "picking.pack", // orderId, materialsKey (відбиток плану матеріалів: id і кількості)
+      "problem.resolve", // issueId
       "production.create", // variantId, quantity, plannedReadyDate, title (товару)
       "tracking.refresh", // shipmentId
       "warehouse.receive_material", // materialId, code, quantity

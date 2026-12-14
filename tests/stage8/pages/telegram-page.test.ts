@@ -438,8 +438,9 @@ describe("my notifications", () => {
     const data = await load();
     const n = data.notifications!;
     expect(n.types.map((x) => x.type)).toEqual([...NOTIFICATION_TYPES]);
-    // Власнику типово все, крім карток комплектації (їх отримують працівники складу).
-    expect(n.types.filter((x) => !x.enabled).map((x) => x.type)).toEqual(["picking_card"]);
+    // Власнику типово все, крім карток комплектації (їх отримують працівники складу) і затримок (власнику — зведення
+    // проблем problem_alert з його порогами).
+    expect(n.types.filter((x) => !x.enabled).map((x) => x.type).sort()).toEqual(["delivery_delay", "picking_card"]);
     expect(n.report).toEqual({ time: "21:00", day: "today" });
 
     const fields: Record<string, string> = { intent: "savePrefs", linkId: n.linkId, expectedVersion: String(n.version), dailyReportTime: "08:30", dailyReportDay: "yesterday" };

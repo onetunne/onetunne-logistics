@@ -10,12 +10,22 @@ import {
   type LoaderFunctionArgs,
 } from "react-router";
 import { ActionBanner, type ActionResult } from "~/components/action-banner";
+import { IssueActions } from "~/components/problems/issue-actions";
+import { IssueHistory } from "~/components/problems/issue-history";
+import { PriorityBadge } from "~/components/problems/priority-badge";
 import { useCan, useHref } from "~/components/shell";
 import { OrderStatusBadge, SeverityBadge } from "~/components/status-badge";
 import { isOrderStatus, type OrderStatus } from "~/domain/order-status";
-import { requirePermission } from "~/domain/permissions";
+import { can as actorCan, requirePermission } from "~/domain/permissions";
 import { hasKey, makeT, useLocale, useT, type Locale } from "~/i18n";
-import { localizeCode, localizeParams } from "~/i18n/localize";
+import { localizeCode } from "~/i18n/localize";
+import { ISSUE_PRIORITIES, isIssuePriority, isResolvableCode, type IssuePriority, type MonitoredIntegration } from "~/modules/monitoring/codes";
+import { demoDetectOnPageLoad } from "~/modules/monitoring/demo.server";
+import { canCloseProblem, commentProblem, dismissProblem, resolveProblem, runMonitoringNow } from "~/modules/problems/actions.server";
+import { loadIssueHistory, type IssueHistoryEntry } from "~/modules/problems/history.server";
+import { carrierText, problemHelpParams, problemReason } from "~/modules/problems/present";
+import { PRIORITY_LABEL_KEYS } from "~/modules/problems/priority";
+import { getSetting } from "~/modules/settings/settings.server";
 import { BulkEntryLinks } from "~/components/bulk-entry-links";
 import { BULK_ENTRY_KINDS, bulkEntryLinks, problemsPageBulkFilter } from "~/modules/bulk-operations/entry-links.server";
 import { countryName, formatDateTime, formatNumber } from "~/lib/format";
@@ -23,7 +33,7 @@ import { and, eq } from "drizzle-orm";
 import { issues } from "~/db/schema";
 import { countOpenIssues } from "~/modules/orders/repository.server";
 import { confirmShippedOutsideApp, loadShippedOutsideStates, type ShippedOutsideState } from "~/modules/orders/shipped-outside.server";
-import { VALIDATABLE_STATUSES, acceptSuggestion, dismissIssue, validateOrders } from "~/modules/orders/workflow.server";
+import { VALIDATABLE_STATUSES, acceptSuggestion, validateOrders } from "~/modules/orders/workflow.server";
 import {
   PROBLEM_CATEGORIES,
   PROBLEM_SOURCES,
@@ -34,6 +44,7 @@ import {
 } from "~/modules/problems/categories";
 import { MAX_BULK_ORDERS, MAX_PROBLEM_QUERY_LENGTH, PROBLEM_PAGE_SIZE } from "~/modules/problems/limits";
 import {
+  countOpenByPriority,
   dismissWarnings,
   queryProblems,
   type ProblemFilter,
@@ -79,8 +90,17 @@ export interface ProblemFilters {
   source: ProblemSource | null;
   suggestion: boolean;
   q: string;
+  /** Пріоритет центру проблем (0–3). */
+  priority: IssuePriority | null;
+  /** Код перевізника накладної замовлення. */
+  carrier: string | null;
+  /** Причина — код проблеми (issue.<код>). */
+  code: string | null;
   page: number;
 }
+
+const CARRIER_PARAM_RE = /^[a-z0-9_]{1,40}$/;
+const CODE_PARAM_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 
 function parseFilters(params: URLSearchParams): ProblemFilters {
   const severity = params.get("severity");
@@ -88,6 +108,10 @@ function parseFilters(params: URLSearchParams): ProblemFilters {
   const source = params.get("source");
   const country = (params.get("country") ?? "").trim().toUpperCase();
   const pageRaw = (params.get("page") ?? "").trim();
+  const priorityRaw = (params.get("priority") ?? "").trim();
+  const priority = /^\d$/.test(priorityRaw) ? Number(priorityRaw) : null;
+  const carrier = (params.get("carrier") ?? "").trim();
+  const code = (params.get("code") ?? "").trim();
   return {
     tab: params.get("tab") === "resolved" ? "resolved" : "open",
     category: isProblemCategory(category) ? category : null,
@@ -96,6 +120,9 @@ function parseFilters(params: URLSearchParams): ProblemFilters {
     source: isProblemSource(source) ? source : null,
     suggestion: params.get("suggestion") === "1",
     q: (params.get("q") ?? "").trim().slice(0, MAX_PROBLEM_QUERY_LENGTH),
+    priority: isIssuePriority(priority) ? priority : null,
+    carrier: CARRIER_PARAM_RE.test(carrier) ? carrier : null,
+    code: CODE_PARAM_RE.test(code) ? code : null,
     page: /^\d{1,6}$/.test(pageRaw) ? Math.max(1, Number(pageRaw)) : 1,
   };
 }
@@ -104,10 +131,13 @@ function parseFilters(params: URLSearchParams): ProblemFilters {
 function buildSearch(f: Partial<ProblemFilters>): string {
   const params = new URLSearchParams();
   if (f.tab === "resolved") params.set("tab", "resolved");
+  if (f.priority !== null && f.priority !== undefined) params.set("priority", String(f.priority));
   if (f.category) params.set("category", f.category);
   if (f.severity) params.set("severity", f.severity);
   if (f.country) params.set("country", f.country);
   if (f.source) params.set("source", f.source);
+  if (f.carrier) params.set("carrier", f.carrier);
+  if (f.code) params.set("code", f.code);
   if (f.suggestion) params.set("suggestion", "1");
   if (f.q) params.set("q", f.q);
   if (f.page && f.page > 1) params.set("page", String(f.page));
@@ -124,6 +154,9 @@ function toQueryFilter(f: ProblemFilters): ProblemFilter {
     source: f.source,
     hasSuggestion: f.suggestion,
     q: f.q || null,
+    priority: f.priority,
+    carrier: f.carrier,
+    code: f.code,
     page: f.page,
     pageSize: PROBLEM_PAGE_SIZE,
   };
@@ -131,7 +164,7 @@ function toQueryFilter(f: ProblemFilters): ProblemFilter {
 
 /** Фільтри у формі (без вкладки, швидких фільтрів і сторінки) — для підпису «Фільтри · N». */
 function formFilterCount(f: ProblemFilters): number {
-  return [f.q, f.country, f.source, f.suggestion].filter(Boolean).length;
+  return [f.q, f.country, f.source, f.carrier, f.code, f.severity, f.suggestion].filter(Boolean).length;
 }
 
 const EDITABLE_FIELD_RE = /^(email|contactPhone|shipping\.[A-Za-z0-9]+)$/;
@@ -142,15 +175,31 @@ interface IssueView {
   category: ProblemCategory;
   source: ProblemSource;
   severity: Severity;
+  priority: IssuePriority;
+  level: number;
   field: string | null;
   params: Record<string, string | number>;
   /** Варіанти виправлення (лише для відкритих проблем). Значення полів показуються лише тут. */
   candidates: string[];
   /** Текст відповіді перевізника (для проблем CARRIER_*), уже без персональних даних. */
   carrierMessage: string | null;
+  /** INTEGRATION_ERROR: інтеграція. */
+  integration: MonitoredIntegration | null;
+  /** Назва перевізника накладної проблеми (контроль доставки). */
+  carrierName: string | null;
   createdAt: Date;
+  /** Контроль: коли детектор востаннє бачив умову. */
+  lastSeenAt: Date | null;
   resolvedAt: Date | null;
   resolution: string | null;
+  /** «Вирішено» / «Приховати» центру проблем (код дозволяє й актор має права). */
+  closable: boolean;
+  /** «Коментар» (актор має права змінювати проблему). */
+  commentable: boolean;
+  /** Чи є «Вирішено» для цього коду (контроль, інтеграції, комплектація) — інакше працює звичне «Приховати попередження». */
+  resolvable: boolean;
+  /** Останні події історії (від старіших до новіших). */
+  history: IssueHistoryEntry[];
 }
 
 /** Картка замовлення: лише номер, статус і країна (без імені, адреси, контактів). */
@@ -170,28 +219,54 @@ interface GroupView {
   shippedOutside: ShippedOutsideState;
   errorCount: number;
   warningCount: number;
+  /** Найвищий пріоритет проблем картки. */
+  priority: IssuePriority;
   issues: IssueView[];
 }
 
-function toIssueView(issue: ProblemIssue, tab: ProblemsTab): IssueView {
+interface IssueViewContext {
+  tab: ProblemsTab;
+  actor: Parameters<typeof canCloseProblem>[0];
+  carrierName: (code: string) => string | null;
+  history: ReadonlyMap<string, IssueHistoryEntry[]>;
+}
+
+function toIssueView(issue: ProblemIssue, v: IssueViewContext): IssueView {
   const message = issue.params.message;
+  const open = v.tab === "open";
+  const mayChange = canCloseProblem(v.actor, issue.code);
+  const resolvable = isResolvableCode(issue.code);
   return {
     id: issue.id,
     code: issue.code,
     category: issue.category,
     source: issue.source,
     severity: issue.severity,
+    priority: issue.priority,
+    level: issue.level,
     field: issue.field,
     params: issue.params,
-    candidates: tab === "open" ? (issue.suggestion?.candidates ?? []) : [],
+    candidates: open ? (issue.suggestion?.candidates ?? []) : [],
     carrierMessage: issue.code.startsWith("CARRIER_") && typeof message === "string" && message.trim() ? message : null,
+    integration: issue.integration,
+    carrierName: issue.carrier ? v.carrierName(issue.carrier) : null,
     createdAt: issue.createdAt,
+    lastSeenAt: issue.lastSeenAt,
     resolvedAt: issue.resolvedAt,
     resolution: issue.resolution,
+    closable: open && resolvable && mayChange,
+    commentable: open && mayChange,
+    resolvable,
+    history: v.history.get(issue.id) ?? [],
   };
 }
 
-function toGroupView(group: ProblemGroup, tab: ProblemsTab, locale: Locale, shippedOutside: ReadonlyMap<string, ShippedOutsideState>): GroupView {
+function toGroupView(
+  group: ProblemGroup,
+  v: IssueViewContext,
+  locale: Locale,
+  shippedOutside: ReadonlyMap<string, ShippedOutsideState>,
+): GroupView {
   return {
     key: group.orderId ?? "none",
     orderId: group.orderId,
@@ -203,7 +278,8 @@ function toGroupView(group: ProblemGroup, tab: ProblemsTab, locale: Locale, ship
     shippedOutside: (group.orderId && shippedOutside.get(group.orderId)) || "unavailable",
     errorCount: group.errorCount,
     warningCount: group.warningCount,
-    issues: group.issues.map((i) => toIssueView(i, tab)),
+    priority: group.priority,
+    issues: group.issues.map((i) => toIssueView(i, v)),
   };
 }
 
@@ -215,7 +291,21 @@ export async function loader({ request }: LoaderFunctionArgs) {
     throw new Response("Forbidden", { status: 403 });
   }
   const filters = parseFilters(new URL(request.url).searchParams);
-  const [result, totals] = await Promise.all([queryProblems(ctx.db, toQueryFilter(filters)), countOpenIssues(ctx.db)]);
+  // Демо (обробника черги немає): прохід детектора контролю не частіше ніж раз на хвилину.
+  await demoDetectOnPageLoad(ctx);
+  const [result, totals, priorityCounts, monitoring] = await Promise.all([
+    queryProblems(ctx.db, toQueryFilter(filters)),
+    countOpenIssues(ctx.db),
+    countOpenByPriority(ctx.db),
+    getSetting(ctx.db, "monitoring"),
+  ]);
+  const history = await loadIssueHistory(
+    ctx.db,
+    result.groups.flatMap((g) => g.issues.map((i) => i.id)),
+  );
+  const t = makeT(ctx.locale);
+  const carrierName = (code: string) => ctx.carriers.get(code)?.displayName ?? null;
+  const viewContext: IssueViewContext = { tab: filters.tab, actor: ctx.actor, carrierName, history };
 
   // «Відправлено поза застосунком»: стан лише для замовлень із відкритою SHOPIFY_FULFILLED_OUTSIDE_APP на сторінці.
   const shippedOutside = await loadShippedOutsideStates(
@@ -230,20 +320,43 @@ export async function loader({ request }: LoaderFunctionArgs) {
   }
   const collator = new Intl.Collator(ctx.locale === "uk" ? "uk" : "en");
   countries.sort((a, b) => collator.compare(a.name, b.name));
+  // Списки фільтрів «Перевізник» і «Причина»: лише значення, що трапляються у вкладці (+ вибране з посилання).
+  const carrierCodes = [...new Set([...result.carriers, ...(filters.carrier ? [filters.carrier] : [])])];
+  const carriers = carrierCodes
+    .map((code) => ({ code, name: carrierText(t, code, carrierName(code)) }))
+    .sort((a, b) => collator.compare(a.name, b.name));
+  const reasonCodes = [...new Set([...result.codes, ...(filters.code ? [filters.code] : [])])];
+  const reasons = reasonCodes
+    .map((code) => ({ code, title: hasKey(`issue.${code}.title`) ? t(`issue.${code}.title`) : code }))
+    .sort((a, b) => collator.compare(a.title, b.title));
 
   return {
     filters: { ...filters, page: result.page },
-    isFiltered: Boolean(filters.category || filters.severity || formFilterCount(filters) > 0),
+    isFiltered: Boolean(filters.category || filters.priority !== null || formFilterCount(filters) > 0),
     totals,
+    /** Відкриті проблеми за пріоритетом (лічильники) і відкриті збої інтеграцій. */
+    priorityCounts,
     facets: result.facets,
     countries,
-    groups: result.groups.map((g) => toGroupView(g, filters.tab, ctx.locale, shippedOutside)),
+    carriers,
+    reasons,
+    groups: result.groups.map((g) => toGroupView(g, viewContext, ctx.locale, shippedOutside)),
     totalGroups: result.totalGroups,
     totalIssues: result.totalIssues,
     page: result.page,
     pages: result.pages,
+    monitoring: {
+      enabled: monitoring.enabled,
+      /** «Перевірити зараз» і посилання на пороги — лише власник (settings.manage). */
+      canRun: actorCan(ctx.actor, "settings.manage"),
+    },
     // Етап 7: «Масові дії» — лише види, на які актор має дозволи (перевіряє й сама сторінка /bulk/:kind).
-    bulkLinks: bulkEntryLinks(ctx.actor, BULK_ENTRY_KINDS.problems, problemsPageBulkFilter(filters)),
+    // Пріоритет, перевізник і причина не мають відповідника у фільтрі масових дій → посилання без фільтра.
+    bulkLinks: bulkEntryLinks(
+      ctx.actor,
+      BULK_ENTRY_KINDS.problems,
+      filters.priority !== null || filters.carrier || filters.code ? null : problemsPageBulkFilter(filters),
+    ),
   };
 }
 
@@ -266,7 +379,16 @@ function parseOrderIds(form: FormData): string[] {
   return [...ids];
 }
 
-const INTENTS = new Set(["acceptSuggestion", "dismissIssue", "bulkRevalidate", "bulkDismissWarnings", "shippedOutside"]);
+const INTENTS = new Set([
+  "acceptSuggestion",
+  "dismissIssue",
+  "resolveIssue",
+  "commentIssue",
+  "runDetector",
+  "bulkRevalidate",
+  "bulkDismissWarnings",
+  "shippedOutside",
+]);
 
 export async function action({ request }: ActionFunctionArgs): Promise<ActionResult> {
   const ctx = await getRequestContext(request);
@@ -304,6 +426,9 @@ export async function action({ request }: ActionFunctionArgs): Promise<ActionRes
         source: filters.source,
         hasSuggestion: filters.suggestion,
         q: filters.q || null,
+        priority: filters.priority,
+        carrier: filters.carrier,
+        code: filters.code,
       });
       if (res.dismissed === 0) return { ok: true, message: "problems.bulk.dismissed.none", tone: "info" };
       return {
@@ -315,12 +440,39 @@ export async function action({ request }: ActionFunctionArgs): Promise<ActionRes
       };
     }
 
+    if (intent === "runDetector") {
+      // «Перевірити зараз» (власник; settings.manage — у сервісі): один прохід детектора контролю.
+      const summary = await runMonitoringNow(ctx);
+      if (summary.skipped === "disabled") return { ok: false, error: "problems.detect.disabled" };
+      if (summary.skipped === "locked") return { ok: true, message: "problems.detect.busy", tone: "info" };
+      return {
+        ok: true,
+        message: "problems.detect.done",
+        params: { opened: summary.opened + summary.reopened, worsened: summary.worsened, resolved: summary.resolved },
+        tone: summary.opened + summary.reopened + summary.worsened > 0 ? "warning" : "success",
+      };
+    }
+
     const issueId = formString(form, "issueId");
     if (!UUID_RE.test(issueId)) return { ok: false, error: "problems.error.notFound" };
+    const note = formString(form, "note");
 
     if (intent === "dismissIssue") {
-      await dismissIssue(ctx, issueId.toLowerCase());
+      // Контроль і комплектація — сам центр проблем (з приміткою); інші — правило dismissIssue (лише попередження).
+      await dismissProblem(ctx, issueId.toLowerCase(), note);
       return { ok: true, message: "result.issue.dismissed" };
+    }
+
+    if (intent === "resolveIssue") {
+      const r = await resolveProblem(ctx, issueId.toLowerCase(), note);
+      return r.status === "done"
+        ? { ok: true, message: "problems.result.resolved" }
+        : { ok: true, message: "problems.result.alreadyClosed", tone: "info" };
+    }
+
+    if (intent === "commentIssue") {
+      await commentProblem(ctx, issueId.toLowerCase(), note);
+      return { ok: true, message: "problems.result.commented" };
     }
 
     if (intent === "shippedOutside") {
@@ -446,10 +598,14 @@ export default function ProblemsPage() {
       count: categoryCount(c),
     })),
   ];
-  const severityChips: Array<{ value: Severity | null; label: string; count: number }> = [
-    { value: null, label: t("common.all"), count: facets.severities.error + facets.severities.warning },
-    { value: "error", label: t("problems.filter.errors"), count: facets.severities.error },
-    { value: "warning", label: t("problems.filter.warnings"), count: facets.severities.warning },
+  const priorityTotal = ISSUE_PRIORITIES.reduce<number>((sum, p) => sum + facets.priorities[p], 0);
+  // Від найвищого: «Критично», «Високий», «Звичайний», «Низький» (порожні — лише коли вибрані).
+  const priorityChips: Array<{ value: IssuePriority | null; label: string; count: number }> = [
+    { value: null, label: t("common.all"), count: priorityTotal },
+    ...[...ISSUE_PRIORITIES]
+      .reverse()
+      .filter((p) => facets.priorities[p] > 0 || filters.priority === p)
+      .map((p) => ({ value: p, label: t(PRIORITY_LABEL_KEYS[p]), count: facets.priorities[p] })),
   ];
 
   const activeFormFilters = formFilterCount(filters);
@@ -465,22 +621,58 @@ export default function ProblemsPage() {
     <EmptyState title={t("problems.empty.resolved.title")} description={t("problems.empty.resolved.description")} />
   );
 
+  const kpis: Array<{ key: string; value: number; href: string | null }> = [
+    { key: "critical", value: data.priorityCounts.priorities[3], href: listHref({ tab: "open", priority: 3 }) },
+    { key: "high", value: data.priorityCounts.priorities[2], href: listHref({ tab: "open", priority: 2 }) },
+    { key: "errors", value: totals.errors, href: null },
+    { key: "orders", value: totals.orders, href: null },
+  ];
+  const detectorPending = pending.intent === "runDetector";
+
   return (
-    <Page title={t("nav.problems")} subtitle={t("problems.subtitle")}>
+    <Page
+      title={t("nav.problems")}
+      subtitle={t("problems.subtitle")}
+      primaryAction={
+        data.monitoring.canRun ? (
+          <Form method="post" action={listHref(filters)}>
+            <input type="hidden" name="intent" value="runDetector" />
+            <Button type="submit" loading={detectorPending} disabled={submitting}>
+              {t("problems.detect.button")}
+            </Button>
+          </Form>
+        ) : undefined
+      }
+    >
       <Stack gap={4}>
         <ActionBanner data={actionData} />
+
+        {!data.monitoring.enabled ? (
+          <Banner
+            tone="warning"
+            action={
+              data.monitoring.canRun ? (
+                <Button to={`${href("settings")}?tab=notifications`} size="sm">
+                  {t("problems.monitoring.openSettings")}
+                </Button>
+              ) : undefined
+            }
+          >
+            {t("problems.monitoring.disabled")}
+          </Banner>
+        ) : null}
 
         <BulkEntryLinks links={data.bulkLinks} />
 
         {isOpen ? (
-          <Grid columns={{ xs: 3 }} gap={2}>
-            {(["errors", "warnings", "orders"] as const).map((key) => (
-              <Stack key={key} gap={0}>
+          <Grid columns={{ xs: 2, md: 4 }} gap={2}>
+            {kpis.map((kpi) => (
+              <Stack key={kpi.key} gap={0}>
                 <Text as="span" variant="heading-md" numeric>
-                  {formatNumber(totals[key], locale)}
+                  {kpi.href && kpi.value > 0 ? <Link to={kpi.href}>{formatNumber(kpi.value, locale)}</Link> : formatNumber(kpi.value, locale)}
                 </Text>
                 <Text as="span" variant="caption" tone="subdued">
-                  {t(`problems.kpi.${key}.label`)}
+                  {t(`problems.kpi.${kpi.key}.label`)}
                 </Text>
               </Stack>
             ))}
@@ -491,6 +683,16 @@ export default function ProblemsPage() {
 
         <Stack gap={2}>
           <ChipRow
+            label={t("problems.chips.priority")}
+            chips={priorityChips.map((c) => ({
+              key: c.value === null ? "all" : String(c.value),
+              label: c.label,
+              count: c.count,
+              selected: filters.priority === c.value,
+              href: listHref({ ...keep, priority: c.value }),
+            }))}
+          />
+          <ChipRow
             label={t("problems.chips.category")}
             chips={categoryChips.map((c) => ({
               key: c.value ?? "all",
@@ -498,16 +700,6 @@ export default function ProblemsPage() {
               count: c.count,
               selected: filters.category === c.value,
               href: listHref({ ...keep, category: c.value }),
-            }))}
-          />
-          <ChipRow
-            label={t("problems.filter.label")}
-            chips={severityChips.map((c) => ({
-              key: c.value ?? "all",
-              label: c.label,
-              count: c.count,
-              selected: filters.severity === c.value,
-              href: listHref({ ...keep, severity: c.value }),
             }))}
           />
         </Stack>
@@ -521,8 +713,8 @@ export default function ProblemsPage() {
           >
             <Form key={location.search} method="get" role="search">
               {filters.tab === "resolved" ? <input type="hidden" name="tab" value="resolved" /> : null}
+              {filters.priority !== null ? <input type="hidden" name="priority" value={filters.priority} /> : null}
               {filters.category ? <input type="hidden" name="category" value={filters.category} /> : null}
-              {filters.severity ? <input type="hidden" name="severity" value={filters.severity} /> : null}
               <Stack gap={3}>
                 <Grid columns={{ xs: 1, md: 3 }} gap={3}>
                   <TextField
@@ -551,6 +743,33 @@ export default function ProblemsPage() {
                     placeholder={t("problems.filters.allSources")}
                     options={PROBLEM_SOURCES.map((s) => ({ value: s, label: t(`problems.source.${s}`) }))}
                     defaultValue={filters.source ?? ""}
+                  />
+                  <Select
+                    id="problems-filter-code"
+                    name="code"
+                    label={t("problems.filters.reason")}
+                    placeholder={t("problems.filters.allReasons")}
+                    options={data.reasons.map((r) => ({ value: r.code, label: r.title }))}
+                    defaultValue={filters.code ?? ""}
+                  />
+                  <Select
+                    id="problems-filter-carrier"
+                    name="carrier"
+                    label={t("problems.filters.carrier")}
+                    placeholder={t("problems.filters.allCarriers")}
+                    options={data.carriers.map((c) => ({ value: c.code, label: c.name }))}
+                    defaultValue={filters.carrier ?? ""}
+                  />
+                  <Select
+                    id="problems-filter-severity"
+                    name="severity"
+                    label={t("problems.filter.label")}
+                    placeholder={t("problems.filters.allSeverities")}
+                    options={[
+                      { value: "error", label: t("problems.filter.errors") },
+                      { value: "warning", label: t("problems.filter.warnings") },
+                    ]}
+                    defaultValue={filters.severity ?? ""}
                   />
                 </Grid>
                 <Checkbox
@@ -772,6 +991,7 @@ function OrderProblemsCard({
       titleAs="h2"
       description={
         <Stack direction="horizontal" gap={2} align="center">
+          {tab === "open" ? <PriorityBadge priority={group.priority} size="sm" /> : null}
           {group.orderStatus ? <OrderStatusBadge status={group.orderStatus} /> : null}
           {group.countryCode ? (
             <Stack as="span" direction="horizontal" gap={1} align="center">
@@ -849,18 +1069,22 @@ function IssueItem({
   const fixHintKey = isOpen && canEdit && issue.severity === "error" && !hasCandidates ? fixHintKeyFor(issue.field) : null;
   const anchor = isOpen && canEdit && group.editable ? fieldAnchor(issue.field) : null;
 
+  const monitored = issue.source === "monitoring";
   const meta = [
     t(`problems.category.${issue.category}`),
     fieldKey ? t("problems.issue.fieldValue", { field: t(fieldKey) }) : null,
     isOpen
       ? t("problems.issue.detectedAt", { time: formatDateTime(issue.createdAt, locale) })
       : t("problems.issue.resolvedAtValue", { time: formatDateTime(issue.resolvedAt, locale) }),
+    isOpen && monitored && issue.lastSeenAt ? t("problems.issue.lastSeenAt", { time: formatDateTime(issue.lastSeenAt, locale) }) : null,
   ].filter(Boolean);
+  const reason = problemReason(issue, t);
 
   return (
     <Stack gap={2}>
       <Stack direction="horizontal" gap={2} align="center">
-        <SeverityBadge severity={issue.severity} />
+        {isOpen ? <PriorityBadge priority={issue.priority} size="sm" /> : null}
+        {!monitored ? <SeverityBadge severity={issue.severity} /> : null}
         <Text as="h3" variant="heading-sm">
           {hasKey(titleKey) ? t(titleKey) : issue.code}
         </Text>
@@ -868,7 +1092,8 @@ function IssueItem({
       <Text variant="caption" tone="subdued">
         {meta.join(" · ")}
       </Text>
-      {hasKey(helpKey) ? <Text>{t(helpKey, localizeParams(issue.params, t, locale))}</Text> : null}
+      {reason ? <Text weight="semibold">{reason}</Text> : null}
+      {hasKey(helpKey) ? <Text>{t(helpKey, problemHelpParams(issue, t, locale, () => issue.carrierName))}</Text> : null}
       {issue.carrierMessage ? (
         <Text variant="body-sm" tone="subdued">
           {t("problems.issue.carrierMessage", { message: localizeCode(issue.carrierMessage, t) })}
@@ -918,7 +1143,7 @@ function IssueItem({
         ) : null
       ) : null}
 
-      {isOpen && canEdit && issue.severity === "warning" ? (
+      {isOpen && canEdit && issue.severity === "warning" && !issue.resolvable ? (
         <Form method="post">
           <input type="hidden" name="intent" value="dismissIssue" />
           <input type="hidden" name="issueId" value={issue.id} />
@@ -980,6 +1205,14 @@ function IssueItem({
           </Button>
         </div>
       ) : null}
+
+      <IssueActions
+        issueId={issue.id}
+        closable={issue.closable}
+        commentable={issue.commentable}
+        busyIntent={busy && pending.intent ? pending.intent : null}
+      />
+      <IssueHistory entries={issue.history} />
     </Stack>
   );
 }

@@ -56,12 +56,14 @@ export const NOTIFICATION_RULES: Readonly<Record<NotificationType, NotificationT
     amounts: false,
     icon: "❌",
   },
+  // Затримки (48 год без накладної, 72 год без передачі, 7 діб без руху): працівникам — типово; власнику — вимкнено, бо
+  // ті самі ситуації з його порогами (країна × перевізник) приходять зведенням проблем (problem_alert) — без дублів.
   delivery_delay: {
     type: "delivery_delay",
     source: "delays",
     audience: "staff",
     requiredPermission: "orders.view",
-    defaults: ALL_ROLES_ON,
+    defaults: STAFF_ON,
     amounts: false,
     icon: "⏰",
   },

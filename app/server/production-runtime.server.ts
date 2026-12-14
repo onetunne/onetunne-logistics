@@ -30,6 +30,7 @@ import { SCHEDULED_COLLECTIONS_SYNC_FIRST_DELAY_MS, scheduleCollectionsSyncCheck
 import { enqueueWebhookSubscriptionCheck, webhookConfigKey } from "~/modules/shopify-sync/webhook-subscriptions.server";
 import { FULFILLMENT_REFRESH_FIRST_DELAY_MS, scheduleFulfillmentRefreshCheck } from "~/modules/shopify-sync/fulfillment-refresh.server";
 import { ensureFinanceSchedules } from "~/modules/finance/jobs.server";
+import { MONITORING_DETECT_FIRST_DELAY_MS, scheduleMonitoringDetect } from "~/modules/monitoring/jobs.server";
 import { COMMANDS_PURGE_FIRST_DELAY_MS, scheduleCommandsPurge } from "~/modules/bulk-operations/jobs.server";
 import {
   MESSENGER_NOTIFY_FIRST_DELAY_MS,
@@ -173,6 +174,8 @@ export async function scheduleRecurringJobs(db: DatabaseHandle["db"]): Promise<v
   await scheduleMessengerNotify(db, { delayMs: MESSENGER_NOTIFY_FIRST_DELAY_MS });
   // Щоденна страхова повна синхронізація каталогу (товари, ціни, залишки, вага; далі колекції й габарити).
   await scheduleCatalogSyncCheck(db, { delayMs: SCHEDULED_CATALOG_SYNC_FIRST_DELAY_MS });
+  // Контроль проблем: детектор кожні 10 хв (перший прохід — через 3 хв після старту).
+  await scheduleMonitoringDetect(db, { delayMs: MONITORING_DETECT_FIRST_DELAY_MS });
 }
 
 export function getProductionRuntime(): Promise<ProductionRuntime> {

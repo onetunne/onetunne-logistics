@@ -63,7 +63,8 @@ describe("daily finance report", () => {
   beforeEach(async () => {
     await resetNotify(env);
     await env.handle.db.update(messengerLinks).set({ lastDailyReportOn: null, linkedAt: at(addDaysIso(D, -1), "10:00"), locale: "uk" }).where(eq(messengerLinks.id, ownerLink));
-    await setPrefs({ enabled: { daily_finance_report: true }, dailyReportTime: "21:00", dailyReportDay: "today" });
+    // Щоденний КОРОТКИЙ звіт (daily_ops_report) того самого часу перевіряє tests/ops/monitoring — тут лише фінансовий.
+    await setPrefs({ enabled: { daily_finance_report: true, daily_ops_report: false }, dailyReportTime: "21:00", dailyReportDay: "today" });
   });
 
   it("time not reached → nothing; reached → exactly one report for the owner (never staff); the same day again → nothing", async () => {

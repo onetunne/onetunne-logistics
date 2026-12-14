@@ -26,6 +26,7 @@ import {
 import { SYSTEM_ACTOR } from "~/domain/permissions";
 import { NOTIFICATION_SOURCES, OUTBOX_KINDS } from "~/modules/messenger/constants";
 import { runNotifyPass } from "~/modules/messenger/notifications/notify.server";
+import { runMonitoringDetector } from "~/modules/monitoring/detector.server";
 import { sendOutboxBatch } from "~/modules/messenger/notifications/sender.server";
 import { updateNotificationPrefs } from "~/modules/messenger/notifications/prefs.server";
 import { esc } from "~/modules/messenger/render";
@@ -71,6 +72,9 @@ describe("notifications carry no personal data (§5.6)", () => {
     await insertDeadJob(env, { at: plus(now, -MIN_MS) });
     await insertBotBulk(env, { linkId: ownerLink, actorId: DEMO_OWNER.id, actorRole: "owner", finishedAt: plus(now, -MIN_MS) });
 
+    // Контроль доставки: прохід детектора (замовлення без накладної понад 48 год → проблема MONITOR_NO_WAYBILL →
+    // зведення problem_alert власнику; щоденний короткий звіт — разом із фінансовим, час 00:00).
+    await runMonitoringDetector({ ...env.ctx(SYSTEM_ACTOR), now: () => now });
     // Уся історія демо — у вікні джерел (курсори в минулому).
     for (const source of NOTIFICATION_SOURCES) {
       await db.insert(messengerCursors).values({ source, cursorAt: new Date("2000-01-01T00:00:00Z") }).onConflictDoUpdate({ target: messengerCursors.source, set: { cursorAt: new Date("2000-01-01T00:00:00Z") } });
@@ -117,7 +121,7 @@ describe("notifications carry no personal data (§5.6)", () => {
     const sentKinds = new Set(rows.filter((r) => r.status === "sent").map((r) => r.kind));
     // Види, джерела яких — ще заглушки спільної основи: пакет, що реалізує вид, прибирає його звідси (і має показати тут,
     // що його повідомлення без персональних даних).
-    const PENDING_KINDS = new Set<string>(["problem_alert", "daily_ops_report"]);
+    const PENDING_KINDS = new Set<string>([]);
     expect([...sentKinds].sort()).toEqual(OUTBOX_KINDS.filter((k) => !PENDING_KINDS.has(k)).sort());
     expect(rows.filter((r) => r.status !== "sent").map((r) => [r.kind, r.status, r.errorCode])).toEqual([]);
     expect(sentHtml(transport, OWNER_CHAT).length).toBeGreaterThan(5);

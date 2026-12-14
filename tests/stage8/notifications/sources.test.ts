@@ -107,9 +107,14 @@ describe("notification sources (demo mode)", () => {
     const rows = await outbox(env);
     const owner = rows.filter((x) => x.linkId === ownerLink);
     const staff = rows.filter((x) => x.linkId === staffLink);
-    // Власник — усі 9 типів джерел (картка комплектації — типово вимкнена); працівник — без повернення коштів і критичних
-    // помилок, зате з карткою комплектації нового оплаченого замовлення (packing.perform).
-    expect(owner.map((x) => [x.kind, x.dedupeKey]).sort()).toEqual(Object.entries(keys).sort());
+    // Власник — усі типи джерел, крім затримок (delivery_delay власнику типово вимкнено: ті самі ситуації з його порогами
+    // приходять зведенням проблем problem_alert) і картки комплектації (типово вимкнена); працівник — без повернення коштів
+    // і критичних помилок, зате з карткою комплектації нового оплаченого замовлення (packing.perform).
+    expect(owner.map((x) => [x.kind, x.dedupeKey]).sort()).toEqual(
+      Object.entries(keys)
+        .filter(([k]) => k !== "delivery_delay")
+        .sort(),
+    );
     expect(staff.map((x) => [x.kind, x.dedupeKey]).sort()).toEqual(
       [
         ...Object.entries(keys).filter(([k]) => k !== "refund" && k !== "system_error"),
@@ -118,7 +123,7 @@ describe("notification sources (demo mode)", () => {
     );
     expect(r.total).toBe(rows.length);
     expect(rows.every((x) => x.status === "pending" && x.attempts === 0 && x.channel === "telegram")).toBe(true);
-    expect(r.enqueued).toMatchObject({ orders: 2, issues: 2, shipments: 2, delays: 2, returns: 2, stock_alerts: 2, production: 2, refunds: 1, system: 1 });
+    expect(r.enqueued).toMatchObject({ orders: 2, issues: 2, shipments: 2, delays: 1, returns: 2, stock_alerts: 2, production: 2, refunds: 1, system: 1 });
     // Повтор у межах перекриття й пізніше — без нових рядків.
     for (const at of [plus(t0, 3 * MIN_MS), plus(t0, 9 * MIN_MS), plus(t0, 40 * MIN_MS)]) expect((await pass(env, "demo", at)).total).toBe(0);
     expect(await outbox(env)).toHaveLength(rows.length);
@@ -208,7 +213,9 @@ describe("notification sources (demo mode)", () => {
 
     await pass(env, "demo", plus(t0, 2 * MIN_MS));
     const day = kyivClock(crossing).date;
-    const keys = (await outbox(env, { linkId: ownerLink, kind: "delivery_delay" })).map((x) => x.dedupeKey).sort();
+    // Затримки — працівнику (власнику типово вимкнено: зведення проблем problem_alert).
+    expect(await outbox(env, { linkId: ownerLink, kind: "delivery_delay" })).toHaveLength(0);
+    const keys = (await outbox(env, { linkId: staffLink, kind: "delivery_delay" })).map((x) => x.dedupeKey).sort();
     expect(keys).toEqual(
       [
         `delay:${waybill.id}:waiting_waybill:${day}`,

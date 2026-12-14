@@ -14,6 +14,7 @@ import type { ServiceContext } from "~/server/types";
 import { NOTIFICATION_SOURCES, type NotificationSource } from "../constants";
 import { runDailyReports } from "./daily-report.server";
 import { deliverableFor, enqueueEvents, loadRecipients, recipientsForKind, telegramDeliverable } from "./enqueue.server";
+import { markMonitoringNotified } from "./source-monitoring.server";
 import { advanceCursor, fastForwardCursors, scanBulkResults, scanSource } from "./sources.server";
 import { typeForSource } from "./types";
 
@@ -62,6 +63,8 @@ export async function runNotifyPass(opts: NotifyPassOptions): Promise<NotifyPass
       const scan = await scanSource(db, source, now);
       if (scan.initialized) continue;
       enqueued[source] = await enqueueEvents(db, scan.events, forType, now);
+      // Контроль: «сповіщено» — лише після постановки в чергу (збій між ними — ті самі ключі, без дублів).
+      if (source === "monitoring") await markMonitoringNotified(db, scan.events, now);
       await advanceCursor(db, source, scan.nextCursor, now);
     } catch (e) {
       logger.warn("messenger.notify_source_failed", { source, ...runtimeErrorLogFields(e) });

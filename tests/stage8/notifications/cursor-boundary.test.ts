@@ -201,9 +201,14 @@ describe("D1: a notification cursor never stalls on events that share one timest
     }
     expected.system = 2 * N;
 
+    // Контроль доставки (monitoring): відкриті проблеми, про які власника ще не сповіщено, — ключ «нової» проблеми —
+    // момент її оновлення (той самий спільний момент).
+    for (let i = 0; i < N; i++) await insertIssue(env, (await mk()).id, { code: "MONITOR_NO_WAYBILL", createdAt: at, severity: "warning" });
+    expected.monitoring = N;
+
     // Джерела, що ще не мають подій (заглушки спільної основи): пакет, що реалізує джерело, прибирає його звідси й додає
-    // власні події в expected (контроль доставки — monitoring; комплектація — picking — уже реалізована).
-    const PENDING_SOURCES = new Set<string>(["monitoring"]);
+    // власні події в expected. Усі джерела вже реалізовано (контроль доставки — monitoring, комплектація — picking).
+    const PENDING_SOURCES = new Set<string>([]);
     expect(Object.keys(expected).sort()).toEqual(NOTIFICATION_SOURCES.filter((s) => !PENDING_SOURCES.has(s)).sort());
     for (const source of NOTIFICATION_SOURCES) {
       if (PENDING_SOURCES.has(source)) continue;

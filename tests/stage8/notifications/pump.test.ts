@@ -13,6 +13,7 @@ import { SYSTEM_ACTOR } from "~/domain/permissions";
 import type { CoreDeps } from "~/modules/messenger/core.server";
 import { PUMP_SCAN_MIN_INTERVAL_MS } from "~/modules/messenger/notifications/pump.server";
 import { pumpMessenger } from "~/modules/messenger/pump.server";
+import { listPumpSteps } from "~/modules/messenger/registry";
 import { listSimMessages } from "~/modules/messenger/simulator/chat.server";
 import { SimulatorTransport } from "~/modules/messenger/simulator/transport.server";
 import { createTestEnv, type TestEnv } from "../../helpers";
@@ -71,7 +72,8 @@ describe("demo pump: notifications end-to-end through the simulator", () => {
     // Без нової роботи насос зупиняється одразу; прохід джерел — не частіше ніж раз на 5 с.
     const idle = await pumpMessenger(deps, { maxSteps: 10 });
     expect(idle.done).toBe(0);
-    expect(idle.steps).toBeLessThanOrEqual(2);
+    // Один круг зареєстрованих кроків (масові операції, детектор контролю, сповіщення…) — і зупинка.
+    expect(idle.steps).toBeLessThanOrEqual(listPumpSteps().length);
     const again = await pumpMessenger(deps, { maxSteps: 10 });
     expect(again.done).toBe(0);
     expect(htmlOf(await listSimMessages(env.handle.db, OWNER_CHAT))).toBe(owner);

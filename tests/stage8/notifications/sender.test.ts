@@ -91,14 +91,15 @@ describe("notification sender", () => {
 
   it("pacing for Telegram addresses: ≥ 50 ms between messages and ≥ 1 s between messages to one chat; the pass budget releases the rest", async () => {
     const t0 = nextDay();
-    // Різні види — різні повідомлення одному чату.
-    for (const kind of ["new_order", "waybill_error", "delivery_delay"] as const) {
+    // Різні види — різні повідомлення одному чату (три види, типово ввімкнені власнику; затримки — ні: власнику —
+    // зведення проблем problem_alert).
+    for (const kind of ["new_order", "waybill_error", "parcel_returned"] as const) {
       const p =
         kind === "new_order"
           ? orderPayload(6001)
           : kind === "waybill_error"
             ? { orderId: UUID(), orderNumber: "#6002", country: "DE", shipmentId: UUID(), status: "failed", reason: "rejected" }
-            : { orderId: UUID(), orderNumber: "#6003", country: null, delay: "waiting_waybill", hours: 48 };
+            : { orderId: UUID(), orderNumber: "#6003", country: null, source: "tracking" };
       await queue(ownerLink, kind, p, t0);
     }
     await queue(staffLink, "new_order", orderPayload(6004), t0);
