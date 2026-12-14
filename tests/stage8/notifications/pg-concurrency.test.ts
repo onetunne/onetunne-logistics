@@ -10,7 +10,7 @@ import { messengerJournal, messengerLinks, messengerOutbox } from "~/db/schema";
 import type { MessengerTransport, OutAction } from "~/modules/messenger/types";
 import { SIMULATOR_CAPS } from "~/modules/messenger/simulator/transport.server";
 import { createTestEnv, type TestEnv } from "../../helpers";
-import { MIN_MS, insertIssue, insertOrder, nextDay, outbox, pass, plus, send } from "./helpers";
+import { MIN_MS, insertIssue, insertOrder, nextDay, optInNewOrders, outbox, pass, plus, send } from "./helpers";
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)("notifications on PostgreSQL: concurrency", () => {
   let env: TestEnv;
@@ -23,6 +23,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("notifications on PostgreSQL: co
     const [b] = await env.handle.db.insert(messengerLinks).values({ channel: "telegram", actorId: "demo-staff", actorRole: "staff", address: "sim-pg-staff-1", linkedAt: new Date("2020-01-01T00:00:00Z") }).returning();
     ownerLink = a!.id;
     staffLink = b!.id;
+    await optInNewOrders(env, staffLink);
   }, 120_000);
   afterAll(async () => {
     await env?.close();

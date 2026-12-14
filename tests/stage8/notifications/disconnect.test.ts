@@ -27,7 +27,7 @@ import type { ServiceContext } from "~/server/types";
 import { createTestEnv, OWNER, type TestEnv } from "../../helpers";
 import { OWNER_IDS, RecordingTransport } from "../core/helpers";
 import { fakeClient, forbidRealFetch, TOKEN } from "../telegram/helpers";
-import { insertOrder, outbox, sentHtml } from "./helpers";
+import { insertOrder, outbox, sentHtml, optInNewOrders } from "./helpers";
 
 const job = { payload: {} } as unknown as JobRow;
 const TG_OWNER_CHAT = "700500001";
@@ -51,6 +51,7 @@ describe("E2: «Відключити» stops Telegram notifications", () => {
     };
     tgOwnerLink = await insert("shopify:9100000001", "owner", TG_OWNER_CHAT);
     tgDemoStaffLink = await insert("demo-staff", "staff", TG_DEMO_STAFF_CHAT);
+    await optInNewOrders(env, tgDemoStaffLink);
     simDemoOwnerLink = await insert("demo-owner", "owner", SIM_DEMO_OWNER_CHAT);
   }, 120_000);
   afterAll(async () => {

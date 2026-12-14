@@ -18,6 +18,7 @@ import { listSimMessages } from "~/modules/messenger/simulator/chat.server";
 import { SimulatorTransport } from "~/modules/messenger/simulator/transport.server";
 import { createTestEnv, type TestEnv } from "../../helpers";
 import { DEMO_OWNER, DEMO_STAFF, OWNER_IDS, SENDER, clock, linkChat } from "../core/helpers";
+import { optInNewOrders } from "./helpers";
 
 const OWNER_CHAT = "sim-pump-owner-1";
 const STAFF_CHAT = "sim-pump-staff-1";
@@ -45,7 +46,7 @@ describe("demo pump: notifications end-to-end through the simulator", () => {
     expect(htmlOf(await listSimMessages(env.handle.db, OWNER_CHAT))).not.toContain("Нове замовлення");
 
     time.advance(61_000);
-    await linkChat(deps, DEMO_STAFF, STAFF_CHAT, { ...SENDER, label: "@fictional_staff" });
+    await optInNewOrders(env, await linkChat(deps, DEMO_STAFF, STAFF_CHAT, { ...SENDER, label: "@fictional_staff" }));
     time.advance(61_000);
     const orderId = await insertSimulatedOrder({ ...env.ctx(DEMO_OWNER), now: time.now });
     const [{ orderNumber }] = (await env.handle.db.select({ orderNumber: orders.orderNumber }).from(orders).where(eq(orders.id, orderId))) as [{ orderNumber: string }];

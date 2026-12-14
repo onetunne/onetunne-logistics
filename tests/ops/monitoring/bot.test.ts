@@ -352,6 +352,34 @@ describe("bot «🚨 Problems» (demo)", () => {
     expect((await issueRow(env, fx.customs)).status).toBe("open");
     expect((await confirmationsOf(env)).find((c) => c.id === cid)).toMatchObject({ status: "pending" });
   });
+
+  it("two problems of one order on a page: the list buttons add a short title, so they differ (E2E finding)", async () => {
+    const extra = (
+      await env.handle.db
+        .insert(issues)
+        .values({
+          orderId: fx.order1001,
+          code: "PICKING_ITEM_MISSING",
+          severity: "warning",
+          params: {},
+          fingerprint: `${fx.order1001}:PICKING_ITEM_MISSING:e2e`,
+          createdAt: new Date(h.time.now().getTime() - HOUR),
+        })
+        .returning({ id: issues.id })
+    )[0]!.id;
+    try {
+      await owner.tap("pr:l:all:0", null);
+      const list = await owner.latest();
+      const byId = new Map(buttonsOf(list).map(([label, d]) => [d, label]));
+      expect(byId.get(`pr:i:${fx.customs}`)).toBe("🔴 #1001 · Довго на митниці");
+      expect(byId.get(`pr:i:${extra}`)).toMatch(/^\S+ #1001 · Немає товару для комп…$/u);
+      // Замовлення з однією проблемою — як і раніше, лише номер.
+      expect(byId.get(`pr:i:${fx.postal}`)).toBe("🟡 #1003");
+      expectNoPii(JSON.stringify(list.buttons), "list buttons");
+    } finally {
+      await env.handle.db.delete(issues).where(eq(issues.id, extra));
+    }
+  });
 });
 
 describe("bot «🚨 Problems»: production staff permissions", () => {

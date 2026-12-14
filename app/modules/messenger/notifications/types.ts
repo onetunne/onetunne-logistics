@@ -187,6 +187,18 @@ export function defaultEnabled(type: NotificationType, role: Role): boolean {
   return NOTIFICATION_RULES[type].defaults[role];
 }
 
+/**
+ * Перемикач прив'язки: явне значення, інакше типове для ролі. «🆕 Нове замовлення» поступається картці комплектації:
+ * хто отримує картку (типово — працівник складу), той типово НЕ отримує ще й окреме «Нове замовлення» про те саме
+ * замовлення — одне повідомлення на замовлення. Явний вибір прив'язки завжди переважає (можна ввімкнути обидва).
+ */
+export function prefEnabled(prefs: NotificationPrefs, actor: Pick<Actor, "role" | "permissions">, type: NotificationType): boolean {
+  const explicit = prefs.enabled[type];
+  if (explicit !== undefined) return explicit;
+  if (type === "new_order" && canReceiveType(actor, "picking_card") && prefEnabled(prefs, actor, "picking_card")) return false;
+  return defaultEnabled(type, actor.role);
+}
+
 export interface EffectivePrefs {
   /** Тип → увімкнено (налаштування прив'язки поверх типових значень ролі; недоступний актору тип — завжди false). */
   enabled: Record<NotificationType, boolean>;
@@ -196,18 +208,18 @@ export interface EffectivePrefs {
   dailyReportDay: DailyReportDay;
 }
 
-/** Діючі налаштування: значення прив'язки поверх типових значень ролі; недоступні типи вимкнено. */
+/** Діючі налаштування: значення прив'язки поверх типових значень ролі (prefEnabled); недоступні типи вимкнено. */
 export function effectivePrefs(prefs: NotificationPrefs, actor: Pick<Actor, "role" | "permissions">): EffectivePrefs {
   const visible = visibleNotificationTypes(actor);
   const enabled = Object.fromEntries(
-    NOTIFICATION_TYPES.map((t) => [t, visible.includes(t) && (prefs.enabled[t] ?? defaultEnabled(t, actor.role))]),
+    NOTIFICATION_TYPES.map((t) => [t, visible.includes(t) && prefEnabled(prefs, actor, t)]),
   ) as Record<NotificationType, boolean>;
   return { enabled, visible, dailyReportTime: prefs.dailyReportTime, dailyReportDay: prefs.dailyReportDay };
 }
 
 /** Чи отримує прив'язка тип зараз (доступ актора + перемикач). */
 export function typeEnabledFor(prefs: NotificationPrefs, actor: Pick<Actor, "role" | "permissions">, type: NotificationType): boolean {
-  return canReceiveType(actor, type) && (prefs.enabled[type] ?? defaultEnabled(type, actor.role));
+  return canReceiveType(actor, type) && prefEnabled(prefs, actor, type);
 }
 
 /** Готові варіанти часу щоденного звіту (кнопки бота й сторінки). */

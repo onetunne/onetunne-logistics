@@ -136,6 +136,11 @@ describe("picking source and picking_card delivery (production mode)", () => {
     for (const value of Object.values(FICTIONAL_PII)) expect(json).not.toContain(value);
     expect(json).not.toMatch(/10\.00|EUR|unitPrice|total/);
 
+    // Одне повідомлення на замовлення (знахідка E2E): хто отримує картку, той типово не отримує ще й «🆕 Нове замовлення»;
+    // власник (без карток) і працівник без права пакування — отримують «Нове замовлення», як раніше.
+    const newOrderLinks = (await outbox(env, { kind: "new_order" })).filter((x) => x.dedupeKey === `new_order:${o.id}`).map((x) => x.linkId);
+    expect(newOrderLinks.sort()).toEqual([links.owner, links.staff3].sort());
+
     // Повторний прохід і прохід із перемотаним курсором (перевідкриття вікна) не дублюють карток.
     expect((await pass(env, "production", plus(t0, 3 * MIN_MS))).enqueued.picking ?? 0).toBe(0);
     await env.handle.db.update(messengerCursors).set({ cursorAt: t0 }).where(eq(messengerCursors.source, "picking"));

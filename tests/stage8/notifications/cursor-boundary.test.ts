@@ -34,6 +34,7 @@ import {
   pass,
   plus,
   resetNotify,
+  optInNewOrders,
 } from "./helpers";
 
 const OWNER_CHAT = "sim-d1-owner-1";
@@ -52,6 +53,7 @@ describe("D1: a notification cursor never stalls on events that share one timest
     const deps = makeDeps(env, { mode: "demo", transport: new RecordingTransport() });
     ownerLink = await linkChat(deps, DEMO_OWNER, OWNER_CHAT);
     staffLink = await linkChat(deps, DEMO_STAFF, STAFF_CHAT);
+    await optInNewOrders(env, staffLink);
   }, 180_000);
   afterAll(async () => {
     await env?.close();

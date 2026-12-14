@@ -17,7 +17,7 @@ import type { MessengerTransport, OutAction } from "~/modules/messenger/types";
 import { SIMULATOR_CAPS } from "~/modules/messenger/simulator/transport.server";
 import { createTestEnv, type TestEnv } from "../../helpers";
 import { DEMO_OWNER, DEMO_STAFF, OWNER_IDS, linkChat, makeDeps } from "../core/helpers";
-import { MIN_MS, RecordingTransport, nextDay, outbox, plus, resetNotify, send } from "./helpers";
+import { MIN_MS, RecordingTransport, nextDay, outbox, plus, resetNotify, send, optInNewOrders } from "./helpers";
 
 const OWNER_CHAT = "sim-s-owner-1";
 const STAFF_CHAT = "sim-s-staff-1";
@@ -50,6 +50,7 @@ describe("notification sender", () => {
     const deps = makeDeps(env, { mode: "demo", transport: new RecordingTransport() });
     ownerLink = await linkChat(deps, DEMO_OWNER, OWNER_CHAT);
     staffLink = await linkChat(deps, DEMO_STAFF, STAFF_CHAT);
+    await optInNewOrders(env, staffLink);
   }, 180_000);
   afterAll(async () => {
     await env?.close();

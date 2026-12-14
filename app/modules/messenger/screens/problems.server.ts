@@ -104,9 +104,18 @@ async function list(req: BotRequest, args: readonly string[]): Promise<BotReply>
     res.rows.length > 0 ? res.rows.map((r) => rowText(req, r)).join("\n") : esc(t("bot.problems.none")),
     res.rows.length > 0 ? italic(t("bot.problems.hint")) : null,
   ]);
+  // Кілька проблем одного замовлення на сторінці — до номера на кнопці додається коротка назва (інакше кнопки однакові).
+  const perOrder = new Map<string, number>();
+  for (const r of res.rows) if (r.orderNumber) perOrder.set(r.orderNumber, (perOrder.get(r.orderNumber) ?? 0) + 1);
+  const label = (r: ProblemRow) =>
+    !r.orderNumber
+      ? truncate(titleOf(req, r.code), 28)
+      : (perOrder.get(r.orderNumber) ?? 0) > 1
+        ? `${truncate(r.orderNumber, 12)} · ${truncate(titleOf(req, r.code), 22)}`
+        : truncate(r.orderNumber, 28);
   const buttons: OutButton[][] = [
     ...layoutButtons(
-      res.rows.map((r) => button(`${PRIORITY_ICONS[r.priority]} ${truncate(r.orderNumber ?? titleOf(req, r.code), 28)}`, route(V.issue, r.id))),
+      res.rows.map((r) => button(`${PRIORITY_ICONS[r.priority]} ${label(r)}`, route(V.issue, r.id))),
       req.caps,
       2,
     ),

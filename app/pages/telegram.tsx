@@ -42,7 +42,7 @@ import {
 } from "~/modules/messenger/constants";
 import { createLinkCode, disableLink, enableLink, listLinks, unlinkOwn, type LinkListItem } from "~/modules/messenger/links.server";
 import { updateNotificationPrefs, type NotificationPrefsPatch } from "~/modules/messenger/notifications/prefs.server";
-import { defaultEnabled, QUIET_HOURS, visibleNotificationTypes } from "~/modules/messenger/notifications/types";
+import { prefEnabled, QUIET_HOURS, visibleNotificationTypes } from "~/modules/messenger/notifications/types";
 import { loadSettings, updateSetting } from "~/modules/settings/settings.server";
 import {
   connectTelegramBot,
@@ -260,8 +260,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
         ? {
             linkId: mine.id,
             version: mine.version,
-            // Значення прив'язки поверх типових значень ролі (S8-3A defaultEnabled) — так само, як у боті.
-            types: types.map((type) => ({ type, enabled: mine.prefs.enabled[type] ?? defaultEnabled(type, ctx.actor.role) })),
+            // Значення прив'язки поверх типових значень ролі (prefEnabled: картка комплектації замінює «Нове замовлення») — так само, як у боті.
+            types: types.map((type) => ({ type, enabled: prefEnabled(mine.prefs, ctx.actor, type) })),
             // Час і день звіту — лише тому, хто отримує щоденний фінансовий звіт (власник із finance.view).
             report: types.includes("daily_finance_report") ? { time: mine.prefs.dailyReportTime, day: mine.prefs.dailyReportDay } : null,
           }

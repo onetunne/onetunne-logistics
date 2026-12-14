@@ -125,6 +125,24 @@ describe("who receives what (types.ts)", () => {
     expect(typeEnabledFor({ ...PREFS, enabled: { system_error: true } }, FORGED, "system_error")).toBe(false);
   });
 
+  it("the picking card replaces «🆕 New order» by default: one message per order (E2E finding); an explicit choice wins", () => {
+    // Працівник складу (packing.perform) типово отримує картку комплектації — окреме «Нове замовлення» вимкнено.
+    expect(STAFF.permissions.has("packing.perform")).toBe(true);
+    expect(effectivePrefs(PREFS, STAFF).enabled.picking_card).toBe(true);
+    expect(effectivePrefs(PREFS, STAFF).enabled.new_order).toBe(false);
+    expect(typeEnabledFor(PREFS, STAFF, "new_order")).toBe(false);
+    // Картку вимкнено — «Нове замовлення» знову типово увімкнено (інформація про нові замовлення не губиться).
+    expect(typeEnabledFor({ ...PREFS, enabled: { picking_card: false } }, STAFF, "new_order")).toBe(true);
+    // Явний вибір переважає: можна отримувати обидва.
+    expect(typeEnabledFor({ ...PREFS, enabled: { new_order: true } }, STAFF, "new_order")).toBe(true);
+    // Власник типово без карток — «Нове замовлення» лишається; увімкнув картки — «Нове замовлення» типово вимкнено.
+    expect(typeEnabledFor(PREFS, OWNER, "new_order")).toBe(true);
+    expect(typeEnabledFor({ ...PREFS, enabled: { picking_card: true } }, OWNER, "new_order")).toBe(false);
+    // Без права пакування картки недоступні — «Нове замовлення» типово увімкнено.
+    const viewer: Actor = { ...STAFF, permissions: new Set([...STAFF.permissions].filter((p) => p !== "packing.perform")) };
+    expect(typeEnabledFor(PREFS, viewer, "new_order")).toBe(true);
+  });
+
   it("one source — one type (the daily reports have no source: they are scheduled)", () => {
     const types = NOTIFICATION_SOURCES.map(typeForSource);
     expect(new Set(types).size).toBe(NOTIFICATION_SOURCES.length);

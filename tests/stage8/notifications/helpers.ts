@@ -5,7 +5,7 @@
  * Справжній Telegram не викликається (транспорт — запис у пам'ять або симулятор у базі).
  */
 import { createHash, randomUUID } from "node:crypto";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import {
   auditLog,
   bulkOperations,
@@ -84,6 +84,18 @@ export function send(env: TestEnv, mode: AppMode, now: Date, transport: Messenge
 }
 
 /** Скидає стан сповіщень (черга, курсори, рядки журналу сповіщень). */
+/**
+ * Конвеєрні тести етапу 8 перевіряють «🆕 Нове замовлення» і в чаті працівника. Картка комплектації типово замінює його
+ * (prefEnabled — одне повідомлення на замовлення; правило — tests/stage8/notifications/rules-render.test.ts), тож тут
+ * прив'язка працівника вмикає «Нове замовлення» ЯВНО — так, як це зробив би сам працівник у налаштуваннях.
+ */
+export async function optInNewOrders(env: TestEnv, linkId: string): Promise<void> {
+  await env.handle.db
+    .update(messengerLinks)
+    .set({ notificationPrefs: sql`${messengerLinks.notificationPrefs} || '{"new_order": true}'::jsonb` })
+    .where(eq(messengerLinks.id, linkId));
+}
+
 export async function resetNotify(env: TestEnv): Promise<void> {
   const db = env.handle.db;
   await db.delete(messengerOutbox);

@@ -33,7 +33,7 @@ import { esc } from "~/modules/messenger/render";
 import type { TestEnv } from "../../helpers";
 import { createFinanceDemoEnv, disableFinanceDemoSeed } from "../../stage6/demo/helpers";
 import { DEMO_OWNER, DEMO_STAFF, OWNER_IDS, linkChat, makeDeps } from "../core/helpers";
-import { DAY_MS, FICTIONAL_PII, MIN_MS, RecordingTransport, insertBotBulk, insertDeadJob, insertIssue, insertOrder, insertShipment, plus, sentHtml } from "./helpers";
+import { DAY_MS, FICTIONAL_PII, MIN_MS, RecordingTransport, insertBotBulk, insertDeadJob, insertIssue, insertOrder, insertShipment, plus, sentHtml, optInNewOrders } from "./helpers";
 
 const OWNER_CHAT = "sim-pii-owner-1";
 const STAFF_CHAT = "sim-pii-staff-1";
@@ -51,6 +51,7 @@ describe("notifications carry no personal data (§5.6)", () => {
     const deps = makeDeps(env, { mode: "demo", transport: new RecordingTransport() });
     ownerLink = await linkChat(deps, DEMO_OWNER, OWNER_CHAT);
     staffLink = await linkChat(deps, DEMO_STAFF, STAFF_CHAT); // → подія link_event власнику
+    await optInNewOrders(env, staffLink);
     await db.update(messengerLinks).set({ locale: "en" }).where(eq(messengerLinks.id, staffLink));
     await db.update(messengerLinks).set({ linkedAt: new Date("2000-01-01T00:00:00Z") });
     const v = (await db.select().from(messengerLinks).where(eq(messengerLinks.id, ownerLink)))[0]!.version;

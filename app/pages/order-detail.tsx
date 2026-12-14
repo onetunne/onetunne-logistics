@@ -48,7 +48,7 @@ import { confirmShippedOutsideApp, shippedOutsideState } from "~/modules/orders/
 import { manualWeightIgnoredOf } from "~/modules/packaging/parcel";
 import { MAX_OVERRIDE_REASON_LENGTH, PRIORITIES, PRIORITY_KEYS, parsePriority } from "~/modules/packing/constants";
 import { mismatchNeedsReissue } from "~/modules/packing/parcel-compare";
-import { pickingActionsFor } from "~/modules/packing/picking-actions";
+import { pickingActionsFor, type PickingActions } from "~/modules/packing/picking-actions";
 import { setOrderPriority } from "~/modules/packing/packing.server";
 import { loadPackingSummary } from "~/modules/packing/view.server";
 import { MANUALLY_CLOSABLE_ISSUE_CODES } from "~/modules/problems/categories";
@@ -2502,6 +2502,9 @@ function PreviousShipments({ shipments }: { shipments: Shipment[] }) {
 // 6а. Пакування (етап 5): працівник, чекліст, посилка, розбіжність з накладною, пріоритет
 // ---------------------------------------------------------------------------
 
+/** Жодної дії комплектації (перегляд кроків). */
+const NO_PICKING_ACTIONS: PickingActions = { take: false, takeOver: false, pick: false, pack: false, release: false, unpack: false, report: false, takenByMe: false };
+
 function PackingCard({ data }: { data: Data }) {
   const t = useT();
   const locale = useLocale();
@@ -2517,7 +2520,10 @@ function PackingCard({ data }: { data: Data }) {
   // Комплектація: кроки «Узято / Зібрано / Запаковано» з працівником і часом; дії — ті самі, що в Telegram (кнопки —
   // підказка за дозволами оболонки; сервер перевіряє кожну дію в дії екрана пакування).
   const picking = summary.picking;
-  const pickingActions = pickingActionsFor(actor, picking.state);
+  // Сторінка накладної для Sidekick (sidekick-shipment.tsx) показує цю саму картку: там кроки — лише перегляд, без форм
+  // (етап 7: усі форми наміру ведуть на ту саму сторінку, жодна не веде на екран пакування).
+  const inSidekick = (data as { sidekick?: unknown }).sidekick !== undefined;
+  const pickingActions = inSidekick ? NO_PICKING_ACTIONS : pickingActionsFor(actor, picking.state);
   const pickingOpen = picking.state.stage !== null && can("packing.perform");
   if (!p && !summary.inQueue && !summary.packedWithoutWaybill && !summary.cancelledAfterPacking && !canPriority && !parcelBeforeWaybill && !summary.weightCheck && !pickingOpen) {
     return null;
@@ -2558,7 +2564,7 @@ function PackingCard({ data }: { data: Data }) {
             items={picking.items}
             actionHref={href(`picking/${order.id}`)}
             pack={picking.pack}
-            main={picking.state.stage === "before_waybill"}
+            main={!inSidekick && picking.state.stage === "before_waybill"}
           />
         ) : null}
         {summary.mismatch ? (

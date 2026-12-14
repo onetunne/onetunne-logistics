@@ -32,6 +32,7 @@ import {
   plus,
   resetNotify,
   send,
+  optInNewOrders,
 } from "./helpers";
 
 const OWNER_CHAT = "700300001";
@@ -50,6 +51,7 @@ describe("notification recipients (production mode)", () => {
     await addStaff(env, STAFF_SUB);
     ownerLink = await linkChat(deps, SHOP_OWNER, OWNER_CHAT);
     staffLink = await linkChat(deps, SHOP_STAFF, STAFF_CHAT);
+    await optInNewOrders(env, staffLink);
   }, 180_000);
   afterAll(async () => {
     await env?.close();

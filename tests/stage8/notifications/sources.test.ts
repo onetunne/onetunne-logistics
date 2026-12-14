@@ -33,6 +33,7 @@ import {
   pass,
   plus,
   resetNotify,
+  optInNewOrders,
 } from "./helpers";
 
 const OWNER_CHAT = "sim-n-owner-1";
@@ -48,6 +49,7 @@ describe("notification sources (demo mode)", () => {
     const deps = makeDeps(env, { mode: "demo", transport: new RecordingTransport() });
     ownerLink = await linkChat(deps, DEMO_OWNER, OWNER_CHAT);
     staffLink = await linkChat(deps, DEMO_STAFF, STAFF_CHAT);
+    await optInNewOrders(env, staffLink);
   }, 180_000);
   afterAll(async () => {
     await env?.close();
