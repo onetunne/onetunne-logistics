@@ -3,8 +3,8 @@
  * події без дублікатів, проблеми доставки, передача трек-номера в Shopify (через шлюз), опитування.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { and, eq } from "drizzle-orm";
-import { issues, jobs, orderLineItems, orders, shipmentEvents, shipments, shipmentTrackingEvents } from "~/db/schema";
+import { and, asc, eq, gt, like, sql } from "drizzle-orm";
+import { auditLog, issues, jobs, orderLineItems, orders, shipmentEvents, shipments, shipmentTrackingEvents } from "~/db/schema";
 import { createCarrierRegistry } from "~/integrations/carriers";
 import type {
   CarrierAdapter,
@@ -29,6 +29,7 @@ import {
   refreshShipmentTracking,
   runTrackingPollJob,
 } from "~/modules/tracking/tracking.server";
+import { TRACKING_POLL_FAILED, TRACKING_POLL_RECOVERED, trackingOutageStarts } from "~/modules/tracking/poll-health.server";
 import type { ServiceContext } from "~/server/types";
 import { createTestEnv, OWNER, STAFF, type TestEnv } from "../helpers";
 
@@ -342,6 +343,69 @@ async function insertShipment(tag: string, opts: { handedOver?: boolean; shopify
   return { orderId: order!.id, shipment: row! };
 }
 
+/** Найбільший id журналу (рядки тесту — після нього). */
+async function lastAuditId(): Promise<number> {
+  const [row] = await env.handle.db.select({ id: sql<number>`coalesce(max(${auditLog.id}), 0)`.mapWith(Number) }).from(auditLog);
+  return row?.id ?? 0;
+}
+
+/** Рядки журналу збоїв / відновлень опитування після id. */
+async function pollJournal(afterId: number) {
+  return env.handle.db
+    .select({ action: auditLog.action, entityType: auditLog.entityType, entityId: auditLog.entityId, actorId: auditLog.actorId, details: auditLog.details, createdAt: auditLog.createdAt })
+    .from(auditLog)
+    .where(and(gt(auditLog.id, afterId), like(auditLog.action, "tracking.poll_%")))
+    .orderBy(asc(auditLog.id));
+}
+
+describe("carrier failure journal (integration error, not a stale parcel)", () => {
+  it("each failed poll → one row per carrier without numbers; the first successful poll after it → recovery; normal polls → nothing", async () => {
+    const { shipment } = await orderWithWaybill("#1013");
+    const start = await lastAuditId();
+    carrier.fail = true;
+    const firstFailure = now;
+    await pollTracking(ctxFor());
+    now = new Date(now.getTime() + 60 * 60 * 1000);
+    await pollTracking(ctxFor());
+
+    let journal = await pollJournal(start);
+    expect(journal.map((r) => r.action)).toEqual([TRACKING_POLL_FAILED, TRACKING_POLL_FAILED]);
+    expect(journal[0]).toMatchObject({ entityType: "carrier", entityId: "trk", createdAt: firstFailure });
+    expect(journal[0]!.details).toMatchObject({ failedChunks: journal[0]!.details.chunks, kinds: ["error"] });
+    // Лише кількості й вид помилки — без номерів накладних і тексту помилки.
+    expect(JSON.stringify(journal)).not.toContain(shipment.waybillNumber!);
+    expect(JSON.stringify(journal)).not.toContain("carrier down");
+    expect(await trackingOutageStarts(env.handle.db, ["trk", "other"])).toEqual(new Map([["trk", firstFailure.getTime()]]));
+
+    // Ручне оновлення під час збою — теж збій (від імені людини).
+    now = new Date(now.getTime() + 60 * 60 * 1000);
+    await expect(refreshShipmentTracking(ctxFor(), shipment.id)).rejects.toMatchObject({ code: "tracking.carrierUnavailable" });
+    journal = await pollJournal(start);
+    expect(journal.at(-1)).toMatchObject({ action: TRACKING_POLL_FAILED, actorId: OWNER.id });
+
+    carrier.fail = false;
+    now = new Date(now.getTime() + 60 * 60 * 1000);
+    await pollTracking(ctxFor());
+    now = new Date(now.getTime() + 60 * 60 * 1000);
+    await pollTracking(ctxFor());
+    journal = await pollJournal(start);
+    expect(journal.map((r) => r.action)).toEqual([TRACKING_POLL_FAILED, TRACKING_POLL_FAILED, TRACKING_POLL_FAILED, TRACKING_POLL_RECOVERED]);
+    expect((await trackingOutageStarts(env.handle.db, ["trk"])).size).toBe(0);
+  });
+
+  it("a poll with nothing to track writes nothing", async () => {
+    await orderWithWaybill("#1014");
+    const start = await lastAuditId();
+    carrier.fail = true;
+    await pollTracking(ctxFor());
+    expect((await pollJournal(start)).map((r) => r.action)).toEqual([TRACKING_POLL_FAILED]);
+    // Той самий момент: усі накладні щойно опитано (MIN_POLL_AGE) — частин немає, рядка немає.
+    await pollTracking(ctxFor());
+    expect((await pollJournal(start)).map((r) => r.action)).toEqual([TRACKING_POLL_FAILED]);
+    carrier.fail = false;
+  });
+});
+
 describe("tracking poll resilience", () => {
   it("one failing chunk does not discard the others; failed shipments rotate to the back", async () => {
     const batch = [];
@@ -349,6 +413,7 @@ describe("tracking poll resilience", () => {
     for (const b of batch) carrier.snapshots.set(b.shipment.waybillNumber!, snap(b.shipment.waybillNumber!, "accepted", "4"));
     const bad = batch.at(-1)!.shipment.waybillNumber!;
     carrier.failIfContains = bad;
+    const before = await lastAuditId();
     const summary = await pollTracking(ctxFor());
 
     expect(carrier.calls.every((c) => c.length <= TRACKING_CHUNK_SIZE)).toBe(true);
@@ -370,6 +435,12 @@ describe("tracking poll resilience", () => {
       }
     }
     expect(applied).toBeGreaterThan(0);
+    // Частковий збій: рахується як збій опитування (INTEGRATION_ERROR), але дані надходять — поточного збою немає.
+    const journal = await pollJournal(before);
+    expect(journal.map((r) => r.action)).toEqual([TRACKING_POLL_FAILED, TRACKING_POLL_RECOVERED]);
+    expect(journal[0]!.details).toEqual({ chunks: carrier.calls.length, failedChunks: 1, shipments: failedChunk.length, kinds: ["error"] });
+    expect(journal[1]!.details).toEqual({ partial: true });
+    expect((await trackingOutageStarts(env.handle.db, ["trk"])).size).toBe(0);
   });
 
   it("production safety net skips shipments whose fulfillment job is dead or already queued", async () => {

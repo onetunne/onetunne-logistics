@@ -22,11 +22,16 @@
  *    зміни статусу у перевізника»), немає — від передачі;
  *    MONITOR_DELIVERY_OVERDUE — від фактичної передачі минуло більше за очікуваний термін deliveryDays (дати доставки
  *    від перевізника застосунок не зберігає; поріг не задано — перевірки немає).
+ *    Умови відстеження оцінюються лише поки автоматичне відстеження увімкнене (tracking.enabled). Збій опитування
+ *    перевізника (tracking/poll-health.server.ts: невдалі опитування після останнього вдалого) — умови тривалості його
+ *    накладних (немає передачі, митниця, без змін, термін доставки) оцінюються станом на початок збою: відсутність нових
+ *    даних через збій API — це INTEGRATION_ERROR (carrier), а не «посилка без змін статусу».
  *  - INTEGRATION_ERROR (shopify / carrier / telegram) — збої за останні INTEGRATION_WINDOW_HOURS год: невдалі спроби
  *    фонових завдань інтеграції (dead — усі спроби; queued з last_error — спроби, що вже не вдалися; integrationOfJobType),
- *    для перевізника також CARRIER_UNAVAILABLE і накладні з невідомим результатом (unknown), для Telegram — рядки черги
- *    сповіщень, що не надіслано через помилку каналу. Відкривається від INTEGRATION_FAILURE_THRESHOLD збоїв, лишається
- *    відкритою, поки у вікні є хоч один збій, закривається автоматично, коли збоїв у вікні немає.
+ *    для перевізника також CARRIER_UNAVAILABLE, накладні з невідомим результатом (unknown) і невдалі опитування
+ *    відстеження (tracking.poll_failed), для Telegram — рядки черги сповіщень, що не надіслано через помилку каналу.
+ *    Відкривається від INTEGRATION_FAILURE_THRESHOLD збоїв, лишається відкритою, поки у вікні є хоч один збій,
+ *    закривається автоматично, коли збоїв у вікні немає.
  *
  * Запис: одна відкрита проблема на умову (fingerprint monitor:<код>:<замовлення> / monitor:INTEGRATION_ERROR:<інтеграція>);
  * історія (issue_events): opened (значення, поріг, одиниця, рівень), worsened / improved (зміна рівня), auto_resolved
@@ -40,7 +45,7 @@
  */
 import { and, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
-import { issues, jobs, messengerOutbox, orders, shipments } from "~/db/schema";
+import { auditLog, issues, jobs, messengerOutbox, orders, shipments } from "~/db/schema";
 import type { OrderStatus } from "~/domain/order-status";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
 import { logger } from "~/lib/logger.server";
@@ -49,6 +54,7 @@ import { VALIDATABLE_STATUSES } from "~/modules/orders/workflow.server";
 import { PACKING_QUEUE_STATUSES } from "~/modules/packing/constants";
 import { getSetting } from "~/modules/settings/settings.server";
 import type { MonitoringSettings } from "~/modules/settings/schema";
+import { TRACKING_POLL_ENTITY, TRACKING_POLL_FAILED, trackingOutageStarts } from "~/modules/tracking/poll-health.server";
 import type { ServiceContext } from "~/server/types";
 import {
   CARRIER_REFUSAL_CODES,
@@ -142,6 +148,16 @@ export function trackingCarrierCodesOf(ctx: Pick<ServiceContext, "carriers">): s
     .map((a) => a.code);
 }
 
+/**
+ * «Зараз» для умов тривалості накладної перевізника: під час збою опитування (trackingOutageStarts) — початок збою.
+ * Посилка, що вже порушила поріг до збою, лишається проблемою (без погіршення); нові умови через відсутність даних не
+ * відкриваються; після відновлення — звичайна оцінка за свіжими даними.
+ */
+function dataNowMs(outage: ReadonlyMap<string, number>, carrier: string, nowMs: number): number {
+  const since = outage.get(carrier);
+  return since === undefined ? nowMs : Math.min(nowMs, since);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Кандидати
 // ---------------------------------------------------------------------------------------------------------------------
@@ -225,7 +241,7 @@ async function collectNoWaybill(tx: DbOrTx, s: MonitoringSettings, now: Date, de
   }
 }
 
-async function collectNotHandedOver(tx: DbOrTx, s: MonitoringSettings, now: Date, limit: number, out: Collected): Promise<void> {
+async function collectNotHandedOver(tx: DbOrTx, s: MonitoringSettings, now: Date, outage: ReadonlyMap<string, number>, limit: number, out: Collected): Promise<void> {
   const min = minThresholdMs(s, "notHandedOverHours");
   if (min === null) return;
   const rows = await tx
@@ -254,7 +270,7 @@ async function collectNotHandedOver(tx: DbOrTx, s: MonitoringSettings, now: Date
   } else out.evaluated.add("MONITOR_NOT_HANDED_OVER");
   for (const r of rows) {
     const th = effectiveThresholds(s, countryOf(r.country), r.carrier);
-    const c = durationCandidate("MONITOR_NOT_HANDED_OVER", r.orderId, r.shipmentId, r.sinceMs, now.getTime(), th.notHandedOverHours, "h");
+    const c = durationCandidate("MONITOR_NOT_HANDED_OVER", r.orderId, r.shipmentId, r.sinceMs, dataNowMs(outage, r.carrier, now.getTime()), th.notHandedOverHours, "h");
     if (c) out.candidates.push(c);
   }
 }
@@ -268,7 +284,15 @@ const TRACKING_CODES: readonly MonitoringCode[] = [
   "PARCEL_LOST",
 ];
 
-async function collectTracking(tx: DbOrTx, s: MonitoringSettings, now: Date, carriers: readonly string[], limit: number, out: Collected): Promise<void> {
+async function collectTracking(
+  tx: DbOrTx,
+  s: MonitoringSettings,
+  now: Date,
+  carriers: readonly string[],
+  outage: ReadonlyMap<string, number>,
+  limit: number,
+  out: Collected,
+): Promise<void> {
   if (carriers.length === 0) {
     for (const c of TRACKING_CODES) out.evaluated.add(c);
     return;
@@ -332,16 +356,18 @@ async function collectTracking(tx: DbOrTx, s: MonitoringSettings, now: Date, car
       continue;
     }
     const th: EffectiveThresholds = effectiveThresholds(s, countryOf(r.country), r.carrier);
+    // Збій опитування перевізника: умови тривалості — станом на початок збою (нових даних немає не через посилку).
+    const dataNow = dataNowMs(outage, r.carrier, nowMs);
     if (r.trackingStatus === "customs") {
       const since = r.customsSinceMs ?? statusSince;
-      const c = since === null ? null : durationCandidate("MONITOR_CUSTOMS_STUCK", r.orderId, r.shipmentId, since, nowMs, th.customsDays, "d");
+      const c = since === null ? null : durationCandidate("MONITOR_CUSTOMS_STUCK", r.orderId, r.shipmentId, since, dataNow, th.customsDays, "d");
       if (c) out.candidates.push(c);
     } else if (statusSince !== null) {
-      const c = durationCandidate("MONITOR_TRACKING_STALE", r.orderId, r.shipmentId, statusSince, nowMs, th.staleDays, "d");
+      const c = durationCandidate("MONITOR_TRACKING_STALE", r.orderId, r.shipmentId, statusSince, dataNow, th.staleDays, "d");
       if (c) out.candidates.push(c);
     }
     if (th.deliveryDays !== null && r.handedOverMs !== null) {
-      const c = durationCandidate("MONITOR_DELIVERY_OVERDUE", r.orderId, r.shipmentId, r.handedOverMs, nowMs, th.deliveryDays, "d");
+      const c = durationCandidate("MONITOR_DELIVERY_OVERDUE", r.orderId, r.shipmentId, r.handedOverMs, dataNow, th.deliveryDays, "d");
       if (c) out.candidates.push(c);
     }
   }
@@ -392,6 +418,9 @@ export async function loadIntegrationHealth(db: DbOrTx, now: Date): Promise<Inte
       select count(*)::int as n, (extract(epoch from min(at)) * 1000)::float8 as first_ms, (extract(epoch from max(at)) * 1000)::float8 as last_ms
       from (
         select ${issues.createdAt} as at from ${issues} where ${issues.code} = 'CARRIER_UNAVAILABLE' and ${issues.createdAt} >= ${ts(from)}
+        union all
+        select ${auditLog.createdAt} as at from ${auditLog} where ${auditLog.entityType} = ${TRACKING_POLL_ENTITY}
+          and ${auditLog.action} = ${TRACKING_POLL_FAILED} and ${auditLog.createdAt} >= ${ts(from)}
         union all
         select ${shipments.updatedAt} as at from ${shipments} where ${shipments.status} = 'unknown' and ${shipments.updatedAt} >= ${ts(from)}
       ) x`),
@@ -510,7 +539,9 @@ export async function runMonitoringDetector(ctx: ServiceContext, opts: DetectOpt
   const now = ctx.now();
   const nowMs = now.getTime();
   const limit = Math.max(1, opts.candidateLimit ?? MONITOR_CANDIDATE_LIMIT);
-  const carriers = opts.trackingCarrierCodes ?? trackingCarrierCodesOf(ctx);
+  // Автоматичне відстеження вимкнене власником (tracking.enabled = false) — статуси не оновлюються, тож умови
+  // відстеження не оцінюються (як для перевізника без відстеження: відкриті проблеми автоматично не закриваються).
+  const carriers = opts.trackingCarrierCodes ?? ((await getSetting(ctx.db, "tracking")).enabled ? trackingCarrierCodesOf(ctx) : []);
   const defaultCarrier = ctx.carriers.getDefault()?.code ?? null;
 
   const result = await ctx.db.transaction(async (tx) => {
@@ -532,9 +563,10 @@ export async function runMonitoringDetector(ctx: ServiceContext, opts: DetectOpt
     const openByFp = new Map(open.map((o) => [o.fingerprint, o]));
 
     const collected: Collected = { candidates: [], evaluated: new Set(), capped: [] };
+    const outage = await trackingOutageStarts(tx, carriers);
     await collectNoWaybill(tx, settings, now, defaultCarrier, limit, collected);
-    await collectNotHandedOver(tx, settings, now, limit, collected);
-    await collectTracking(tx, settings, now, carriers, limit, collected);
+    await collectNotHandedOver(tx, settings, now, outage, limit, collected);
+    await collectTracking(tx, settings, now, carriers, outage, limit, collected);
     collected.candidates.push(...integrationCandidates(await loadIntegrationHealth(tx, now), new Set(openByFp.keys()), nowMs));
     collected.evaluated.add("INTEGRATION_ERROR");
     for (const code of collected.capped) logger.warn("monitoring.detect_capped", { code, limit });

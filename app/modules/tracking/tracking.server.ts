@@ -7,6 +7,8 @@
  *   лише за фактом (статус перевізника «прийнято»/далі або підтвердження менеджера), не після створення накладної.
  * - Після фактичної передачі трек-номер передається в Shopify (через ShopifyGateway → черга), якщо увімкнено.
  * - Проблеми доставки → розділ «Проблеми» (DELIVERY_PROBLEM); видалення накладної у перевізника → CARRIER_SHIPMENT_DELETED.
+ * - Збій перевізника не зупиняє опитування (завдання вдале), але кожне опитування зі збоєм і перше вдале після нього
+ *   пишуться в журнал (poll-health.server.ts): INTEGRATION_ERROR перевізника й «збій API, а не застрягла посилка».
  */
 import { and, asc, eq, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
@@ -24,7 +26,8 @@ import { JOB } from "~/modules/shopify-sync/sync.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import { recordPackingGapAtCarrierHandover, settlePackingForManualHandover } from "~/modules/packing/lifecycle.server";
 import { FULFILL_DEDUPE_PREFIX } from "~/integrations/shopify/queueing-gateway.server";
-import type { CarrierAdapter, TrackingSnapshot, TrackingStatus } from "~/integrations/carriers/types";
+import { CarrierError, type CarrierAdapter, type TrackingSnapshot, type TrackingStatus } from "~/integrations/carriers/types";
+import { recordTrackingPollOutcome, type TrackingPollOutcome } from "./poll-health.server";
 import type { ServiceContext } from "~/server/types";
 
 /** Тайм-аут ОДНОГО виклику перевізника (частини до TRACKING_CHUNK_SIZE номерів). */
@@ -379,6 +382,7 @@ async function trackShipments(ctx: ServiceContext, rows: ShipmentRow[], opts: Tr
     const byNumber = new Map<string, ShipmentRow[]>();
     for (const s of list) if (s.waybillNumber) byNumber.set(s.waybillNumber, [...(byNumber.get(s.waybillNumber) ?? []), s]);
     const numbers = [...byNumber.keys()];
+    const outcome: TrackingPollOutcome = { chunks: 0, failedChunks: 0, failedShipments: 0, errorKinds: [] };
     for (let i = 0; i < numbers.length; i += TRACKING_CHUNK_SIZE) {
       if (opts.deadlineAt !== undefined && Date.now() > opts.deadlineAt) {
         logger.warn("tracking.poll_deadline", { carrier: code, remaining: numbers.length - i });
@@ -386,12 +390,16 @@ async function trackShipments(ctx: ServiceContext, rows: ShipmentRow[], opts: Tr
       }
       const chunk = numbers.slice(i, i + TRACKING_CHUNK_SIZE);
       const chunkShipments = chunk.flatMap((n) => byNumber.get(n) ?? []);
+      outcome.chunks++;
       let snapshots: TrackingSnapshot[];
       try {
         snapshots = await adapter.getTracking(chunk, { signal: AbortSignal.timeout(TRACKING_TIMEOUT_MS) });
       } catch (e) {
         if (!summary.failedCarriers.includes(code)) summary.failedCarriers.push(code);
         summary.failed += chunkShipments.length;
+        outcome.failedChunks++;
+        outcome.failedShipments += chunkShipments.length;
+        outcome.errorKinds.push(e instanceof CarrierError ? e.kind : "error");
         logger.warn("tracking.carrier_failed", { carrier: code, count: chunk.length, error: e });
         if (opts.rotateFailed) await touchTracked(ctx, chunkShipments.map((s) => s.id));
         continue;
@@ -412,6 +420,11 @@ async function trackShipments(ctx: ServiceContext, rows: ShipmentRow[], opts: Tr
         }
       }
     }
+    // Збій / відновлення опитування — у журнал (INTEGRATION_ERROR перевізника й «збій, а не застрягла посилка» в детекторі).
+    // Збій запису журналу не скасовує вже застосованих знімків.
+    await recordTrackingPollOutcome(ctx.db, ctx.actor, code, outcome, ctx.now()).catch((e: unknown) =>
+      logger.warn("tracking.poll_outcome_not_recorded", { carrier: code, error: e }),
+    );
   }
   return summary;
 }
