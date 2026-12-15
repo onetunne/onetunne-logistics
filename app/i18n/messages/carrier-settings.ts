@@ -108,6 +108,8 @@ const messages: MessageModule = {
     "settings.novaPost.payerContractNumber": "Номер договору",
     "settings.novaPost.payerContractNumberHelp":
       "Договір із Nova Post для безготівкової оплати й договірних тарифів, 2–20 символів. Обов’язковий, якщо платник — третя особа.",
+    "settings.novaPost.contractHidden": "Номер договору бачить лише власник.",
+    "settings.novaPost.contractHiddenShort": "приховано",
     "settings.novaPost.deliveryType": "Тариф",
     "settings.novaPost.deliveryType.auto": "Автоматично (за замовчуванням перевізника)",
     "settings.novaPost.deliveryType.standard": "Стандарт (standard)",
@@ -459,6 +461,8 @@ const messages: MessageModule = {
     "settings.novaPost.payerContractNumber": "Contract number",
     "settings.novaPost.payerContractNumberHelp":
       "Your contract with Nova Post for non-cash payment and contract tariffs, 2–20 characters. Required when the payer is a third party.",
+    "settings.novaPost.contractHidden": "Only the owner can see the contract number.",
+    "settings.novaPost.contractHiddenShort": "hidden",
     "settings.novaPost.deliveryType": "Tariff",
     "settings.novaPost.deliveryType.auto": "Automatic (carrier default)",
     "settings.novaPost.deliveryType.standard": "Standard",

@@ -342,14 +342,19 @@ describe("production settings: Checkout connection state", () => {
     }
   });
 
-  it("ownerOnly for a user who may view but not manage settings (no Shopify call)", async () => {
+  it("ownerOnly for a user who may view but not manage settings (no Shopify call, Checkout section hidden)", async () => {
     await install("write_shipping");
     setContext({ actor: MANAGER });
     const data = await load();
     expect(data.checkoutConnection).toEqual({ kind: "ownerOnly" });
+    // Націнка, округлення й курси Checkout — лише власнику (tests/pages/settings-confidential.test.ts).
+    expect(data.checkoutRates).toBeNull();
     expect(m.adminShops).toEqual([]);
     const html = await renderPage("/app/settings?tab=all", settingsRoute());
-    expect(html).toContain(uk("settings.checkoutConnection.title"));
+    // Назва розділу трапляється й у підказці валюти Nova Post — перевіряємо поля самого розділу.
+    expect(html).not.toContain(uk("settings.checkoutRates.markupPercent"));
+    expect(html).not.toContain(uk("settings.checkoutRates.markupFixed"));
+    expect(html).not.toContain(uk("settings.checkoutConnection.title"));
     expect(html).not.toContain(uk("settings.checkoutConnection.enable.button"));
   });
 

@@ -239,6 +239,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const requested = parseSettingsTab(url.searchParams.get("tab"));
   const tab: SettingsView = requested === "all" || tabs.includes(requested) ? requested : "sender";
   const historyFilter = parseHistoryFilter(url.searchParams.get("h"));
+  // Комерційні умови — лише власнику: працівник із settings.view (зберігати не може — settings.manage лише власника)
+  // бачить розділи без них, а сервер їх НЕ надсилає: номер договору Nova Post (і в підтвердженні тарифів), націнка,
+  // округлення й курси розрахунку доставки в Checkout. Тест: tests/pages/settings-confidential.test.ts.
+  const novaPostValue = isOwner ? values.novaPost : hideNovaPostContract(values.novaPost);
 
   return {
     mode: ctx.mode,
@@ -287,20 +291,27 @@ export async function loader({ request }: LoaderFunctionArgs) {
     packaging: { value: values.packaging, version: versions.packaging },
     novaPost: showNovaPost
       ? {
-          value: values.novaPost,
+          value: novaPostValue,
           version: versions.novaPost,
           registered: novaPostAdapter !== undefined,
           shipmentsEnabled: novaPostAdapter?.capabilities.createShipment === true,
+          /** Обчислено на сервері з повних значень (у прихованих для працівника номер договору порожній). */
+          tariffConfirmed: isTariffConfirmed(values.novaPost),
+          /** Номер договору приховано (не власник). */
+          contractHidden: !isOwner,
         }
       : null,
-    checkoutRates: {
-      value: values.checkoutRates,
-      version: versions.checkoutRates,
-      /** Базова валюта таблиці курсів — валюта тарифів Nova Post (як у checkout-rates.server). */
-      baseCurrency: values.novaPost.tariffCurrency,
-      /** Чи можна використовувати вартість перевізника (Nova Post: один тариф + підтвердження валюти/тарифів). */
-      readiness: checkoutReadiness(ctx.carriers.getDefault()?.code, values),
-    },
+    /** Лише власнику (null — розділ не показується; див. вище). */
+    checkoutRates: isOwner
+      ? {
+          value: values.checkoutRates,
+          version: versions.checkoutRates,
+          /** Базова валюта таблиці курсів — валюта тарифів Nova Post (як у checkout-rates.server). */
+          baseCurrency: values.novaPost.tariffCurrency,
+          /** Чи можна використовувати вартість перевізника (Nova Post: один тариф + підтвердження валюти/тарифів). */
+          readiness: checkoutReadiness(ctx.carriers.getDefault()?.code, values),
+        }
+      : null,
     /** Значення одразу (демо, лише власник) або проміс — сторінка показує стан через <Await>, не чекаючи Shopify. */
     checkoutConnection: checkoutConnectionState(ctx, canManage),
     /** Назва сервісу розрахунку доставки в Shopify (для інструкції «додайте тариф у зону доставки»). */
@@ -329,6 +340,15 @@ export async function loader({ request }: LoaderFunctionArgs) {
       novaGlobalRegistered: ctx.carriers.get(NOVA_GLOBAL_CODE) !== undefined,
       novaPost: novaPostIntegration(ctx, defaultCarrierCode),
     },
+  };
+}
+
+/** Налаштування Nova Post без номера договору (для працівника; зберігати їх він не може). */
+function hideNovaPostContract(np: SettingsValue<"novaPost">): SettingsValue<"novaPost"> {
+  return {
+    ...np,
+    payerContractNumber: "",
+    tariffConfirmation: np.tariffConfirmation ? { ...np.tariffConfirmation, payerContractNumber: "" } : null,
   };
 }
 
@@ -1011,16 +1031,18 @@ export default function SettingsPage() {
             />
           ) : null}
           <TrackingSection data={data} {...sectionProps("saveTracking")} />
-          <CheckoutRatesSection
-            data={data}
-            {...sectionProps("saveCheckoutRates")}
-            preview={sectionProps("previewRates")}
-            connection={{
-              result: resultFor("enableCheckout") ?? resultFor("disableCheckout"),
-              pendingEnable: pendingIntent === "enableCheckout",
-              pendingDisable: pendingIntent === "disableCheckout",
-            }}
-          />
+          {data.checkoutRates ? (
+            <CheckoutRatesSection
+              data={data}
+              {...sectionProps("saveCheckoutRates")}
+              preview={sectionProps("previewRates")}
+              connection={{
+                result: resultFor("enableCheckout") ?? resultFor("disableCheckout"),
+                pendingEnable: pendingIntent === "enableCheckout",
+                pendingDisable: pendingIntent === "disableCheckout",
+              }}
+            />
+          ) : null}
           {data.testCarrier ? <TestCarrierSection data={data} {...sectionProps("saveTestCarrier")} /> : null}
         </>
       );
@@ -1547,7 +1569,7 @@ function NovaPostForm({ data, result, pending, fieldError, initialPayer }: Secti
   const t = useT();
   const [payer, setPayer] = useState(initialPayer);
   if (!data.novaPost) return null;
-  const { value, version, registered, shipmentsEnabled } = data.novaPost;
+  const { value, version, registered, shipmentsEnabled, contractHidden } = data.novaPost;
   const editable = data.can.manage;
   const deliveryLabel = (v: string) =>
     v === "" ? t("settings.novaPost.deliveryType.auto") : hasKey(`settings.novaPost.deliveryType.${v}`) ? t(`settings.novaPost.deliveryType.${v}`) : v;
@@ -1575,7 +1597,7 @@ function NovaPostForm({ data, result, pending, fieldError, initialPayer }: Secti
             autoComplete="off"
             spellCheck={false}
             required={payer === "ThirdPerson"}
-            helpText={t("settings.novaPost.payerContractNumberHelp")}
+            helpText={contractHidden ? t("settings.novaPost.contractHidden") : t("settings.novaPost.payerContractNumberHelp")}
             error={fieldError("payerContractNumber")}
             disabled={!editable}
           />
@@ -1635,9 +1657,9 @@ function NovaPostCheckSection({
 }) {
   const t = useT();
   if (!data.novaPost) return null;
-  const { value, version } = data.novaPost;
+  const { value, version, tariffConfirmed: confirmed, contractHidden } = data.novaPost;
   const editable = data.can.manage;
-  const confirmed = isTariffConfirmed(value);
+  const contractText = (v: string) => (contractHidden ? t("settings.novaPost.contractHiddenShort") : v || "—");
   const c = (check.result as { connectionCheck?: NovaPostConnectionCheck } | undefined)?.connectionCheck;
   const money = (v: number | null) => (v === null ? "—" : String(v));
   return (
@@ -1729,7 +1751,7 @@ function NovaPostCheckSection({
             {confirmed && value.tariffConfirmation
               ? t("settings.novaPost.tariff.confirmedDetails", {
                   currency: value.tariffConfirmation.tariffCurrency,
-                  contract: value.tariffConfirmation.payerContractNumber || "—",
+                  contract: contractText(value.tariffConfirmation.payerContractNumber),
                   tariff: value.tariffConfirmation.deliveryType || "—",
                 })
               : t("settings.novaPost.tariff.help")}
@@ -1751,7 +1773,7 @@ function NovaPostCheckSection({
                   title={t("settings.novaPost.tariff.confirmTitle")}
                   message={t("settings.novaPost.tariff.confirmMessage", {
                     currency: value.tariffCurrency,
-                    contract: value.payerContractNumber || "—",
+                    contract: contractText(value.payerContractNumber),
                     tariff: value.deliveryType || "—",
                   })}
                   confirmLabel={t("settings.novaPost.tariff.confirm")}
@@ -1779,6 +1801,7 @@ interface CheckoutRatesSectionProps extends SectionProps {
 
 function CheckoutRatesSection({ data, result, pending, fieldError, preview, connection }: CheckoutRatesSectionProps) {
   const t = useT();
+  if (!data.checkoutRates) return null;
   return (
     <Card title={t("settings.checkoutRates.title")} description={t("settings.checkoutRates.description")}>
       <Stack gap={5}>
@@ -1794,6 +1817,7 @@ function CheckoutRatesSection({ data, result, pending, fieldError, preview, conn
 
 function CheckoutRatesForm({ data, result, pending, fieldError }: SectionProps) {
   const t = useT();
+  if (!data.checkoutRates) return null;
   const { value, version, baseCurrency } = data.checkoutRates;
   const editable = data.can.manage;
   return (

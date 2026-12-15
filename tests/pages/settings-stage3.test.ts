@@ -209,10 +209,10 @@ describe("stage 3 settings: loader", () => {
   it("returns the new sections with versions, honest demo state and no secrets", async () => {
     const data = await load();
     expect(data.customs.value).toEqual(DEFAULT_SETTINGS.customs);
-    expect(data.checkoutRates.value).toEqual(DEFAULT_SETTINGS.checkoutRates);
-    expect(data.checkoutRates.baseCurrency).toBe("UAH");
+    expect(data.checkoutRates!.value).toEqual(DEFAULT_SETTINGS.checkoutRates);
+    expect(data.checkoutRates!.baseCurrency).toBe("UAH");
     expect(data.tracking.value).toEqual(DEFAULT_SETTINGS.tracking);
-    for (const s of [data.customs, data.checkoutRates, data.tracking]) expect(s.version).toBeGreaterThan(0);
+    for (const s of [data.customs, data.checkoutRates!, data.tracking]) expect(s.version).toBeGreaterThan(0);
     // Nova Post у демо прихований; підключення до Checkout — лише у вбудованому застосунку.
     expect(data.novaPost).toBeNull();
     expect(data.checkoutConnection).toEqual({ kind: "demo" });
@@ -428,7 +428,7 @@ describe("stage 3 settings: saving sections (owner)", () => {
   });
 
   it("checkoutRates: parses FX rows (skips empty rows, comma decimals, upper-case codes) and persists", async () => {
-    const { version } = (await load()).checkoutRates;
+    const { version } = (await load()).checkoutRates!;
     const r = await act({
       intent: "saveCheckoutRates",
       expectedVersion: String(version),
@@ -453,11 +453,11 @@ describe("stage 3 settings: saving sections (owner)", () => {
       ],
     });
     const data = await load();
-    expect(data.checkoutRates.value.fxRates).toHaveLength(2);
+    expect(data.checkoutRates!.value.fxRates).toHaveLength(2);
   });
 
   it("checkoutRates: row errors point at the form row; duplicates, base currency, zero and too many rows", async () => {
-    const { version } = (await load()).checkoutRates;
+    const { version } = (await load()).checkoutRates!;
     const base = {
       intent: "saveCheckoutRates",
       expectedVersion: String(version),
@@ -484,7 +484,7 @@ describe("stage 3 settings: saving sections (owner)", () => {
     const badMarkup = await act({ ...base, markupPercent: "250", markupFixed: "1.234", fxCurrency: [""], fxRate: [""] });
     expect(Object.keys(errorsOf(badMarkup)).sort()).toEqual(["markupFixed", "markupPercent"]);
     // Нічого з цього не збережено.
-    expect((await load()).checkoutRates.version).toBe(version);
+    expect((await load()).checkoutRates!.version).toBe(version);
   });
 
   it("tracking: saves, validates interval and the https…{number} template", async () => {
@@ -577,7 +577,7 @@ describe("stage 3 settings: test calculation and Checkout connection", () => {
     }
     const after = await load();
     expect(after.customs.version).toBe(before.customs.version);
-    expect(after.checkoutRates.version).toBe(before.checkoutRates.version);
+    expect(after.checkoutRates!.version).toBe(before.checkoutRates!.version);
     expect(after.tracking.version).toBe(before.tracking.version);
   });
 });
@@ -663,7 +663,7 @@ describe("stage 3 settings: page render", () => {
 
   it("FX row errors stay on the submitted rows, also without JavaScript (rows come from the response)", async () => {
     await setSetting("checkoutRates", PREVIEW_RATES);
-    const { version } = (await load()).checkoutRates;
+    const { version } = (await load()).checkoutRates!;
     const html = visible(
       await render({
         intent: "saveCheckoutRates",
@@ -698,11 +698,11 @@ describe("stage 3 settings: page render", () => {
     expect(html.split(duplicate).length - 1).toBe(1);
     expect(html.split(badRate).length - 1).toBe(1);
     // Нічого не збережено.
-    expect((await load()).checkoutRates.version).toBe(version);
+    expect((await load()).checkoutRates!.version).toBe(version);
   });
 
   it("saveCheckoutRates echoes the submitted rows only on validation errors", async () => {
-    const { version } = (await load()).checkoutRates;
+    const { version } = (await load()).checkoutRates!;
     const base = { intent: "saveCheckoutRates", expectedVersion: String(version), markupPercent: "0", markupFixed: "0", rounding: "none", serviceName: "" };
     const bad = await act({ ...base, fxCurrency: ["eur", "", "EUR"], fxRate: ["45,5", "", "1"] });
     expect(bad).toMatchObject({
