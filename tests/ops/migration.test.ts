@@ -138,10 +138,12 @@ async function scenario(x: Exec): Promise<void> {
 }
 
 describe("migration 0016 (owner priorities): files", () => {
-  it("0016_ops_priorities is the latest migration, after 0015, and only adds (no drops of data or columns)", () => {
+  it("0016_ops_priorities follows 0015 and only adds (no drops of data or columns)", () => {
     const entries = journalEntries();
-    const e16 = entries.at(-1)!;
-    const e15 = entries.at(-2)!;
+    // Не «остання» міграція: після 0016 з'являються нові (0017 — стабілізація перед запуском).
+    const i16 = entries.findIndex((e) => e.tag === "0016_ops_priorities");
+    const e16 = entries[i16]!;
+    const e15 = entries[i16 - 1]!;
     expect(e16).toMatchObject({ idx: 16, tag: "0016_ops_priorities" });
     expect(e15.tag).toBe("0015_stage8_messenger");
     expect(e16.when).toBeGreaterThan(e15.when);

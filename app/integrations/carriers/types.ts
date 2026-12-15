@@ -241,6 +241,12 @@ export interface CarrierAdapter {
   checkAvailability?(countryCode: string, opts?: CarrierCallOptions): Promise<{ available: boolean }>;
   /** Пакетне відстеження: результат для кожного знайденого номера (невідомі номери пропускаються). */
   getTracking?(waybillNumbers: string[], opts?: CarrierCallOptions): Promise<TrackingSnapshot[]>;
+  /**
+   * Детальне відстеження ОДНОГО номера з пов'язаними відправленнями й причинами недоставки (Nova Post: FullTracking
+   * з withCreatedOnTheBasis / withUndeliveryReason). Лише для посилок з ознаками повернення / відмови (окремий запит на
+   * номер — пов'язані записи відповіді не мають номера батьківського відправлення). null — номер невідомий перевізнику.
+   */
+  getTrackingDetails?(waybillNumber: string, opts?: CarrierCallOptions): Promise<TrackingSnapshot | null>;
   /** Документ перевізника (PDF тощо) для створеного відправлення. Види — capabilities.documentKinds. */
   getDocument?(shipment: ShipmentRef, kind: CarrierDocumentKind, opts?: CarrierCallOptions): Promise<CarrierDocument>;
   /** Дані для передачі трек-номера в Shopify (назва перевізника зі списку Shopify і публічне посилання). */
@@ -299,6 +305,12 @@ export type TrackingStatus =
   | "out_for_delivery"
   | "delivered"
   | "failed_attempt"
+  /**
+   * Посилка повертається відправнику (відмова одержувача, повернення за замовленням відправника, автоповернення після
+   * строку зберігання, повернення нерозмитненого вантажу). Визначає модуль відстеження за кодами / подіями перевізника
+   * (не таблиця кодів адаптера): посилка ще НЕ в відправника — «returned» лише коли повернення фактично завершилось.
+   */
+  | "returning"
   | "returned"
   | "lost"
   | "exception"
@@ -312,6 +324,25 @@ export interface TrackingEvent {
   occurredAt: Date;
   location: string | null;
   description: string | null;
+  /**
+   * Назва події перевізника без перекладу (Nova Post: поле `event` FullTracking, напр. "UndeliveryReasonsClient",
+   * "OrderCargoReturn", "ArrivalSenderWarehouse"). Доповнює код: кілька подій можуть мати один код. null — немає.
+   */
+  eventType?: string | null;
+}
+
+/** Відправлення, створене перевізником на основі цього (Nova Post FullTracking `createdOnTheBasis`). */
+export interface TrackingRelatedShipment {
+  /** Номер створеного відправлення (напр. зворотна накладна). */
+  number: string;
+  type: "Return" | "Redirecting" | "Utilization" | "Redelivery";
+  createdAt: Date | null;
+}
+
+/** Причина недоставки (Nova Post FullTracking `undeliveryReasons`) — лише назва причини перевізника й дата. */
+export interface TrackingUndeliveryReason {
+  reason: string | null;
+  at: Date | null;
 }
 
 export interface TrackingSnapshot {
@@ -323,6 +354,13 @@ export interface TrackingSnapshot {
   statusAt: Date | null;
   /** Події в хронологічному порядку (найстаріша перша). */
   events: TrackingEvent[];
+  /**
+   * Пов'язані відправлення (повернення, переадресація, утилізація, повторна доставка) — лише з детального запиту одного
+   * номера (CarrierAdapter.getTrackingDetails); undefined — не запитувалися.
+   */
+  related?: TrackingRelatedShipment[];
+  /** Причини недоставки — лише з детального запиту одного номера; undefined — не запитувалися. */
+  undeliveryReasons?: TrackingUndeliveryReason[];
 }
 
 export const CARRIER_DOCUMENT_KINDS = ["label", "invoice", "customs_declaration"] as const;

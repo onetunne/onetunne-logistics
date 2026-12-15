@@ -76,6 +76,8 @@ const CATEGORY_BY_CODE = {
   DELIVERY_REFUSED: "delivery",
   PARCEL_RETURNING: "delivery",
   PARCEL_LOST: "delivery",
+  DELIVERY_UNCONFIRMED: "delivery",
+  PARCEL_RETURNED: "delivery",
   // Інтеграції (без замовлення)
   INTEGRATION_ERROR: "system",
 } as const satisfies Record<IssueCode, IssueCategory>;

@@ -14,6 +14,7 @@ export const TRACKING_TONE: Record<TrackingStatus, BadgeTone> = {
   out_for_delivery: "info",
   delivered: "success",
   failed_attempt: "critical",
+  returning: "warning",
   returned: "warning",
   lost: "critical",
   exception: "critical",

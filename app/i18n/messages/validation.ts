@@ -157,6 +157,12 @@ const messages: MessageModule = {
     "issue.DELIVERY_PROBLEM.title": "Проблема з доставкою",
     "issue.DELIVERY_PROBLEM.help":
       "{carrier} повідомляє: «{status}» (код {code}). Перевірте відправлення в кабінеті перевізника та за потреби зв’яжіться з клієнтом.",
+    "issue.DELIVERY_UNCONFIRMED.title": "Доставку не підтверджено",
+    "issue.DELIVERY_UNCONFIRMED.help":
+      "{carrier} закрив відправлення (код {code}), але раніше в ньому були ознаки відмови або повернення. Перевірте в кабінеті перевізника, чи отримав клієнт посилку, і підтвердьте в картці замовлення: «Доставлено» або «Посилка повернулась».",
+    "issue.PARCEL_RETURNED.title": "Посилка повернулась",
+    "issue.PARCEL_RETURNED.help":
+      "{carrier}: посилка повернулась відправнику ({waybill}). Заберіть її у відділенні, перевірте товар і прийміть його на склад, потім натисніть «Вирішено».",
     "issue.CARRIER_SHIPMENT_DELETED.title": "Накладну видалено у перевізника",
     "issue.CARRIER_SHIPMENT_DELETED.help":
       "За даними відстеження {carrier} накладну {waybill} видалено, хоча в застосунку вона активна. Перевірте в кабінеті перевізника; якщо накладну справді видалено — скасуйте її в застосунку та створіть нову.",
@@ -359,6 +365,12 @@ const messages: MessageModule = {
     "issue.DELIVERY_PROBLEM.title": "Delivery problem",
     "issue.DELIVERY_PROBLEM.help":
       "{carrier} reports: “{status}” (code {code}). Check the shipment in the carrier portal and contact the customer if needed.",
+    "issue.DELIVERY_UNCONFIRMED.title": "Delivery not confirmed",
+    "issue.DELIVERY_UNCONFIRMED.help":
+      "{carrier} closed the shipment (code {code}), but it earlier showed signs of a refusal or return. Check in the carrier portal whether the customer received the parcel and confirm on the order card: «Delivered» or «Parcel returned».",
+    "issue.PARCEL_RETURNED.title": "Parcel returned",
+    "issue.PARCEL_RETURNED.help":
+      "{carrier}: the parcel has come back to the sender ({waybill}). Collect it at the branch, check the goods and receive them into stock, then press «Resolved».",
     "issue.CARRIER_SHIPMENT_DELETED.title": "Waybill deleted at the carrier",
     "issue.CARRIER_SHIPMENT_DELETED.help":
       "According to {carrier} tracking, waybill {waybill} was deleted although it is active in the app. Check the carrier portal; if it was really deleted, cancel it in the app and create a new one.",

@@ -77,6 +77,7 @@ export function orderStatusForTracking(status: TrackingStatus): OrderStatus | nu
     case "failed_attempt":
     case "lost":
     case "exception":
+    case "returning":
       return "delivery_problem";
     case "returned":
       return "returned";

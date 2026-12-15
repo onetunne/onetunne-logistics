@@ -150,6 +150,7 @@ export const STORE_KEPT_TABLES = [
   "finance_fee_rules",
   "messenger_links",
   "messenger_channel_state",
+  "app_leases", // оренда обробника фонових завдань (без даних магазину)
 ] as const;
 
 const SHOP_DOMAIN_RE = /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/;

@@ -19,7 +19,7 @@
  *   created        | замовлення waybill_created/awaiting_picking/packed | created_not_sent «Створені, не відправлені»
  *   created        | відстеження cancelled                            | cancelled
  *   created        | відстеження delivered                            | delivered        «Доставлені»
- *   created        | відстеження returned                             | returned         «Повернення»
+ *   created        | відстеження returning, returned                  | returned         «Повернення»
  *   created        | відстеження failed_attempt, lost, exception      | problem
  *   created        | відстеження customs                              | customs          «На митниці»
  *   created        | відстеження out_for_delivery                     | awaiting         «Очікують отримання»
@@ -78,6 +78,7 @@ export const TRACKING_STATUS_CATEGORY: Readonly<Record<TrackingStatus, WaybillCa
   failed_attempt: "problem",
   lost: "problem",
   exception: "problem",
+  returning: "returned",
   returned: "returned",
   cancelled: "cancelled",
 };

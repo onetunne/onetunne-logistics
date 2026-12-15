@@ -709,6 +709,25 @@ export const shipments = pgTable(
     // --- Передача трек-номера в Shopify ---
     shopifyFulfillmentId: text("shopify_fulfillment_id"),
     shopifyFulfilledAt: timestamp("shopify_fulfilled_at", { withTimezone: true }),
+    // --- Повернення й непідтверджена доставка (стабілізація перед запуском, міграція 0017) ---
+    /** Перша ознака повернення / відмови за даними перевізника (код або подія відстеження). */
+    returnDetectedAt: timestamp("return_detected_at", { withTimezone: true }),
+    /** Причина повернення (код застосунку: refused, return_ordered, auto_return, uncleared, storage_expired, …). */
+    returnReason: text("return_reason"),
+    /** Номер зворотного відправлення перевізника (FullTracking createdOnTheBasis, тип Return). */
+    returnWaybillNumber: text("return_waybill_number"),
+    /** Нормалізований статус відстеження зворотного відправлення (TrackingStatus). */
+    returnTrackingStatus: text("return_tracking_status"),
+    returnCarrierStatusCode: text("return_carrier_status_code"),
+    returnStatusAt: timestamp("return_status_at", { withTimezone: true }),
+    returnLastTrackedAt: timestamp("return_last_tracked_at", { withTimezone: true }),
+    /** Посилка повернулась відправнику (зворотне відправлення доставлено або підтвердив власник). */
+    returnedAt: timestamp("returned_at", { withTimezone: true }),
+    /**
+     * Перевізник позначив доставленим / закритим відправлення з ознаками повернення: доставку не зараховано до
+     * підтвердження власника. null — немає сумніву або власник уже підтвердив.
+     */
+    deliveryUnconfirmedAt: timestamp("delivery_unconfirmed_at", { withTimezone: true }),
     createdBy: text("created_by").notNull(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -901,6 +920,19 @@ export const jobs = pgTable(
     uniqueIndex("jobs_queued_dedupe_uq").on(t.dedupeKey).where(sql`${t.status} = 'queued'`),
   ],
 );
+
+/**
+ * Оренди процесів (міграція 0017): один активний обробник фонових завдань серед кількох екземплярів сервера (деплой
+ * Render: старий і новий екземпляри працюють одночасно кілька секунд — хвилин). holder — випадковий id процесу;
+ * expires_at — коли оренду може взяти інший; звільняється при зупинці процесу (SIGTERM). Без персональних даних.
+ */
+export const appLeases = pgTable("app_leases", {
+  name: text("name").primaryKey(),
+  holder: text("holder").notNull(),
+  acquiredAt: timestamp("acquired_at", { withTimezone: true }).notNull().defaultNow(),
+  renewedAt: timestamp("renewed_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
 
 // ---------------------------------------------------------------------------
 // Етап 5: склад, виробництво, упаковка, підготовка замовлень
@@ -3042,6 +3074,13 @@ export const messengerLinks = pgTable(
     /** actor.id того, хто вимкнув (власник / сам користувач). */
     disabledBy: text("disabled_by"),
     unlinkedAt: timestamp("unlinked_at", { withTimezone: true }),
+    /**
+     * Канал відмовив назавжди (Telegram 403 «бота заблоковано», чат не знайдено / деактивовано) — сповіщення цій
+     * прив'язці не надсилаються, доки користувач знову не напише боту (будь-яке вхідне повідомлення знімає позначку).
+     */
+    blockedAt: timestamp("blocked_at", { withTimezone: true }),
+    /** Код відмови каналу (напр. "api_403"), без тексту. */
+    blockedCode: text("blocked_code"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -3165,6 +3204,11 @@ export const messengerJournal = pgTable(
     targetType: text("target_type", { enum: JOURNAL_TARGET_TYPES }),
     targetId: uuid("target_id"),
     durationMs: integer("duration_ms").notNull().default(0),
+    /**
+     * Обробку вхідного оновлення завершено (міграція 0017). null у рядка з update_id — обробка перервалася (збій
+     * процесу): повторна доставка того самого update_id через ≥ 60 с обробляється знову, а не відкидається як повтор.
+     */
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
   },
   (t) => [
     uniqueIndex("messenger_journal_update_uq")
@@ -3210,6 +3254,11 @@ export const messengerOutbox = pgTable(
     createdAt: createdAt(),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     errorCode: text("error_code"),
+    /**
+     * Запит надсилання тексту розпочато (міграція 0017; ставиться ПЕРЕД викликом каналу, знімається з результатом).
+     * Рядок pending з непорожнім inflight_at після збою процесу — результат невідомий (повідомлення могло дійти).
+     */
+    inflightAt: timestamp("inflight_at", { withTimezone: true }),
   },
   (t) => [
     uniqueIndex("messenger_outbox_dedupe_uq").on(t.linkId, t.dedupeKey),

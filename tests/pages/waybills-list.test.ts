@@ -67,6 +67,7 @@ const EXPECTED_TRACKING: Record<TrackingStatus, WaybillCategory | null> = {
   failed_attempt: "problem",
   lost: "problem",
   exception: "problem",
+  returning: "returned",
   returned: "returned",
   cancelled: "cancelled",
 };
