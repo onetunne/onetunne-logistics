@@ -121,6 +121,7 @@ describe("download stream", () => {
 
 describe("upload spooling (restore reads the file from disk, not memory)", () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ot-backup-spool-"));
+  afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
   async function* bytes(n: number, chunk = 64 * 1024): AsyncGenerator<Uint8Array> {
     for (let i = 0; i < n; i += chunk) yield Buffer.alloc(Math.min(chunk, n - i), 7);
   }

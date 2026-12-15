@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { sql } from "drizzle-orm";
+import { afterAll } from "vitest";
 import type { DbOrTx } from "~/db/client.server";
 import { loadBackupCatalog, quoteIdent, rowsOf, tableRef } from "~/modules/backup/catalog.server";
 import { startBackupDownload, type BackupDownloadOptions, type BackupDownloadResult } from "~/modules/backup/export.server";
@@ -51,6 +52,8 @@ export async function* chunksOf(buffer: Buffer, size = 64 * 1024): AsyncGenerato
 }
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "ot-backup-test-"));
+// Хук кореневого набору файлу тесту, що імпортує ці помічники: тимчасові файли копій прибираються після файлу.
+afterAll(() => fs.rmSync(TMP, { recursive: true, force: true }));
 let fileCounter = 0;
 export function writeTemp(buffer: Buffer): string {
   const file = path.join(TMP, `backup-${process.pid}-${fileCounter++}.jsonl.gz`);
