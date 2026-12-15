@@ -151,7 +151,8 @@ describe("owner alerts: delivery problems and integration outages, one route per
     const e = await addInTransit(env, { handedOverAt: at(T0, -3 * DAY), carrier: "nova_post" });
     await trackingIssue(a.orderId, a.shipmentId, "DELIVERY_PROBLEM", "warning", at(T0, MIN));
     await trackingIssue(b.orderId, b.shipmentId, "CARRIER_SHIPMENT_DELETED", "error", at(T0, MIN));
-    // Серйозність «попередження» → пріоритет «Низький» (0): мінімальний пріоритет зведення для них не діє.
+    // Обидва коди — у HIGH_PRIORITY_CODES (пріоритет «Високий» незалежно від серйозності); мінімальний пріоритет
+    // зведення для фактів відстеження й так не діє.
     await trackingIssue(c.orderId, c.shipmentId, "DELIVERY_UNCONFIRMED", "warning", at(T0, MIN));
     await trackingIssue(d.orderId, d.shipmentId, "PARCEL_RETURNED", "warning", at(T0, MIN));
     // Код детектора з пріоритетом «Низький» (і з вимкненим контролем) — лише в центрі проблем.
@@ -172,8 +173,8 @@ describe("owner alerts: delivery problems and integration outages, one route per
     expect(payloads.map((p) => [p.code, p.priority]).sort()).toEqual([
       ["CARRIER_SHIPMENT_DELETED", 2],
       ["DELIVERY_PROBLEM", 2],
-      ["DELIVERY_UNCONFIRMED", 0],
-      ["PARCEL_RETURNED", 0],
+      ["DELIVERY_UNCONFIRMED", 2],
+      ["PARCEL_RETURNED", 2],
     ]);
     for (const code of ["DELIVERY_PROBLEM", "CARRIER_SHIPMENT_DELETED", "DELIVERY_UNCONFIRMED", "PARCEL_RETURNED", "DELIVERY_REFUSED", "PARCEL_RETURNING", "PARCEL_LOST", "INTEGRATION_ERROR"]) {
       expect(IMMEDIATE_ALERT_CODES, code).toContain(code);
