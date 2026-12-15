@@ -14,6 +14,7 @@ import { FINANCE_JOB } from "~/modules/finance/jobs";
 import { INVENTORY_SYNC_JOB } from "~/modules/inventory-sync/jobs";
 import { createSyncHandlers } from "~/modules/shopify-sync/handlers.server";
 import { JOB } from "~/modules/shopify-sync/jobs";
+import { SHIPMENTS_JOB } from "~/modules/shipments/jobs";
 import type { RequestContext } from "~/server/types";
 import { OWNER, createTestEnv, type TestEnv } from "../helpers";
 import { renderPage } from "../stage6/analytics/render";
@@ -67,6 +68,15 @@ describe("background job labels", () => {
     expect(page.jobTypeKey(FINANCE_JOB.syncOrder)).toBe("finance.syncOrder");
     expect(page.jobTypeKey(INVENTORY_SYNC_JOB.push)).toBe("inventory.push");
     expect(page.jobTypeKey("custom.unknown_job")).toBeNull();
+  });
+
+  it("the stuck «creating» check (production runtime handler) has its own uk/en label", () => {
+    expect(page.jobTypeKey(SHIPMENTS_JOB.reconcileStuck)).toBe("shipments.reconcileStuck");
+    for (const locale of ["uk", "en"] as const) {
+      const label = DICTIONARIES[locale]["shopify.jobs.type.shipments.reconcileStuck"];
+      expect(label).toBeTruthy();
+      expect(label).not.toContain(SHIPMENTS_JOB.reconcileStuck);
+    }
   });
 
   it("jobTypeKey is a page export (kept in the client bundle): its registries come from client-safe modules, not *.server", () => {

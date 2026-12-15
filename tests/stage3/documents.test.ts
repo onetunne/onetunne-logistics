@@ -281,7 +281,8 @@ describe("document errors and tracking i18n (UI)", () => {
       ...["manual", "tracking"].map((s) => `tracking.handover.source.${s}`),
       ...["tracking_status", "handed_over", "shopify_fulfilled"].map((e) => `order.event.${e}`),
     ];
-    expect(TRACKING_STATUSES).toHaveLength(12);
+    // 13: з «returning» (повертається відправнику, міграція 0017).
+    expect(TRACKING_STATUSES).toHaveLength(13);
     expect(keys.filter((k) => !(k in DICTIONARIES.uk) || !(k in DICTIONARIES.en))).toEqual([]);
     // До фактичної передачі посилку не називаємо відправленою.
     expect(DICTIONARIES.uk["tracking.status.created"]).not.toMatch(/відправлен/i);

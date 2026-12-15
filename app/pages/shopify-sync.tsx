@@ -12,6 +12,7 @@ import { INVENTORY_SYNC_JOB } from "~/modules/inventory-sync/jobs";
 import { FINANCE_JOB } from "~/modules/finance/jobs";
 import { MESSENGER_JOB } from "~/modules/messenger/jobs";
 import { MONITORING_JOB } from "~/modules/monitoring/jobs";
+import { SHIPMENTS_JOB } from "~/modules/shipments/jobs";
 import { JOB } from "~/modules/shopify-sync/jobs";
 import {
   currentShop,
@@ -49,6 +50,7 @@ const JOB_LABEL_REGISTRIES: ReadonlyArray<readonly [string, Readonly<Record<stri
   ["finance.", FINANCE_JOB],
   ["messenger.", MESSENGER_JOB],
   ["monitoring.", MONITORING_JOB],
+  ["shipments.", SHIPMENTS_JOB],
 ];
 
 /** Тип фонового завдання → ключ перекладу (shopify.jobs.type.<ключ>); невідомий тип → null (показується технічна назва). */
