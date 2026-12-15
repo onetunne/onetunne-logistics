@@ -472,7 +472,8 @@ describe("messenger core: inbound pipeline", () => {
     expect(own).toBeTruthy();
     for (const r of rows) {
       expect(Object.keys(r).sort()).toEqual(
-        ["action", "actorId", "actorRole", "addressSha256", "at", "channel", "durationMs", "id", "kind", "linkId", "outcome", "targetId", "targetType", "updateId"].sort(),
+        // finishedAt (міграція 0017) — лише час завершення обробки (повторна доставка після збою, journal.server.ts).
+        ["action", "actorId", "actorRole", "addressSha256", "at", "channel", "durationMs", "finishedAt", "id", "kind", "linkId", "outcome", "targetId", "targetType", "updateId"].sort(),
       );
       expect(r.action).toMatch(/^[a-z][a-z0-9_.]{0,63}$/);
     }

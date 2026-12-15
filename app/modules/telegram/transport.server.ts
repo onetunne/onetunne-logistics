@@ -143,6 +143,8 @@ interface PartsMarkup {
  */
 export interface TelegramTransportOptions extends FloodRetryOptions {
   photoFetch?: FetchLike;
+  /** Тайм-аут запасного завантаження фото, мс (типово photoDownloadTimeoutMs — 10 с). */
+  photoDownloadTimeoutMs?: number;
   photoPauseMs?: number;
 }
 
@@ -352,7 +354,7 @@ export class TelegramTransport implements MessengerTransport {
     }
     // Запасний шлях: фото з CDN Shopify сервер завантажує сам і надсилає файлом (інші адреси — не завантажуються).
     if (!allowedPhotoSource(p.url)) return null;
-    const downloaded = await downloadShopifyPhoto(p.url, { fetch: this.opts.photoFetch });
+    const downloaded = await downloadShopifyPhoto(p.url, { fetch: this.opts.photoFetch, timeoutMs: this.opts.photoDownloadTimeoutMs });
     if (!downloaded.ok) {
       logger.warn("telegram.photo_download_failed", { code: downloaded.code });
       return null;

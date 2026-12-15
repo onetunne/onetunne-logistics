@@ -405,6 +405,7 @@ function textsOf(actions: readonly OutAction[]): { texts: string[]; callbacks: s
     if (a.kind === "message" || a.kind === "edit") texts.push(plain(a.html));
     if (a.kind === "answer" && a.text) texts.push(a.text);
     if ((a.kind === "photo" || a.kind === "document") && a.caption) texts.push(plain(a.caption));
+    if (a.kind === "album") for (const p of a.photos) if (p.caption) texts.push(plain(p.caption));
     if (a.kind === "document") documents.push(a.file.name);
     if (a.kind === "message" && a.replyKeyboard && a.replyKeyboard !== "remove") texts.push(...a.replyKeyboard.rows.flat());
     if (a.kind === "message" || a.kind === "edit" || a.kind === "photo" || a.kind === "document") {

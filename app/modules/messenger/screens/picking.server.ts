@@ -426,21 +426,36 @@ function reportedText(req: BotRequest, base: string, r: PickingIssueResult, with
 
 const itemLabel = (item: Pick<PickingCard["items"][number], "title" | "variant">) => (item.variant ? `${item.title} — ${item.variant}` : item.title);
 
-async function reportMissing(req: BotRequest, orderId: string, lineId: string | null, comment: string | null): Promise<string> {
-  const t = req.t;
-  const r = await reportPickingMissing(req.ctx, orderId, { lineId, note: comment, via: "telegram", retrySince: req.redelivered?.since ?? null });
-  const c = await loadPickingCard(req.ctx.db, orderId);
-  const item = lineId ? c.items.find((i) => i.lineId === lineId) : null;
-  const base = item ? t("bot.picking.missing.done", { item: itemLabel(item) }) : t("bot.picking.missing.doneAny");
-  return card(t("bot.picking.missing.title", { order: c.orderNumber }), [reportedText(req, base, r, comment !== null && comment.trim() !== "")]);
+/** Що повідомляє працівник: «Немає товару» (позиція або будь-яка) чи «Інша проблема» (причина); коментар — необов'язковий. */
+type PickingReport =
+  | { kind: "missing"; lineId: string | null; comment: string | null }
+  | { kind: "problem"; reason: PickingProblemReason; comment: string | null };
+
+/** Запис проблеми сервісом (retrySince — повторна обробка того самого оновлення не дублює запис). */
+function writeReport(req: BotRequest, orderId: string, r: PickingReport): Promise<PickingIssueResult> {
+  const common = { note: r.comment, via: "telegram" as const, retrySince: req.redelivered?.since ?? null };
+  return r.kind === "missing"
+    ? reportPickingMissing(req.ctx, orderId, { lineId: r.lineId, ...common })
+    : reportPickingProblem(req.ctx, orderId, { reason: r.reason, ...common });
 }
 
-async function reportProblem(req: BotRequest, orderId: string, reason: PickingProblemReason, comment: string | null): Promise<string> {
+/** Відповідь після запису — окремим читанням (не в транзакції запису: картка читається паралельними запитами). */
+async function reportedHtml(req: BotRequest, orderId: string, r: PickingReport, result: PickingIssueResult): Promise<string> {
   const t = req.t;
-  const r = await reportPickingProblem(req.ctx, orderId, { reason, note: comment, via: "telegram", retrySince: req.redelivered?.since ?? null });
   const c = await loadPickingCard(req.ctx.db, orderId);
-  const base = t("bot.picking.problem.done", { reason: t(`bot.picking.reason.${reason}`) });
-  return card(t("bot.picking.problem.title", { order: c.orderNumber }), [reportedText(req, base, r, comment !== null && comment.trim() !== "")]);
+  const withNote = r.comment !== null && r.comment.trim() !== "";
+  if (r.kind === "missing") {
+    const item = r.lineId ? c.items.find((i) => i.lineId === r.lineId) : null;
+    const base = item ? t("bot.picking.missing.done", { item: itemLabel(item) }) : t("bot.picking.missing.doneAny");
+    return card(t("bot.picking.missing.title", { order: c.orderNumber }), [reportedText(req, base, result, withNote)]);
+  }
+  const base = t("bot.picking.problem.done", { reason: t(`bot.picking.reason.${r.reason}`) });
+  return card(t("bot.picking.problem.title", { order: c.orderNumber }), [reportedText(req, base, result, withNote)]);
+}
+
+/** «Без коментаря»: запис, потім відповідь. */
+async function reportNow(req: BotRequest, orderId: string, r: PickingReport): Promise<string> {
+  return reportedHtml(req, orderId, r, await writeReport(req, orderId, r));
 }
 
 /** Чи можна ще повідомляти про комплектацію замовлення (не скасоване й не передане перевізнику). */
@@ -472,7 +487,7 @@ async function missing(req: BotRequest, args: readonly string[]): Promise<BotRep
   if (line === undefined) return staleReply(req, "pk.miss");
   const lineArg = line ? lineArgOf(line.lineId) : "any";
   if (args.length === 3) {
-    const html = await reportMissing(req, orderId, line?.lineId ?? null, null);
+    const html = await reportNow(req, orderId, { kind: "missing", lineId: line?.lineId ?? null, comment: null });
     return respond(req, html, [[cardButton(req, orderId), queueButton(req)]], note("pk.miss", "ok", orderTarget(orderId)));
   }
   await setStateFor(req, { ns, step: "miss", data: { orderId, lineId: line?.lineId ?? null } });
@@ -495,7 +510,7 @@ async function problem(req: BotRequest, args: readonly string[]): Promise<BotRep
   const reason = args[1];
   if (!isPickingProblemReason(reason)) return staleReply(req, "pk.prob");
   if (args.length === 3) {
-    const html = await reportProblem(req, orderId, reason, null);
+    const html = await reportNow(req, orderId, { kind: "problem", reason, comment: null });
     return respond(req, html, [[cardButton(req, orderId), queueButton(req)]], note("pk.prob", "ok", orderTarget(orderId)));
   }
   await setStateFor(req, { ns, step: "prob", data: { orderId, reason } });
@@ -506,19 +521,23 @@ async function problem(req: BotRequest, args: readonly string[]): Promise<BotRep
  * Проблема з коментарем і очищення стану розмови — в ОДНІЙ транзакції (сервіс — у вкладеній, savepoint): збій процесу
  * посеред обробки не губить коментар (повторна доставка того самого оновлення знову бачить стан) і не дублює його (після
  * фіксації стану вже немає). Відмова сервісу (стан замовлення тощо) стан однаково очищує — працівник не застрягає в
- * кроці коментаря.
+ * кроці коментаря. Відповідь будується ПІСЛЯ фіксації (reportedHtml): у транзакції — лише послідовні запити. Збій між
+ * фіксацією й завершенням журналу: повтор бачить уже очищений стан — текст обробляється як звичайна фраза (проблема вже
+ * записана, другого запису немає).
  */
-async function reportWithComment(req: BotRequest, report: (scoped: BotRequest) => Promise<string>): Promise<string> {
+async function reportWithComment(req: BotRequest, orderId: string, r: PickingReport): Promise<string> {
+  let result: PickingIssueResult;
   try {
-    return await req.ctx.db.transaction(async (tx) => {
+    result = await req.ctx.db.transaction(async (tx) => {
       const scoped: BotRequest = { ...req, ctx: { ...req.ctx, db: tx as unknown as Db } };
       await clearStateFor(scoped);
-      return report(scoped);
+      return writeReport(scoped, orderId, r);
     });
   } catch (e) {
     await clearStateFor(req);
     throw e;
   }
+  return reportedHtml(req, orderId, r, result);
 }
 
 /** Коментар (текст) для кроку «miss» / «prob» → проблема з коментарем. */
@@ -535,13 +554,13 @@ async function onStateInput(req: BotRequest, state: ConversationState, text: str
   if (state.step === "miss") {
     const lineId = state.data.lineId;
     if (lineId !== null && (typeof lineId !== "string" || !uuidArg(lineId))) return stale();
-    const html = await reportWithComment(req, (scoped) => reportMissing(scoped, orderId, lineId, comment));
+    const html = await reportWithComment(req, orderId, { kind: "missing", lineId, comment });
     return messageReply(html, note("pk.input", "ok", orderTarget(orderId)), { buttons });
   }
   if (state.step === "prob") {
     const reason = state.data.reason;
     if (!isPickingProblemReason(reason)) return stale();
-    const html = await reportWithComment(req, (scoped) => reportProblem(scoped, orderId, reason, comment));
+    const html = await reportWithComment(req, orderId, { kind: "problem", reason, comment });
     return messageReply(html, note("pk.input", "ok", orderTarget(orderId)), { buttons });
   }
   return stale();

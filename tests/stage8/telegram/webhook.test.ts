@@ -241,6 +241,15 @@ describe("handleTelegramWebhook: body and routing", () => {
     for (const v of ["/menu", "111", TOKEN, TOKEN_SECRET_PART, "messenger_journal"]) expect(logged).not.toContain(v);
   });
 
+  it("503 while the same update is still being handled (or its handling crashed < 60 s ago): the core asks Telegram to retry later; a plain duplicate is 200", async () => {
+    const busy = harness({ processInbound: vi.fn(async (): Promise<InboundResult> => ({ actions: [], outcome: "duplicate", journalKind: "command", retryLater: true })) });
+    const res = await handleTelegramWebhook(post(JSON.stringify(UPDATE), withSecret()), busy.deps);
+    expect(res.status).toBe(503);
+    expect(await res.text()).toBe("");
+    const dup = harness({ processInbound: vi.fn(async (): Promise<InboundResult> => ({ actions: [], outcome: "duplicate", journalKind: "command" })) });
+    expect((await handleTelegramWebhook(post(JSON.stringify(UPDATE), withSecret()), dup.deps)).status).toBe(200);
+  });
+
   it("ALWAYS 200 after the core ran, even if it threw (logged without request data or token)", async () => {
     const error = vi.spyOn(logger, "error").mockImplementation(() => {});
     const h = harness({

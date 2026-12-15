@@ -1,14 +1,15 @@
 /**
  * Комплектація (пакет B): джерело сповіщень «picking» (source-picking.server.ts) і надсилання картки picking_card
- * (sender.server.ts — фото ДО тексту). Робочий режим із вигаданими користувачами Shopify (власник — OWNER_IDS,
+ * (sender.server.ts — фото альбомом ДО тексту). Робочий режим із вигаданими користувачами Shopify (власник — OWNER_IDS,
  * працівники — рядки staff_members), прив'язки — справжній потік ядра; транспорт — запис у пам'ять (Telegram не
  * викликається). Дані вигадані.
  *
  * Перевіряється: константи вікна збігаються з sources.server.ts; перший прохід — без історії; нове оплачене замовлення →
  * одна картка на кожну прив'язку працівника з packing.perform (власник — типово ні; без packing.perform — ні); повторний
  * прохід / прохід із перемотаним курсором не дублює; які замовлення отримують картку; payload — лише каталог (фото https,
- * width=800 для cdn.shopify.com), без персональних даних і цін; фото надсилаються перед текстом, невдале фото не зупиняє
- * текст (у журналі — без адреси), 429 на фото — рядок відкладено з ходом «photos.<n>», наступний прохід фото не повторює.
+ * width=800 для cdn.shopify.com), без персональних даних і цін; фото надсилаються альбомом (2–10, тихо) перед текстом;
+ * альбом не прийнято → фото по одному, невдале фото не зупиняє текст (у журналі — без адреси); 429 на альбомі / тексті /
+ * окремому фото — рядок відкладено з ходом («photos.<n>[.single]»), наступний прохід уже надіслане не повторює.
  */
 import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -40,26 +41,36 @@ const STAFF2_CHAT = "700400003";
 const STAFF3_CHAT = "700400004";
 const CDN = "https://cdn.shopify.com/s/files/1/0000/0001/files/fictional-holder.jpg?v=1";
 
-/** Транспорт-запис із керованою відмовою на фото (адреса фото — лише для перевірки, що її немає в журналі). */
+/** Транспорт-запис із керованою відмовою на альбомі / фото / тексті (адреса фото — лише для перевірки журналу). */
 class PhotoTransport implements MessengerTransport {
   readonly channel = "telegram" as const;
   readonly caps = SIMULATOR_CAPS;
   deliveries: Array<{ address: string; action: OutAction }> = [];
-  /** n — номер спроби фото в цьому чаті (з 1). */
+  /** n — номер спроби цього виду в цьому чаті (з 1). */
   failPhoto: ((url: string, n: number) => Error | null) | null = null;
-  private photos = new Map<string, number>();
+  failAlbum: ((n: number) => Error | null) | null = null;
+  failMessage: ((n: number) => Error | null) | null = null;
+  private counters = new Map<string, number>();
   private next = 500;
+  private nth(address: string, kind: string): number {
+    const n = (this.counters.get(`${address}|${kind}`) ?? 0) + 1;
+    this.counters.set(`${address}|${kind}`, n);
+    return n;
+  }
   async deliver(address: string, actions: readonly OutAction[]): Promise<Array<number | null>> {
     const ids: Array<number | null> = [];
     for (const action of actions) {
-      if (action.kind === "photo") {
-        const n = (this.photos.get(address) ?? 0) + 1;
-        this.photos.set(address, n);
-        const err = this.failPhoto?.(action.url, n) ?? null;
-        if (err) throw err;
-      }
+      const err =
+        action.kind === "photo"
+          ? (this.failPhoto?.(action.url, this.nth(address, "photo")) ?? null)
+          : action.kind === "album"
+            ? (this.failAlbum?.(this.nth(address, "album")) ?? null)
+            : action.kind === "message"
+              ? (this.failMessage?.(this.nth(address, "message")) ?? null)
+              : null;
+      if (err) throw err;
       this.deliveries.push({ address, action });
-      ids.push(action.kind === "message" || action.kind === "photo" ? ++this.next : null);
+      ids.push(action.kind === "message" || action.kind === "photo" || action.kind === "album" ? ++this.next : null);
     }
     return ids;
   }
@@ -137,9 +148,17 @@ describe("picking source and picking_card delivery (production mode)", () => {
     expect(json).not.toMatch(/10\.00|EUR|unitPrice|total/);
 
     // Одне повідомлення на замовлення (знахідка E2E): хто отримує картку, той типово не отримує ще й «🆕 Нове замовлення»;
-    // власник (без карток) і працівник без права пакування — отримують «Нове замовлення», як раніше.
-    const newOrderLinks = (await outbox(env, { kind: "new_order" })).filter((x) => x.dedupeKey === `new_order:${o.id}`).map((x) => x.linkId);
-    expect(newOrderLinks.sort()).toEqual([links.owner, links.staff3].sort());
+    // власник (без карток) і працівник без права пакування — отримують «Нове замовлення», як раніше. Для прив'язок із
+    // карткою — рядок-«надгробок» skipped «superseded» (старіша версія застосунку під час розгортання вже не вставить
+    // «Нове замовлення» з тим самим ключем дедуплікації).
+    const newOrderRows = (await outbox(env, { kind: "new_order" })).filter((x) => x.dedupeKey === `new_order:${o.id}`);
+    expect(newOrderRows.filter((x) => x.status === "pending").map((x) => x.linkId).sort()).toEqual([links.owner, links.staff3].sort());
+    expect(newOrderRows.filter((x) => x.status !== "pending").map((x) => [x.linkId, x.status, x.errorCode]).sort()).toEqual(
+      [
+        [links.staff, "skipped", "superseded"],
+        [links.staff2, "skipped", "superseded"],
+      ].sort(),
+    );
 
     // Повторний прохід і прохід із перемотаним курсором (перевідкриття вікна) не дублюють карток.
     expect((await pass(env, "production", plus(t0, 3 * MIN_MS))).enqueued.picking ?? 0).toBe(0);
@@ -213,88 +232,156 @@ describe("picking source and picking_card delivery (production mode)", () => {
     }
   });
 
-  it("sending: item photos first (silent), then one control message with «Take» / «Open»; a failed photo is logged without its URL and the text still goes", async () => {
-    const t0 = nextDay();
+  /** Замовлення з фото на кожній позиції (варіанти каталогу з адресами CDN) і картки для обох працівників. */
+  async function photoOrder(t0: Date, skus: readonly string[], tag: string) {
     await pass(env, "production", t0);
     const o = await insertOrder(env, { createdAt: plus(t0, MIN_MS), items: 0 });
-    const vars = await env.handle.db.select().from(productVariants).where(inArray(productVariants.sku, ["OT-PH-BLK", "OT-GR-BLK"]));
+    const vars = await env.handle.db.select().from(productVariants).where(inArray(productVariants.sku, [...skus]));
     const saved = vars.map((v) => [v.id, v.imageUrl] as const);
+    for (const [i, v] of vars.entries()) await env.handle.db.update(productVariants).set({ imageUrl: `${CDN}&${tag}=${i}` }).where(eq(productVariants.id, v.id));
+    await env.handle.db.insert(orderLineItems).values(vars.map((v, i) => ({ orderId: o.id, variantId: v.id, title: `Line ${i}`, quantity: i + 1, unitPrice: "1.00", currency: "EUR", position: i })));
+    await pass(env, "production", plus(t0, 2 * MIN_MS));
+    const restore = async () => {
+      for (const [id, url] of saved) await env.handle.db.update(productVariants).set({ imageUrl: url }).where(eq(productVariants.id, id));
+    };
+    return { o, restore };
+  }
+  const rowFor = async (linkId: string, orderId: string) => (await outbox(env, { linkId, kind: "picking_card" })).find((r) => r.dedupeKey === `picking:${orderId}`)!;
+  const albums = (t: PhotoTransport, chat: string) => t.sent(chat).filter((a) => a.kind === "album");
+  const photos = (t: PhotoTransport, chat: string) => t.sent(chat).filter((a) => a.kind === "photo");
+
+  it("sending: item photos first as ONE silent album with captions, then one control message with «Take» / «Open»", async () => {
+    const t0 = nextDay();
+    const { o, restore } = await photoOrder(t0, ["OT-PH-BLK", "OT-GR-BLK"], "a");
     try {
-      for (const [i, v] of vars.entries()) await env.handle.db.update(productVariants).set({ imageUrl: `${CDN}&n=${i}` }).where(eq(productVariants.id, v.id));
-      await env.handle.db.insert(orderLineItems).values(vars.map((v, i) => ({ orderId: o.id, variantId: v.id, title: `Line ${i}`, quantity: i + 1, unitPrice: "1.00", currency: "EUR", position: i })));
-      await pass(env, "production", plus(t0, 2 * MIN_MS));
-      // Лише картки цього тесту (рядки нових замовлень інших видів — поза перевіркою).
       const transport = new PhotoTransport();
+      await send(env, "production", plus(t0, 3 * MIN_MS), transport);
+      const sent = transport.sent(STAFF_CHAT).filter((a) => a.kind === "album" || a.kind === "photo" || isPickingMessage(a, o.id));
+      expect(sent.map((a) => a.kind)).toEqual(["album", "message"]);
+      const album = sent[0]!;
+      if (album.kind !== "album") throw new Error("expected an album");
+      expect(album.silent).toBe(true);
+      expect(album.fallback).toBe("none"); // відправник веде хід сам (фото по одному — його кроки)
+      expect(album.photos).toHaveLength(2);
+      for (const p of album.photos) expect(p.caption).toContain("OT-");
+      const msg = sent[1]!;
+      if (msg.kind !== "message") throw new Error("expected a message");
+      expect(msg.html).toContain(o.number);
+      expect((msg.buttons ?? []).flat().map((b) => b.callback)).toEqual([`pk:take:${o.id}`, `pk:c:${o.id}`]);
+      for (const linkId of [links.staff, links.staff2]) expect(await rowFor(linkId, o.id)).toMatchObject({ status: "sent", errorCode: null, inflightAt: null });
+      // Власнику картки комплектації типово не надходять.
+      expect(transport.sent(OWNER_CHAT).some((a) => a.kind === "album" || a.kind === "photo" || isPickingMessage(a, o.id))).toBe(false);
+    } finally {
+      await restore();
+    }
+  });
+
+  it("album refused (400) → photos one by one; a refused photo is logged without its URL and the rest still go, then the text", async () => {
+    const t0 = nextDay();
+    const { o, restore } = await photoOrder(t0, ["OT-PH-BLK", "OT-GR-BLK"], "b");
+    try {
+      const transport = new PhotoTransport();
+      transport.failAlbum = () => new TelegramApiError({ code: "api_400", method: "sendMediaGroup", description: "Bad Request: wrong type of the web page content" });
       transport.failPhoto = (_url, n) => (n === 1 ? new TelegramApiError({ code: "api_400", method: "sendPhoto", description: "Bad Request: wrong file identifier" }) : null);
       const warn = vi.spyOn(logger, "warn");
       await send(env, "production", plus(t0, 3 * MIN_MS), transport);
 
-      const sent = transport.sent(STAFF_CHAT).filter((a) => a.kind === "photo" || isPickingMessage(a, o.id));
-      // Перше фото канал не прийняв — друге фото, потім повідомлення.
+      const sent = transport.sent(STAFF_CHAT).filter((a) => a.kind === "album" || a.kind === "photo" || isPickingMessage(a, o.id));
+      // Альбом не прийнято; перше окреме фото канал теж не прийняв — друге фото, потім повідомлення.
       expect(sent.map((a) => a.kind)).toEqual(["photo", "message"]);
-      const photo = sent[0]!;
-      expect(photo.kind === "photo" && photo.silent).toBe(true);
-      expect(photo.kind === "photo" && photo.caption).toContain("OT-");
-      const msg = sent[1]!;
-      if (msg.kind !== "message") throw new Error("expected a message");
-      expect(msg.html).toContain(o.number);
-      const callbacks = (msg.buttons ?? []).flat().map((b) => b.callback);
-      expect(callbacks).toEqual([`pk:take:${o.id}`, `pk:c:${o.id}`]);
+      expect(sent[0]!.kind === "photo" && sent[0]!.silent).toBe(true);
       const photoWarn = warn.mock.calls.filter((c) => c[0] === "messenger.notify_photo_failed");
       expect(photoWarn).toHaveLength(2); // по одному на кожну прив'язку працівника
-      expect(JSON.stringify(photoWarn)).not.toContain("cdn.shopify.com");
-      const mine = (await outbox(env, { kind: "picking_card" })).filter((r) => r.dedupeKey === `picking:${o.id}`);
-      expect(mine.map((r) => r.status)).toEqual(["sent", "sent"]);
-      // Власнику картки комплектації типово не надходять.
-      expect(transport.sent(OWNER_CHAT).some((a) => a.kind === "photo" || isPickingMessage(a, o.id))).toBe(false);
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/cdn\.shopify\.com|fictional-holder|wrong file|web page/);
+      for (const linkId of [links.staff, links.staff2]) expect((await rowFor(linkId, o.id)).status).toBe("sent");
     } finally {
-      for (const [id, url] of saved) await env.handle.db.update(productVariants).set({ imageUrl: url }).where(eq(productVariants.id, id));
+      await restore();
     }
   });
 
-  it("429 on a photo: the row is deferred with progress «photos.<n>»; the next pass continues from the next photo (no photo twice)", async () => {
+  it("429 on the album: nothing was shown — the row waits (no attempt spent) and the next pass sends the album once, then the text", async () => {
     const t0 = nextDay();
-    await pass(env, "production", t0);
-    const o = await insertOrder(env, { createdAt: plus(t0, MIN_MS), items: 0 });
-    const vars = await env.handle.db.select().from(productVariants).where(inArray(productVariants.sku, ["OT-PH-BLK", "OT-GR-BLK", "OT-PH-WHT"]));
-    const saved = vars.map((v) => [v.id, v.imageUrl] as const);
+    const { o, restore } = await photoOrder(t0, ["OT-PH-BLK", "OT-GR-BLK", "OT-PH-WHT"], "c");
     try {
-      for (const [i, v] of vars.entries()) await env.handle.db.update(productVariants).set({ imageUrl: `${CDN}&p=${i}` }).where(eq(productVariants.id, v.id));
-      await env.handle.db.insert(orderLineItems).values(vars.map((v, i) => ({ orderId: o.id, variantId: v.id, title: `Line ${i}`, quantity: 1, unitPrice: "1.00", currency: "EUR", position: i })));
-      await pass(env, "production", plus(t0, 2 * MIN_MS));
-      // Лише прив'язка STAFF: інші картки цього замовлення прибрано, щоб рахувати фото одного рядка.
-      const all = (await outbox(env, { kind: "picking_card" })).filter((r) => r.dedupeKey === `picking:${o.id}`);
-      expect(all).toHaveLength(2);
       const transport = new PhotoTransport();
+      transport.failAlbum = (n) => (n === 1 ? new TelegramApiError({ code: "api_429", method: "sendMediaGroup", retryAfter: 30 }) : null);
+      await send(env, "production", plus(t0, 3 * MIN_MS), transport);
+      for (const [linkId, chat] of [
+        [links.staff, STAFF_CHAT],
+        [links.staff2, STAFF2_CHAT],
+      ] as const) {
+        expect(await rowFor(linkId, o.id)).toMatchObject({ status: "pending", errorCode: "rate_limited", attempts: 0, inflightAt: null });
+        expect(transport.sent(chat)).toEqual([]);
+      }
+      // До retry_after — нічого; після — альбом один раз і текст.
+      await send(env, "production", plus(t0, 3 * MIN_MS + 10_000), transport);
+      expect(transport.sent(STAFF_CHAT)).toEqual([]);
+      await send(env, "production", plus(t0, 10 * MIN_MS), transport);
+      for (const [linkId, chat] of [
+        [links.staff, STAFF_CHAT],
+        [links.staff2, STAFF2_CHAT],
+      ] as const) {
+        expect((await rowFor(linkId, o.id)).status).toBe("sent");
+        expect(albums(transport, chat)).toHaveLength(1);
+        expect(albums(transport, chat)[0]!.kind === "album" && albums(transport, chat)[0]!.photos).toHaveLength(3);
+        expect(transport.sent(chat).filter((a) => isPickingMessage(a, o.id))).toHaveLength(1);
+      }
+    } finally {
+      await restore();
+    }
+  });
+
+  it("album delivered, 429 on the text: progress «photos.3» is kept — the next pass sends only the text (the album never twice)", async () => {
+    const t0 = nextDay();
+    const { o, restore } = await photoOrder(t0, ["OT-PH-BLK", "OT-GR-BLK", "OT-PH-WHT"], "d");
+    try {
+      const transport = new PhotoTransport();
+      transport.failMessage = (n) => (n === 1 ? new TelegramApiError({ code: "api_429", method: "sendMessage", retryAfter: 30 }) : null);
+      await send(env, "production", plus(t0, 3 * MIN_MS), transport);
+      expect(await rowFor(links.staff, o.id)).toMatchObject({ status: "pending", errorCode: "photos.3.rate_limited", attempts: 0 });
+      expect(albums(transport, STAFF_CHAT)).toHaveLength(1);
+      expect(transport.sent(STAFF_CHAT).some((a) => isPickingMessage(a, o.id))).toBe(false);
+      await send(env, "production", plus(t0, 10 * MIN_MS), transport);
+      expect((await rowFor(links.staff, o.id)).status).toBe("sent");
+      expect(albums(transport, STAFF_CHAT)).toHaveLength(1);
+      expect(photos(transport, STAFF_CHAT)).toHaveLength(0);
+      expect(transport.sent(STAFF_CHAT).filter((a) => isPickingMessage(a, o.id))).toHaveLength(1);
+    } finally {
+      await restore();
+    }
+  });
+
+  it("album refused, 429 on the second single photo: progress «photos.1.single» — the next pass continues one by one from photo 2 (no photo twice, no album retry)", async () => {
+    const t0 = nextDay();
+    const { o, restore } = await photoOrder(t0, ["OT-PH-BLK", "OT-GR-BLK", "OT-PH-WHT"], "e");
+    try {
+      const transport = new PhotoTransport();
+      transport.failAlbum = () => new TelegramApiError({ code: "api_400", method: "sendMediaGroup", description: "Bad Request: failed to get HTTP URL content" });
       transport.failPhoto = (_url, n) => (n === 2 ? new TelegramApiError({ code: "api_429", method: "sendPhoto", retryAfter: 30 }) : null);
       await send(env, "production", plus(t0, 3 * MIN_MS), transport);
-      const rowFor = async (linkId: string) => (await outbox(env, { linkId, kind: "picking_card" })).find((r) => r.dedupeKey === `picking:${o.id}`)!;
-      const first = await rowFor(links.staff);
-      const firstStaff2 = await rowFor(links.staff2);
-      // У кожному чаті одне фото пройшло, на другому — 429: рядок відкладено, спроба не витрачена.
-      for (const [row, chat] of [
-        [first, STAFF_CHAT],
-        [firstStaff2, STAFF2_CHAT],
+      for (const [linkId, chat] of [
+        [links.staff, STAFF_CHAT],
+        [links.staff2, STAFF2_CHAT],
       ] as const) {
-        expect(row).toMatchObject({ status: "pending", errorCode: "photos.1", attempts: 0 });
-        expect(transport.sent(chat).filter((a) => a.kind === "photo")).toHaveLength(1);
+        expect(await rowFor(linkId, o.id)).toMatchObject({ status: "pending", errorCode: "photos.1.single.rate_limited", attempts: 0 });
+        expect(photos(transport, chat)).toHaveLength(1);
         expect(transport.sent(chat).some((a) => isPickingMessage(a, o.id))).toBe(false);
       }
-
       transport.failPhoto = null;
       await send(env, "production", plus(t0, 10 * MIN_MS), transport);
       for (const [linkId, chat] of [
         [links.staff, STAFF_CHAT],
         [links.staff2, STAFF2_CHAT],
       ] as const) {
-        expect((await rowFor(linkId!)).status).toBe("sent");
-        const photos = transport.sent(chat).filter((a) => a.kind === "photo");
-        expect(photos).toHaveLength(3);
-        expect(new Set(photos.map((p) => (p.kind === "photo" ? p.url : ""))).size).toBe(3);
+        expect((await rowFor(linkId, o.id)).status).toBe("sent");
+        const shown = photos(transport, chat);
+        expect(shown).toHaveLength(3);
+        expect(new Set(shown.map((p) => (p.kind === "photo" ? p.url : ""))).size).toBe(3);
+        expect(albums(transport, chat)).toHaveLength(0);
         expect(transport.sent(chat).filter((a) => isPickingMessage(a, o.id))).toHaveLength(1);
       }
     } finally {
-      for (const [id, url] of saved) await env.handle.db.update(productVariants).set({ imageUrl: url }).where(eq(productVariants.id, id));
+      await restore();
     }
   });
 });

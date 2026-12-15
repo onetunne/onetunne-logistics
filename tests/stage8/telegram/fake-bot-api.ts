@@ -15,6 +15,9 @@
  *   «failed to get HTTP URL content»; тип не image/jpeg | image/png → 400 «wrong type of the web page content»
  *   (документація: «The target file must have the correct MIME type»; WebP / AVIF — без гарантій, тож відмова); не адреса
  *   → 400 «wrong file identifier/HTTP URL specified»; «hang» — сервер фото не відповідає (клієнт чекає до свого тайм-ауту);
+ *   sendPhoto файлом (multipart): до 10 МБ (документація sendPhoto), JPEG / PNG (інше — 400 «IMAGE_PROCESS_FAILED»);
+ * - sendMediaGroup: 2–10 фото за адресами — кожне так само, як sendPhoto; одне не завантажилось → увесь альбом 400 (нічого
+ *   не надіслано);
  * - заблокований користувачем чат → 403 «Forbidden: bot was blocked by the user»; inject() — довільна відмова (429 тощо);
  * - answerCallbackQuery: невідомий / уже відповідений / запізнілий запит → 400 «query is too old and response timeout
  *   expired or query ID is invalid» (вікно відповіді в документації не назване — тут callbackAnswerWindowMs, типово 15 с);
@@ -49,6 +52,8 @@ export interface FakeMessage {
   text: ParsedText | null;
   caption: ParsedText | null;
   photoUrl: string | null;
+  /** Фото, надіслане файлом (multipart): ім'я, тип, розмір. */
+  photoUpload: { name: string; type: string; size: number } | null;
   document: { name: string; type: string; size: number } | null;
   /** Inline-кнопки (як надіслано / відредаговано) або null. */
   inline: InlineRows | null;
@@ -95,6 +100,8 @@ export interface FakeBotApiOptions {
 export const FAKE_BOT_ID = 7000000001;
 /** URL-фото: до 5 МБ (документація sendPhoto / «Sending files»). */
 const PHOTO_URL_MAX_BYTES = 5 * 1024 * 1024;
+/** Фото файлом (multipart): до 10 МБ (документація sendPhoto: «The photo must be at most 10 MB in size»). */
+const PHOTO_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 /** sendDocument multipart: до 50 МБ. */
 const DOCUMENT_MAX_BYTES = 50 * 1024 * 1024;
 const DELETE_WINDOW_MS = 48 * 60 * 60 * 1000;
@@ -379,6 +386,7 @@ export class FakeBotApi {
       text: null,
       caption: null,
       photoUrl: null,
+      photoUpload: null,
       document: null,
       inline: null,
       forceReply: false,
@@ -439,10 +447,26 @@ export class FakeBotApi {
     return photo;
   }
 
+  /** Фото файлом (multipart): ім'я, тип і розмір (вміст підробка не розбирає). */
+  private uploadedPhoto(photo: unknown): { name: string; type: string; size: number } | null {
+    if (!photo || typeof photo !== "object") return null;
+    const f = photo as { name?: unknown; type?: unknown; size?: unknown };
+    if (typeof f.size !== "number") throw bad("fake: photo must be a URL, a file_id string or an uploaded file");
+    if (f.size > PHOTO_UPLOAD_MAX_BYTES) throw bad("fake: uploaded photo is larger than 10 MB");
+    const type = String(f.type ?? "").toLowerCase();
+    if (!PHOTO_MIME.has(type) || f.size === 0) throw bad("IMAGE_PROCESS_FAILED");
+    return { name: String(f.name ?? "photo"), type, size: f.size };
+  }
+
   private sendPhoto(p: Record<string, unknown>): unknown {
     const chatId = intParam(p, "chat_id");
     const caption = checkCaption(p.caption, p.parse_mode);
     const markup = this.markupFields(p.reply_markup);
+    const upload = this.uploadedPhoto(p.photo);
+    if (upload) {
+      const m = this.store(chatId, { kind: "photo", photoUpload: upload, caption, ...markup, protect: p.protect_content === true, silent: p.disable_notification === true });
+      return this.messageJson(m);
+    }
     const url = this.fetchPhoto(p.photo);
     if (url === HANG) return HANG;
     const m = this.store(chatId, { kind: "photo", photoUrl: url, caption, ...markup, protect: p.protect_content === true, silent: p.disable_notification === true });
@@ -567,4 +591,124 @@ export function shopifyCdnPhoto(url: string, accept: string): PhotoFetchResult {
   if (/image\/avif/i.test(accept)) return { status: 200, contentType: "image/avif" };
   if (/image\/webp/i.test(accept)) return { status: 200, contentType: "image/webp" };
   return { status: 200, contentType: "image/jpeg" };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// CDN Shopify для запасного шляху фото (сервер завантажує фото сам — photo-download.server.ts)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Відповідь CDN на запит сервера (усе — необов'язково; типово 200, тип за shopifyCdnPhoto і Accept запиту, 2 000 байт). */
+export interface CdnReply {
+  status?: number;
+  contentType?: string;
+  /** Розмір тіла, байти. */
+  size?: number;
+  /** Вміст: сигнатура заявленого типу (типово) або HTML-сторінка. */
+  content?: "image" | "html";
+  /** Чи надсилати Content-Length (типово так). */
+  contentLength?: boolean;
+  /** Заголовок Location (для 3xx). */
+  location?: string;
+  /** Заголовки приходять, тіло — ні (читання зупиняє лише тайм-аут клієнта). */
+  stallBody?: boolean;
+}
+/** Поведінка CDN для адреси: undefined — типова; "hang" — не відповідає; "network" — збій з'єднання. */
+export type CdnBehaviour = (url: URL, accept: string) => CdnReply | "hang" | "network" | undefined;
+
+export interface CdnRequest {
+  url: string;
+  host: string;
+  accept: string;
+  method: string;
+  redirect: string;
+}
+
+const CDN_CHUNK = 64 * 1024;
+const abortError = () => new DOMException("The operation was aborted.", "AbortError");
+
+function signatureOf(contentType: string): Uint8Array {
+  const type = contentType.split(";")[0]!.trim().toLowerCase();
+  if (type === "image/jpeg") return new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+  if (type === "image/png") return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (type === "image/webp") return new TextEncoder().encode("RIFF\u0000\u0000\u0000\u0000WEBP");
+  if (type === "image/avif") return new TextEncoder().encode("\u0000\u0000\u0000\u001cftypavif");
+  return new Uint8Array(0);
+}
+
+/** Тіло частинами по 64 КБ (генерується під час читання); скасування запиту зупиняє читання помилкою AbortError. */
+function cdnBody(head: Uint8Array, size: number, signal: AbortSignal | null, stall: boolean): ReadableStream<Uint8Array> {
+  let sent = 0;
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      signal?.addEventListener(
+        "abort",
+        () => {
+          try {
+            controller.error(abortError());
+          } catch {
+            // потік уже закрито
+          }
+        },
+        { once: true },
+      );
+    },
+    pull(controller) {
+      if (stall) return new Promise<void>(() => {});
+      if (sent >= size) {
+        controller.close();
+        return;
+      }
+      const n = Math.min(CDN_CHUNK, size - sent);
+      const chunk = new Uint8Array(n);
+      if (sent === 0) chunk.set(head.subarray(0, Math.min(head.length, n)));
+      sent += n;
+      controller.enqueue(chunk);
+    },
+  });
+}
+
+/**
+ * Підробка cdn.shopify.com для fetch сервера (TelegramTransport opts.photoFetch / downloadShopifyPhoto opts.fetch). Кожен
+ * запит записується (requests); запит до будь-якого іншого хоста — помилка підробки (і запис), тож тест бачить спробу SSRF.
+ */
+export class FakeShopifyCdn {
+  readonly requests: CdnRequest[] = [];
+  behaviour: CdnBehaviour | null;
+
+  constructor(behaviour: CdnBehaviour | null = null) {
+    this.behaviour = behaviour;
+  }
+
+  readonly fetch = async (raw: string, init?: RequestInit): Promise<Response> => {
+    const url = new URL(raw);
+    const accept = new Headers(init?.headers).get("accept") ?? "";
+    this.requests.push({ url: raw, host: url.host, accept, method: String(init?.method ?? "GET"), redirect: String(init?.redirect ?? "follow") });
+    if (url.hostname !== "cdn.shopify.com") throw new Error("fake CDN: the server must never download from another host");
+    const signal = init?.signal ?? null;
+    const reply = this.behaviour?.(url, accept) ?? {};
+    if (reply === "network") throw new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
+    if (reply === "hang") {
+      if (!signal) throw new Error("fake CDN: hanging request without an abort signal");
+      return new Promise<Response>((_resolve, reject) => {
+        if (signal.aborted) reject(abortError());
+        else signal.addEventListener("abort", () => reject(abortError()), { once: true });
+      });
+    }
+    const contentType = reply.contentType ?? shopifyCdnPhoto(url.href, accept).contentType;
+    const size = reply.size ?? 2_000;
+    const headers = new Headers({ "Content-Type": contentType });
+    if (reply.location) headers.set("Location", reply.location);
+    if (reply.contentLength !== false) headers.set("Content-Length", String(size));
+    const head = reply.content === "html" ? new TextEncoder().encode("<!doctype html><title>x</title>") : signatureOf(contentType);
+    return new Response(cdnBody(head, size, signal, reply.stallBody === true), { status: reply.status ?? 200, headers });
+  };
+
+  /** Хости, до яких сервер ходив. */
+  hosts(): string[] {
+    return [...new Set(this.requests.map((r) => r.host))];
+  }
+}
+
+export function createFakeShopifyCdn(behaviour: CdnBehaviour | null = null): FakeShopifyCdn {
+  return new FakeShopifyCdn(behaviour);
 }

@@ -143,6 +143,9 @@ const messages: MessageModule = {
     "telegramPage.notifyType.refund": "Повернення коштів покупцям",
     "telegramPage.notifyType.daily_finance_report": "Щоденний фінансовий звіт",
     "telegramPage.notifyType.system_error": "Критичні помилки й проблеми з API",
+    "telegramPage.notifyType.picking_card": "Картки комплектації нових замовлень",
+    "telegramPage.notifyType.problem_alert": "Проблемні замовлення (контроль доставки)",
+    "telegramPage.notifyType.daily_ops_report": "Щоденний короткий звіт",
     "telegramPage.notifyHelp.new_order": "Номер, країна й кількість товарів нового замовлення.",
     "telegramPage.notifyHelp.address_problem": "Перевірка знайшла в замовленні проблему з адресою чи телефоном.",
     "telegramPage.notifyHelp.waybill_error": "Перевізник відхилив накладну або результат створення невідомий.",
@@ -153,6 +156,10 @@ const messages: MessageModule = {
     "telegramPage.notifyHelp.refund": "Лише власнику: Shopify зафіксував повернення коштів.",
     "telegramPage.notifyHelp.daily_finance_report": "Лише власнику: оборот і прибуток за день у вибраний час.",
     "telegramPage.notifyHelp.system_error": "Лише власнику: фонове завдання не вдалося виконати або перевізник недоступний.",
+    "telegramPage.notifyHelp.picking_card":
+      "Нове оплачене замовлення до збору: фото й перелік товарів, комплектація, коробка й кнопка «Взяти в роботу». Замінює «Нові замовлення», якщо їх не ввімкнено окремо.",
+    "telegramPage.notifyHelp.problem_alert": "Лише власнику: одне зведення нових і погіршених проблем доставки й комплектації.",
+    "telegramPage.notifyHelp.daily_ops_report": "Лише власнику: щодня в час фінансового звіту — кількості замовлень, накладних і проблем, без сум.",
 
     // Правила бота (власник).
     "telegramPage.policy.title": "Правила бота",
@@ -412,6 +419,9 @@ const messages: MessageModule = {
     "telegramPage.notifyType.refund": "Customer refunds",
     "telegramPage.notifyType.daily_finance_report": "Daily finance report",
     "telegramPage.notifyType.system_error": "Critical errors and API problems",
+    "telegramPage.notifyType.picking_card": "Picking cards for new orders",
+    "telegramPage.notifyType.problem_alert": "Problem orders (delivery control)",
+    "telegramPage.notifyType.daily_ops_report": "Daily short report",
     "telegramPage.notifyHelp.new_order": "Number, country and item count of a new order.",
     "telegramPage.notifyHelp.address_problem": "The check found an address or phone problem in an order.",
     "telegramPage.notifyHelp.waybill_error": "The carrier rejected a waybill or the creation result is unknown.",
@@ -422,6 +432,10 @@ const messages: MessageModule = {
     "telegramPage.notifyHelp.refund": "Owner only: Shopify recorded a refund.",
     "telegramPage.notifyHelp.daily_finance_report": "Owner only: turnover and profit for the day at the chosen time.",
     "telegramPage.notifyHelp.system_error": "Owner only: a background job failed or the carrier is unavailable.",
+    "telegramPage.notifyHelp.picking_card":
+      "A new paid order to pick: item photos and list, kit, box and a “Take” button. Replaces “New orders” unless you turn those on separately.",
+    "telegramPage.notifyHelp.problem_alert": "Owner only: one summary of new and worsened delivery and picking problems.",
+    "telegramPage.notifyHelp.daily_ops_report": "Owner only: daily at the finance report time — counts of orders, waybills and problems, no amounts.",
 
     "telegramPage.policy.title": "Bot rules",
     "telegramPage.policy.description": "Owner only. Applies at once to all linked accounts.",

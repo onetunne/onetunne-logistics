@@ -8,7 +8,7 @@
  * «Інша проблема» (pk:prob → причина → коментар), коментар покупця (pk:note — лише on_request, захищено, «Приховати»);
  * відмова сервера без packing.perform; журнал без персональних даних.
  */
-import { and, eq, like } from "drizzle-orm";
+import { and, asc, eq, like } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { issueEvents, issues, messengerConfirmations, messengerJournal, messengerSimMessages, orderLineItems, orderPacking, orders, productVariants } from "~/db/schema";
 import { processInbound } from "~/modules/messenger/core.server";
@@ -160,7 +160,7 @@ describe("card → take → picked → packed (with confirmation)", () => {
 });
 
 describe("item photos in the chat (simulator)", () => {
-  it("«📷 Item photos» sends each https photo (cdn.shopify.com → width=800) with its caption, then the card again", async () => {
+  it("«📷 Item photos» sends the https photos as one album (cdn.shopify.com → width=800) with captions, then the card again", async () => {
     const id = await env.orderId("#1012");
     const card = await loadPickingCard(env.handle.db, id);
     const variantIds = await env.handle.db.select({ id: orderLineItems.variantId }).from(orderLineItems).where(eq(orderLineItems.orderId, id));
@@ -175,11 +175,15 @@ describe("item photos in the chat (simulator)", () => {
       const out = await staff.since(mark);
       const photos = out.filter((m) => m.kind === "photo");
       expect(photos).toHaveLength(card.items.length);
-      const raw = await env.handle.db.select().from(messengerSimMessages).where(eq(messengerSimMessages.address, "sim-pk-staff"));
-      const stored = raw.filter((r) => (r.payload as { kind?: string }).kind === "photo").map((r) => r.payload as { url: string | null; caption: string | null; silent: boolean });
+      const raw = await env.handle.db.select().from(messengerSimMessages).where(eq(messengerSimMessages.address, "sim-pk-staff")).orderBy(asc(messengerSimMessages.id));
+      const stored = raw
+        .filter((r) => (r.payload as { kind?: string }).kind === "photo")
+        .map((r) => r.payload as { url: string | null; caption: string | null; silent: boolean; album?: boolean });
       expect(stored.map((p) => new URL(p.url!).searchParams.get("width"))).toEqual(card.items.map(() => "800"));
       expect(stored[0]!.caption).toContain("OT-FK-X");
       expect(stored.every((p) => p.silent)).toBe(true);
+      // 2–10 фото — один альбом (sendMediaGroup): у симуляторі кожне фото позначено album.
+      expect(stored.map((p) => p.album ?? false)).toEqual(card.items.length > 1 ? card.items.map(() => true) : [false]);
       // Після фото — картка з кнопками (новим повідомленням).
       const after = out.filter((m) => m.kind === "message");
       expect(after.at(-1)!.html).toContain("#1012");

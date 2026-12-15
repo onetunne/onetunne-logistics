@@ -151,20 +151,36 @@ describe("pickingPhotoUrl (Telegram downloads the photo by URL itself)", () => {
   });
 
   // CDN Shopify обирає формат за Accept завантажувача (WebP / AVIF, якщо їх оголошено); Telegram гарантує лише JPEG.
-  // format=pjpg фіксує JPEG для JPEG-оригіналу (перевірено справжніми запитами до cdn.shopify.com); для PNG — не діє.
-  it("JPEG originals on cdn.shopify.com also get format=pjpg (JPEG whatever the fetcher's Accept); PNG / other hosts — no format; idempotent", () => {
+  // Документація Shopify (image_url, format): «Shopify can do only the following conversions: png to jpg, png to pjpg,
+  // jpg to pjpg» — тож format=pjpg просимо для JPEG- і PNG-оригіналів; WebP / GIF / інші хости — без format.
+  it("JPEG and PNG originals on cdn.shopify.com get width=800 and format=pjpg (documented jpg/png → pjpg); WebP / GIF / no extension — width only; other hosts untouched; idempotent", () => {
     expect(PICKING_PHOTO_JPEG_FORMAT).toBe("pjpg");
-    for (const raw of ["https://cdn.shopify.com/s/files/1/0000/0001/products/x.jpg?v=1700000000", "https://cdn.shopify.com/s/files/1/0000/0001/files/Y.JPEG", "https://cdn.shopify.com/x.jpg?format=webp"]) {
+    for (const raw of [
+      "https://cdn.shopify.com/s/files/1/0000/0001/products/x.jpg?v=1700000000",
+      "https://cdn.shopify.com/s/files/1/0000/0001/files/Y.JPEG",
+      "https://cdn.shopify.com/x.jpg?format=webp",
+      "https://cdn.shopify.com/s/files/1/0000/0001/files/p.png?v=2",
+      "https://cdn.shopify.com/s/files/1/0000/0001/files/P.PNG?width=4000&format=jpg",
+    ]) {
       const u = new URL(pickingPhotoUrl(raw)!);
-      expect([u.searchParams.get("width"), u.searchParams.getAll("format")], raw).toEqual(["800", ["pjpg"]]);
+      expect([u.searchParams.getAll("width"), u.searchParams.getAll("format")], raw).toEqual([["800"], ["pjpg"]]);
       expect(pickingPhotoUrl(u.href), raw).toBe(u.href);
     }
     expect(pickingPhotoUrl("https://cdn.shopify.com/s/files/1/0000/0001/products/x.jpg?v=1700000000")).toBe(
       "https://cdn.shopify.com/s/files/1/0000/0001/products/x.jpg?v=1700000000&width=800&format=pjpg",
     );
-    const png = new URL(pickingPhotoUrl("https://cdn.shopify.com/s/files/1/0000/0001/files/p.png?v=2")!);
-    expect([png.searchParams.get("width"), png.searchParams.get("format")]).toEqual(["800", null]);
-    expect(pickingPhotoUrl("https://images.example.invalid/p.jpg")).toBe("https://images.example.invalid/p.jpg");
+    expect(pickingPhotoUrl("https://cdn.shopify.com/s/files/1/0000/0001/files/p.png?v=2")).toBe(
+      "https://cdn.shopify.com/s/files/1/0000/0001/files/p.png?v=2&width=800&format=pjpg",
+    );
+    // WebP / GIF / AVIF / без розширення: перетворення в JPEG не задокументовано — лише width (формат лишається за CDN).
+    for (const raw of ["https://cdn.shopify.com/s/files/1/x.webp?v=3", "https://cdn.shopify.com/s/files/1/x.gif", "https://cdn.shopify.com/s/files/1/x.avif", "https://cdn.shopify.com/s/files/1/x"]) {
+      const u = new URL(pickingPhotoUrl(raw)!);
+      expect([u.searchParams.get("width"), u.searchParams.get("format")], raw).toEqual(["800", null]);
+    }
+    // Інші хости (зокрема схожі на CDN Shopify) — як є.
+    for (const raw of ["https://images.example.invalid/p.jpg", "https://images.example.invalid/p.png?x=1", "https://cdn.shopify.com.example.invalid/p.png", "https://shopify.com/p.jpg"]) {
+      expect(pickingPhotoUrl(raw), raw).toBe(raw);
+    }
   });
 
   it("not https, relative demo images, credentials, spaces / control characters, too long → null (caption only)", () => {

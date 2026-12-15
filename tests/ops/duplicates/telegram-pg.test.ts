@@ -5,9 +5,11 @@
  * (справжній Telegram не викликається).
  *
  * - два екземпляри одночасно: джерела → черга → відправник → кожна подія кожному чату РІВНО один раз;
- * - відправник загинув ПІСЛЯ того, як Telegram прийняв повідомлення, але ДО позначки «надіслано»: протягом оренди (5 хв)
- *   ніхто не надсилає повторно, після оренди — повтор (людина бачить повідомлення двічі: вікно «щонайменше один раз»);
- *   тайм-аут відповіді Telegram після прийняття — повтор через 30 с (те саме вікно);
+ * - відправник загинув ПІСЛЯ того, як Telegram прийняв повідомлення, але ДО позначки «надіслано» (inflight_at лишився):
+ *   протягом оренди (5 хв) ніхто не надсилає повторно; після оренди важливе повідомлення (action_result) — ОДИН повтор із
+ *   позначкою «🔁 Повторно», інформаційне (нові замовлення) — без повтору (skipped «uncertain»);
+ *   тайм-аут відповіді Telegram після прийняття — важливе повідомлення повторюється один раз через 30 с із тією самою
+ *   позначкою, інформаційне — не повторюється;
  * - той самий update_id двічі (повтор вебхука Telegram, обидва екземпляри) → одна обробка, друга — «duplicate» без дій;
  *   подвійне натискання кнопки (різні update_id) → одне виконання;
  * - два працівники одночасно «✋ Взяти в роботу» (два екземпляри) → один виконавець, другий бачить «Уже в роботі».
@@ -24,8 +26,10 @@ import type { JobRow } from "~/modules/jobs/queue.server";
 import { confirmationReply } from "~/modules/messenger/confirm.server";
 import { processInbound, type CoreDeps } from "~/modules/messenger/core.server";
 import { createMessengerJobHandlers, MESSENGER_JOB } from "~/modules/messenger/jobs.server";
+import { addressSha256 } from "~/modules/messenger/journal.server";
 import { OUTBOX_PACING, sendOutboxBatch, type SenderDeps } from "~/modules/messenger/notifications/sender.server";
 import { esc } from "~/modules/messenger/render";
+import { makeT } from "~/i18n";
 import { SIMULATOR_CAPS } from "~/modules/messenger/simulator/transport.server";
 import type { ActionDefinition, MessengerTransport, OutAction } from "~/modules/messenger/types";
 import type { ServiceContext } from "~/server/types";
@@ -110,7 +114,12 @@ describe.skipIf(!PG)("Telegram messages on PostgreSQL: no duplicates with two in
     for (let round = 0; round < 8 && (await pendingRows()) > 0; round++) {
       await Promise.all([a[MESSENGER_JOB.outbox]!.run(job), b[MESSENGER_JOB.outbox]!.run(job)]);
     }
-    const after = await env.handle.db.select().from(messengerOutbox);
+    // «Надгробки» «Нового замовлення» працівника з картками (skipped «superseded», без надсилання й журналу) — по одному
+    // на замовлення; решта рядків — надіслані.
+    const everything = await env.handle.db.select().from(messengerOutbox);
+    const tombstones = everything.filter((r) => r.status === "skipped" && r.errorCode === "superseded");
+    expect(tombstones.map((r) => [r.kind, r.linkId]).sort()).toEqual(created.map(() => ["new_order", staffLink]));
+    const after = everything.filter((r) => !tombstones.includes(r));
     expect(after.map((r) => r.status)).toEqual(after.map(() => "sent"));
     // Кожен рядок черги оброблено рівно один раз (один рядок журналу «ok» на рядок черги).
     const journal = await env.handle.db
@@ -140,20 +149,35 @@ describe.skipIf(!PG)("Telegram messages on PostgreSQL: no duplicates with two in
     }
   }, 120_000);
 
-  it("the sender dies AFTER Telegram accepted the message but before «sent» is saved: nobody resends during the 5-min lease, then ONE resend (at-least-once window)", async () => {
+  const RESENT = `${esc(makeT("uk")("bot.notify.msg.resent"))}\n\n`;
+
+  it("the sender dies AFTER Telegram accepted the message but before «sent» is saved: nobody resends during the 5-min lease; then a critical message (action_result) is resent ONCE with «🔁 Повторно», an informational one (new orders) is not resent", async () => {
     await env.handle.db.delete(messengerOutbox);
     const t0 = new Date(Date.now() + 60 * 60 * 1000);
     const operationId = randomUUID();
-    await env.handle.db.insert(messengerOutbox).values({
-      channel: "telegram",
-      linkId: ownerLink,
-      kind: "action_result",
-      dedupeKey: `bulk:${operationId}`,
-      payload: { operationId, bulkKind: "waybills.create", status: "completed", total: 1, done: 1, alreadyExists: 0, skipped: 0, failed: 0 },
-      status: "pending",
-      nextAttemptAt: t0,
-      createdAt: t0,
-    });
+    const orderId = randomUUID();
+    await env.handle.db.insert(messengerOutbox).values([
+      {
+        channel: "telegram",
+        linkId: ownerLink,
+        kind: "action_result",
+        dedupeKey: `bulk:${operationId}`,
+        payload: { operationId, bulkKind: "waybills.create", status: "completed", total: 1, done: 1, alreadyExists: 0, skipped: 0, failed: 0 },
+        status: "pending",
+        nextAttemptAt: t0,
+        createdAt: t0,
+      },
+      {
+        channel: "telegram",
+        linkId: ownerLink,
+        kind: "new_order",
+        dedupeKey: `new_order:${orderId}`,
+        payload: { orderId, orderNumber: "#F-DIE-1", country: "DE", items: 1, test: false },
+        status: "pending",
+        nextAttemptAt: t0,
+        createdAt: new Date(t0.getTime() + 1),
+      },
+    ]);
     const accepted: string[] = [];
     const record = (actions: readonly OutAction[]) => {
       for (const act of actions) if (act.kind === "message") accepted.push(act.html);
@@ -187,30 +211,57 @@ describe.skipIf(!PG)("Telegram messages on PostgreSQL: no duplicates with two in
         ms += d;
       },
     });
+    // Перший прохід: перше повідомлення пішло й «процес загинув» (друге — у тому самому проході, теж у оренді).
     void sendOutboxBatch(deps(env.handle.db, t0, dying));
     await waitFor(() => accepted.length === 1, 10_000, "Telegram accepted the message");
+    const inFlight = (await env.handle.db.select().from(messengerOutbox)).filter((r) => r.inflightAt !== null);
+    expect(inFlight.map((r) => r.kind)).toEqual(["action_result"]);
 
-    // Новий екземпляр одразу (і через 4 хв 59 с): рядок орендовано — нічого не захоплено, повтору немає.
+    // Новий екземпляр одразу (і через 4 хв 59 с): рядки орендовано — нічого не захоплено, повтору немає.
     for (const after of [1_000, OUTBOX_PACING.leaseMs - 1_000]) {
       const r = await sendOutboxBatch(deps(second.db, new Date(t0.getTime() + after), healthy));
       expect(r).toMatchObject({ claimed: 0, sent: 0 });
     }
     expect(accepted).toHaveLength(1);
-    // Після оренди — ОДИН повтор: людина бачить те саме повідомлення двічі (рядок не встиг стати «надіслано»).
+    // Після оренди — ОДИН повтор важливого повідомлення з позначкою; «нові замовлення» (не в польоті) — уперше.
     const r = await sendOutboxBatch(deps(second.db, new Date(t0.getTime() + OUTBOX_PACING.leaseMs + 1_000), healthy));
-    expect(r).toMatchObject({ claimed: 1, sent: 1 });
-    expect(accepted).toHaveLength(2);
-    expect(accepted[0]).toBe(accepted[1]);
+    expect(r).toMatchObject({ claimed: 2, sent: 2 });
+    expect(accepted).toHaveLength(3);
+    expect(accepted.filter((h) => h === `${RESENT}${accepted[0]}`)).toHaveLength(1);
+    expect(accepted.filter((h) => h.startsWith(RESENT))).toHaveLength(1);
     const r2 = await sendOutboxBatch(deps(second.db, new Date(t0.getTime() + 60 * 60 * 1000), healthy));
     expect(r2.claimed).toBe(0);
-    expect(accepted).toHaveLength(2);
+    expect(accepted).toHaveLength(3);
     const [row] = await env.handle.db.select().from(messengerOutbox).where(eq(messengerOutbox.dedupeKey, `bulk:${operationId}`));
-    expect(row).toMatchObject({ status: "sent", attempts: 1 });
+    expect(row).toMatchObject({ status: "sent", attempts: 1, inflightAt: null });
+
+    // Інформаційне повідомлення, що було «в польоті» під час падіння, після оренди не повторюється.
+    await env.handle.db.delete(messengerOutbox);
+    accepted.length = 0;
+    const t1 = new Date(t0.getTime() + 2 * 60 * 60 * 1000);
+    const orderId2 = randomUUID();
+    await env.handle.db.insert(messengerOutbox).values({
+      channel: "telegram",
+      linkId: ownerLink,
+      kind: "new_order",
+      dedupeKey: `new_order:${orderId2}`,
+      payload: { orderId: orderId2, orderNumber: "#F-DIE-2", country: "DE", items: 1, test: false },
+      status: "pending",
+      nextAttemptAt: t1,
+      createdAt: t1,
+    });
+    void sendOutboxBatch(deps(env.handle.db, t1, dying));
+    await waitFor(() => accepted.length === 1, 10_000, "Telegram accepted the informational message");
+    const r3 = await sendOutboxBatch(deps(second.db, new Date(t1.getTime() + OUTBOX_PACING.leaseMs + 1_000), healthy));
+    expect(r3).toMatchObject({ claimed: 1, sent: 0, skipped: 1 });
+    expect(accepted).toHaveLength(1);
+    const [info] = await env.handle.db.select().from(messengerOutbox).where(eq(messengerOutbox.dedupeKey, `new_order:${orderId2}`));
+    expect(info).toMatchObject({ status: "skipped", errorCode: "uncertain", inflightAt: null });
   });
 
-  it("Telegram times out AFTER accepting the message → retried in 30 s → the same message twice (documented at-least-once window)", async () => {
+  it("Telegram times out AFTER accepting the message → a critical message is retried once in 30 s with «🔁 Повторно»; an informational one is not retried", async () => {
     await env.handle.db.delete(messengerOutbox);
-    const t0 = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    const t0 = new Date(Date.now() + 5 * 60 * 60 * 1000);
     const operationId = randomUUID();
     await env.handle.db.insert(messengerOutbox).values({
       channel: "telegram",
@@ -222,15 +273,15 @@ describe.skipIf(!PG)("Telegram messages on PostgreSQL: no duplicates with two in
       nextAttemptAt: t0,
       createdAt: t0,
     });
-    const accepted: number[] = [];
-    let first = true;
+    const accepted: string[] = [];
+    let timeouts = 1;
     const flaky: MessengerTransport = {
       channel: "telegram",
       caps: SIMULATOR_CAPS,
       deliver: async (_address, actions) => {
-        accepted.push(actions.length);
-        if (first) {
-          first = false;
+        for (const act of actions) if (act.kind === "message") accepted.push(act.html);
+        if (timeouts > 0) {
+          timeouts -= 1;
           // Telegram прийняв, але відповідь не дійшла за requestTimeoutMs (10 с) — клієнт кидає тайм-аут.
           throw Object.assign(new Error("request timed out (test)"), { code: "timeout" });
         }
@@ -243,9 +294,28 @@ describe.skipIf(!PG)("Telegram messages on PostgreSQL: no duplicates with two in
     expect(await run(t0)).toMatchObject({ claimed: 1, sent: 0, deferred: 1 });
     expect(await run(new Date(t0.getTime() + 29_000))).toMatchObject({ claimed: 0 });
     expect(await run(new Date(t0.getTime() + 31_000))).toMatchObject({ claimed: 1, sent: 1 });
-    expect(accepted).toHaveLength(2);
+    expect(accepted).toEqual([accepted[0], `${RESENT}${accepted[0]}`]);
     const [row] = await env.handle.db.select().from(messengerOutbox).where(eq(messengerOutbox.dedupeKey, `bulk:${operationId}`));
     expect(row).toMatchObject({ status: "sent", attempts: 2 });
+
+    // Інформаційне: тайм-аут після прийняття → skipped «uncertain», без повтору.
+    const orderId = randomUUID();
+    const t1 = new Date(t0.getTime() + 60 * 60 * 1000);
+    await env.handle.db.insert(messengerOutbox).values({
+      channel: "telegram",
+      linkId: ownerLink,
+      kind: "new_order",
+      dedupeKey: `new_order:${orderId}`,
+      payload: { orderId, orderNumber: "#F-TO-1", country: "DE", items: 1, test: false },
+      status: "pending",
+      nextAttemptAt: t1,
+      createdAt: t1,
+    });
+    timeouts = 1;
+    accepted.length = 0;
+    expect(await run(t1)).toMatchObject({ claimed: 1, sent: 0, skipped: 1 });
+    expect(await run(new Date(t1.getTime() + 10 * 60 * 1000))).toMatchObject({ claimed: 0 });
+    expect(accepted).toHaveLength(1);
   });
 
   describe("inbound (webhook) on two instances", () => {
@@ -303,6 +373,32 @@ describe.skipIf(!PG)("Telegram messages on PostgreSQL: no duplicates with two in
       expect(executed).toEqual([1]);
       const rows = await env.handle.db.select().from(messengerJournal).where(eq(messengerJournal.updateId, 990_001));
       expect(rows).toHaveLength(1);
+    });
+
+    it("an update whose first handling died before it was recorded (stale, unfinished) reaches both instances at once → handled ONCE (CAS reclaim), the other answers «retry later»", async () => {
+      executed.length = 0;
+      const { data } = await confirmationFor(3);
+      time.advance(3_000);
+      const sender = { externalId: "700920101", label: "@fictional_owner", languageCode: "uk" };
+      const update = envelope(CHAT, ev.callback(data, null), { updateId: 990_003, sender });
+      // Перша спроба записала початок (beginJournal) і загинула 5 хв тому — Telegram повторює.
+      await env.handle.db.insert(messengerJournal).values({
+        channel: "telegram",
+        updateId: 990_003,
+        addressSha256: addressSha256("telegram", CHAT),
+        kind: "callback",
+        action: "none",
+        outcome: "error",
+        at: new Date(time.now().getTime() - 5 * 60_000),
+      });
+      const results = await Promise.all([processInbound(a, update), processInbound(b, update)]);
+      expect(results.filter((r) => r.retryLater === true)).toHaveLength(1);
+      expect(results.filter((r) => r.outcome === "ok")).toHaveLength(1);
+      expect(executed).toEqual([3]);
+      const [row] = await env.handle.db.select().from(messengerJournal).where(eq(messengerJournal.updateId, 990_003));
+      expect(row!.finishedAt).not.toBeNull();
+      expect(await processInbound(a, update)).toMatchObject({ outcome: "duplicate", actions: [] });
+      expect(executed).toEqual([3]);
     });
 
     it("the button pressed twice quickly (two updates, two instances) → one execution", async () => {

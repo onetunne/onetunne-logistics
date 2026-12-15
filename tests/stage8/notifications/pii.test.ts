@@ -133,8 +133,10 @@ describe("notifications carry no personal data (§5.6)", () => {
   it("no rendered notification contains any personal data, waybill / tracking number or carrier free text", async () => {
     const html = [...sentHtml(transport, OWNER_CHAT), ...sentHtml(transport, STAFF_CHAT)];
     const buttons = transport.sent().flatMap((a) => (a.kind === "message" && a.buttons ? a.buttons.flat().map((b) => `${b.text} ${b.callback ?? ""} ${b.url ?? ""}`) : []));
-    // Фото товарів (картка комплектації): підписи й адреси — теж лише каталог.
-    const photos = transport.sent().flatMap((a) => (a.kind === "photo" ? [a.caption ?? "", a.url] : []));
+    // Фото товарів (картка комплектації; окреме фото або альбом): підписи й адреси — теж лише каталог.
+    const photos = transport
+      .sent()
+      .flatMap((a) => (a.kind === "photo" ? [a.caption ?? "", a.url] : a.kind === "album" ? a.photos.flatMap((p) => [p.caption ?? "", p.url]) : []));
     const all = [...html, ...buttons, ...photos].join("\n");
     const leaks = (await forbidden()).filter((v) => all.includes(v) || all.includes(esc(v)));
     expect(leaks).toEqual([]);

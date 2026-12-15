@@ -7,6 +7,8 @@
  * за проксі (A1), точний текст «Відключити» (E2), попередження про звільнених працівників і повторне встановлення (A3), поле
  * часу без цифрової клавіатури (E15), тихі години (E21), без дубля в панелі коду (E17), власний рядок без «Вимкнути» й
  * інструкція BotFather лише власнику (E22), чесний текст про симулятор (E23).
+ * Стабілізація (пакет M): чат, що заблокував бота, — позначка в переліку власника з поясненням і банер «сповіщення
+ * призупинено» з причиною й тим, як відновити, у картці самого користувача (uk, en).
  * PGlite; TEST_DATABASE_URL — PostgreSQL.
  */
 import { createElement as h } from "react";
@@ -16,9 +18,10 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShellData } from "~/components/shell-types";
 import { messengerChannelState, messengerLinkCodes, messengerLinks, messengerOutbox, messengerSimMessages, settings } from "~/db/schema";
-import { DICTIONARIES } from "~/i18n";
+import { DICTIONARIES, makeT } from "~/i18n";
 import type { Locale } from "~/i18n/types";
 import { resetEnvCache } from "~/lib/env.server";
+import { markLinkBlocked } from "~/modules/messenger/links.server";
 import { SimulatorTransport } from "~/modules/messenger/simulator/transport.server";
 import type { RequestContext } from "~/server/types";
 import { createTestEnv, type TestEnv } from "../../helpers";
@@ -349,5 +352,36 @@ describe("final review fixes on the «Telegram» page", () => {
     expect(text).toContain(uk("telegramPage.demo.body"));
     expect(text).toContain("на справжньому Telegram ще не перевірено");
     expect(text).not.toContain("так само, як бот у Telegram");
+  });
+
+  it("blocked chat (the bot was blocked in Telegram): the owner's list marks the row and explains it; the user's own card says notifications are paused, why and how to resume (uk, en)", async () => {
+    const deps = makeDeps(env, { mode: "demo", transport: new RecordingTransport() });
+    await linkChat(deps, DEMO_OWNER, "800000081");
+    const staffLink = await linkChat(deps, DEMO_STAFF, "800000082");
+    const paused = (locale: Locale) => {
+      const t = makeT(locale);
+      return visible(t("telegramPage.my.chatBlocked", { reason: t("telegramPage.my.chatBlockedReason.bot_blocked") }));
+    };
+    // Нічого не заблоковано — ні позначки, ні пояснення, ні банера.
+    const clean = visible(await render(telegram, "telegram", { role: "owner", locale: "uk" }));
+    expect(clean).not.toContain(uk("telegramPage.links.statusBlocked"));
+    expect(clean).not.toContain(visible(uk("telegramPage.links.blockedHint")));
+    expect(visible(await render(telegram, "telegram", { role: "staff", locale: "uk" }))).not.toContain(paused("uk"));
+
+    expect(await markLinkBlocked(env.handle.db, staffLink, "bot_blocked", new Date())).toBe(true);
+    for (const [locale, d] of [
+      ["uk", uk],
+      ["en", en],
+    ] as const) {
+      const owner = visible(await render(telegram, "telegram", { role: "owner", locale }));
+      expect(owner, locale).toContain(d("telegramPage.links.statusBlocked"));
+      expect(owner, locale).toContain(visible(d("telegramPage.links.blockedHint")));
+      expect(owner, locale).not.toContain(paused(locale)); // власний чат власника доступний
+      expect(owner, locale).not.toMatch(RAW_KEY);
+      const staff = visible(await render(telegram, "telegram", { role: "staff", locale }));
+      expect(staff, locale).toContain(paused(locale));
+      expect(staff, locale).not.toContain(d("telegramPage.links.statusBlocked")); // переліку прив'язок у працівника немає
+      expect(staff, locale).not.toMatch(RAW_KEY);
+    }
   });
 });

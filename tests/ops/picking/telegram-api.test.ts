@@ -3,15 +3,19 @@
  * проходять через СПРАВЖНІЙ клієнт Bot API (createTelegramClient) і транспорт до суворої підробки Telegram
  * (tests/stage8/telegram/fake-bot-api.ts — правила документації Bot API 10.5, стан повідомлень, натискання кнопок, тексти
  * відмов справжнього Telegram). Робочий режим, вигаданий працівник і вигадані замовлення; справжні api.telegram.org і
- * cdn.shopify.com не викликаються (фото «завантажує» модель CDN Shopify з перевірених запитів — shopifyCdnPhoto).
+ * cdn.shopify.com не викликаються (фото «завантажує» модель CDN Shopify з перевірених запитів — shopifyCdnPhoto; запасне
+ * завантаження сервером — та сама модель, FakeShopifyCdn).
  *
  * Перевіряється:
- * - кожна позиція окремо (дублікати теж), фото на позицію (≤ 10), підпис ≤ 1024 і текст ≤ 4096 після розбору HTML,
- *   назви з «<», «&», «"» і емодзі, дуже довгі назви, позиція без фото, 1 / 12 / 30 позицій;
- * - фото JPEG з CDN Shopify — JPEG навіть тоді, коли завантажувач Telegram оголошує WebP / AVIF (format=pjpg);
+ * - кожна позиція окремо (дублікати теж), фото на позицію (≤ 10) одним альбомом (sendMediaGroup), підпис ≤ 1024 і текст
+ *   ≤ 4096 після розбору HTML, назви з «<», «&», «"» і емодзі, дуже довгі назви, позиція без фото, 1 / 12 / 30 позицій;
+ * - фото JPEG з CDN Shopify — JPEG навіть тоді, коли завантажувач Telegram оголошує WebP / AVIF (format=pjpg); PNG, який
+ *   CDN віддав завантажувачу як AVIF, — альбом не прийнято → фото по одному, цей PNG сервер завантажує з CDN (JPEG) і
+ *   надсилає файлом;
  * - відмови Telegram на фото (400 «wrong file identifier/HTTP URL specified», «failed to get HTTP URL content», «wrong type
- *   of the web page content», тайм-аут) не гублять картку: текст і кнопки доходять; 429 — відкладено без повтору фото;
- *   403 (бота заблоковано) — рядок завершено одразу, без решти фото й тексту;
+ *   of the web page content», тайм-аут) не гублять картку: текст і кнопки доходять; 429 — відкладено без повтору вже
+ *   надісланого; 403 (бота заблоковано) — рядок завершено одразу, чат позначено недоступним (решта — без запитів), будь-яке
+ *   повідомлення з чату знімає позначку;
  * - кнопки: на кожне натискання — answerCallbackQuery першим; «Взяти в роботу», «Зібрано», «Запаковано» (підтвердження),
  *   «Немає товару» (позиція → коментар ForceReply → «Без коментаря»), «Інша проблема» (причина → коментар-відповідь),
  *   «Коментар покупця» (protect_content + «Приховати»), «📷 Фото товарів» (фото, що не завантажилось, не губить копію картки);
@@ -20,8 +24,9 @@
  */
 import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { issueEvents, issues, orderLineItems, orderPacking } from "~/db/schema";
+import { issueEvents, issues, messengerLinks, orderLineItems, orderPacking } from "~/db/schema";
 import { createTelegramClient } from "~/integrations/telegram/client.server";
+import { PHOTO_DOWNLOAD_ACCEPT } from "~/integrations/telegram/photo-download.server";
 import { logger } from "~/lib/logger.server";
 import { processInbound, type CoreDeps } from "~/modules/messenger/core.server";
 import type { InboundResult } from "~/modules/messenger/types";
@@ -30,7 +35,7 @@ import { parseTelegramUpdate } from "~/modules/telegram/webhook.server";
 import { createTestEnv, type TestEnv } from "../../helpers";
 import { OWNER_IDS, SHOP_STAFF, STAFF_SUB, addStaff, linkChat, makeDeps, setPolicy } from "../../stage8/core/helpers";
 import { MIN_MS, insertOrder, nextDay, outbox, pass, plus, resetNotify, send } from "../../stage8/notifications/helpers";
-import { createFakeBotApi, shopifyCdnPhoto, type FakeApiCall, type FakeBotApi, type FakeMessage } from "../../stage8/telegram/fake-bot-api";
+import { createFakeBotApi, createFakeShopifyCdn, shopifyCdnPhoto, type FakeApiCall, type FakeBotApi, type FakeMessage, type FakeShopifyCdn } from "../../stage8/telegram/fake-bot-api";
 import { TOKEN, forbidRealFetch } from "../../stage8/telegram/helpers";
 
 const CHAT = 700_600_002;
@@ -44,8 +49,10 @@ const WORKER = `Fictional staff ${STAFF_SUB}`;
 
 let env: TestEnv;
 let api: FakeBotApi;
+let cdn: FakeShopifyCdn;
 let deps: CoreDeps;
 let transport: TelegramTransport;
+let staffLink = "";
 let nowMs = Date.now();
 
 const defaultPhotos = (url: string) => shopifyCdnPhoto(url, FETCHER_ACCEPT);
@@ -55,9 +62,10 @@ beforeAll(async () => {
   await setPolicy(env, { personalData: "on_request", allowStaff: true });
   await addStaff(env, STAFF_SUB);
   api = createFakeBotApi({ now: () => nowMs, photoSource: defaultPhotos });
-  transport = new TelegramTransport(createTelegramClient(TOKEN, { fetch: api.fetch, timeoutMs: 100 }), { sleep: async () => {} });
+  cdn = createFakeShopifyCdn();
+  transport = new TelegramTransport(createTelegramClient(TOKEN, { fetch: api.fetch, timeoutMs: 100 }), { sleep: async () => {}, photoFetch: cdn.fetch });
   deps = makeDeps(env, { mode: "production", transport, now: () => new Date(nowMs), ownerIds: OWNER_IDS });
-  await linkChat(deps, SHOP_STAFF, ADDRESS);
+  staffLink = await linkChat(deps, SHOP_STAFF, ADDRESS);
 }, 180_000);
 afterAll(async () => {
   await env?.close();
@@ -67,8 +75,11 @@ beforeEach(async () => {
   await resetNotify(env);
   api.photoSource = defaultPhotos;
   api.inject("sendPhoto", null);
+  api.inject("sendMediaGroup", null);
   api.inject("sendMessage", null);
   api.unblock(CHAT);
+  cdn.behaviour = null;
+  cdn.requests.length = 0;
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -201,7 +212,7 @@ describe("picking card delivery through the Bot API", () => {
     expect((await cardRow(o.id)).status).toBe("sent");
   });
 
-  it("12 items: each item on its own line (duplicates too), ≤ 10 photos, a 500-character title clipped, no-photo item listed; a PNG photo served as AVIF is refused by Telegram and only that photo is lost", async () => {
+  it("12 items: each item on its own line (duplicates too), ≤ 10 photos in one album attempt, a 500-character title clipped, no-photo item listed; a PNG served to Telegram as AVIF makes it refuse the album → photos one by one, and that PNG is downloaded from the CDN as JPEG and uploaded — no photo lost", async () => {
     const long = `Дуже довга назва товару ${"<&> ".repeat(120)}`.slice(0, 500);
     const lines: Line[] = [
       { title: long, variant: "Варіант ".repeat(30), sku: "OT-LONG", image: jpg("long") },
@@ -215,11 +226,20 @@ describe("picking card delivery through the Bot API", () => {
     const warn = vi.spyOn(logger, "warn");
     const { sent, calls } = await deliver(o);
 
+    const album = calls.filter((c) => c.method === "sendMediaGroup");
+    expect(album).toHaveLength(1);
+    expect((album[0]!.params.media as unknown[]).length).toBe(10); // 11 позицій із фото — не більше 10
+    expect(album[0]!.params.disable_notification).toBe(true);
+    expect(failed(calls)).toEqual(["sendMediaGroup: Bad Request: wrong type of the web page content", "sendPhoto: Bad Request: wrong type of the web page content"]);
     const photoCalls = calls.filter((c) => c.method === "sendPhoto");
-    expect(photoCalls).toHaveLength(10); // 11 позицій із фото — надсилається не більше 10
-    expect(failed(calls)).toEqual(["sendPhoto: Bad Request: wrong type of the web page content"]);
+    expect(photoCalls).toHaveLength(11); // 10 адрес + 1 файл (PNG)
     expect(String(photoCalls[3]!.params.photo)).toContain("fictional.png");
-    expect(sent.filter((m) => m.kind === "photo")).toHaveLength(9);
+    expect(photoCalls[4]!.params.photo).toMatchObject({ name: "photo.jpg", type: "image/jpeg" });
+    const shownPhotos = sent.filter((m) => m.kind === "photo");
+    expect(shownPhotos).toHaveLength(10);
+    expect(shownPhotos[3]!.photoUpload).toMatchObject({ type: "image/jpeg" });
+    expect(shown(shownPhotos[3]!)).toContain("PNG-фото");
+    expect(cdn.requests.map((r) => [r.host, new URL(r.url).pathname, r.accept])).toEqual([["cdn.shopify.com", "/s/files/1/0000/0001/files/fictional.png", PHOTO_DOWNLOAD_ACCEPT]]);
     const card = sent.at(-1)!;
     expect(card.kind).toBe("text");
     const text = shown(card);
@@ -229,7 +249,7 @@ describe("picking card delivery through the Bot API", () => {
     expect(text).toContain("4. Без фото & без варіанта — × 1");
     expect(text.split("\n").find((l) => l.startsWith("1. "))!.length).toBeLessThan(250);
     expect(api.buttons(card).map(([, d]) => d)).toEqual([`pk:take:${o.id}`, `pk:c:${o.id}`]);
-    for (const m of sent.filter((x) => x.kind === "photo")) expect(m.caption!.text.length).toBeLessThanOrEqual(1024);
+    for (const m of shownPhotos) expect(m.caption!.text.length).toBeLessThanOrEqual(1024);
     expect((await cardRow(o.id)).status).toBe("sent");
     expect(JSON.stringify(warn.mock.calls)).not.toMatch(/cdn\.shopify\.com|fictional/);
   });
@@ -250,7 +270,7 @@ describe("picking card delivery through the Bot API", () => {
     expect(api.unansweredQueries()).toEqual([]);
   });
 
-  it("photo failures on real Telegram (wrong file identifier, failed to get HTTP URL content, wrong type of the web page content, timeout) never lose the card: text and buttons still arrive", async () => {
+  it("photo failures on real Telegram (wrong file identifier, failed to get HTTP URL content, wrong type of the web page content, timeout) never lose the card: the album falls back to single photos, the CDN copy is uploaded where it exists, text and buttons still arrive", async () => {
     const o = await newOrder([
       { title: "A", sku: "OT-A", image: jpg("a-file-id-refused") },
       { title: "B", sku: "OT-B", image: jpg("b-not-found") },
@@ -264,42 +284,82 @@ describe("picking card delivery through the Bot API", () => {
       if (url.includes("d-slow")) return "hang";
       return defaultPhotos(url);
     };
+    // Те саме бачить і сервер, коли завантажує фото сам (B — 404, C — сторінка HTML; A — справжній JPEG).
+    cdn.behaviour = (url) => {
+      if (url.pathname.includes("b-not-found")) return { status: 404, contentType: "text/html", content: "html" };
+      if (url.pathname.includes("c-html-page")) return { contentType: "text/html", content: "html" };
+      return undefined;
+    };
     api.inject("sendPhoto", (p) => (String(p.photo).includes("a-file-id-refused") ? { errorCode: 400, description: "Bad Request: wrong file identifier/HTTP URL specified" } : undefined));
     const warn = vi.spyOn(logger, "warn");
     const { sent, calls } = await deliver(o);
     expect(failed(calls)).toEqual([
+      "sendMediaGroup: Bad Request: failed to get HTTP URL content",
       "sendPhoto: Bad Request: wrong file identifier/HTTP URL specified",
       "sendPhoto: Bad Request: failed to get HTTP URL content",
       "sendPhoto: Bad Request: wrong type of the web page content",
       "sendPhoto: fake: no response (client timeout)",
     ]);
-    expect(sent.map((m) => m.kind)).toEqual(["photo", "text"]);
-    expect(shown(sent[0]!)).toContain("E");
-    expect(api.buttons(sent[1]!).map(([t]) => t)).toEqual(["✋ Взяти в роботу", "📋 Відкрити"]);
+    expect(sent.map((m) => m.kind)).toEqual(["photo", "photo", "text"]);
+    expect(shown(sent[0]!)).toContain("A");
+    expect(sent[0]!.photoUpload).toMatchObject({ type: "image/jpeg" });
+    expect(shown(sent[1]!)).toContain("E");
+    // Сервер ходив лише на CDN Shopify і лише по фото, які Telegram відхилив (не по фото з тайм-аутом).
+    expect(cdn.hosts()).toEqual(["cdn.shopify.com"]);
+    expect(cdn.requests.map((r) => new URL(r.url).pathname.split("/").at(-1))).toEqual(["a-file-id-refused.jpg", "b-not-found.jpg", "c-html-page.jpg"]);
+    expect(api.buttons(sent[2]!).map(([t]) => t)).toEqual(["✋ Взяти в роботу", "📋 Відкрити"]);
     expect((await cardRow(o.id)).status).toBe("sent");
     expect(JSON.stringify(warn.mock.calls)).not.toMatch(/cdn\.shopify\.com|a-file-id|wrong file|HTTP URL/);
   });
 
-  it("429 on a photo (retry_after 30 s): the row waits with its photo progress; the next pass sends the remaining photos once, then the card", async () => {
+  it("429 (retry_after 30 s) on the album, then on the text: each time the row waits with its progress; the album is shown once, then the card once", async () => {
     const o = await newOrder(["p1", "p2", "p3"].map((n): Line => ({ title: n, image: jpg(n) })));
-    api.inject("sendPhoto", (_p, n) => (n === 2 ? { errorCode: 429, description: "Too Many Requests: retry after 30", parameters: { retry_after: 30 } } : undefined));
+    api.inject("sendMediaGroup", (_p, n) => (n === 1 ? { errorCode: 429, description: "Too Many Requests: retry after 30", parameters: { retry_after: 30 } } : undefined));
+    api.inject("sendMessage", (_p, n) => (n === 1 ? { errorCode: 429, description: "Too Many Requests: retry after 30", parameters: { retry_after: 30 } } : undefined));
     const first = await deliver(o);
-    expect(methods(first.calls)).toEqual(["sendPhoto", "sendPhoto"]);
-    expect(await cardRow(o.id)).toMatchObject({ status: "pending", errorCode: "photos.1" });
-    api.inject("sendPhoto", null);
+    expect(methods(first.calls)).toEqual(["sendMediaGroup"]);
+    expect(await cardRow(o.id)).toMatchObject({ status: "pending", errorCode: "rate_limited", attempts: 0 });
     const second = await deliver(o, 10);
-    expect(methods(second.calls)).toEqual(["sendPhoto", "sendPhoto", "sendMessage"]);
-    const urls = [...first.sent, ...second.sent].filter((m) => m.kind === "photo").map((m) => new URL(m.photoUrl!).pathname);
-    expect(urls).toEqual(["p1", "p2", "p3"].map((n) => `/s/files/1/0000/0001/files/${n}.jpg`));
-    expect((await cardRow(o.id)).status).toBe("sent");
+    expect(methods(second.calls)).toEqual(["sendMediaGroup", "sendMessage"]);
+    expect(await cardRow(o.id)).toMatchObject({ status: "pending", errorCode: "photos.3.rate_limited", attempts: 0 });
+    const third = await deliver(o, 20);
+    expect(methods(third.calls)).toEqual(["sendMessage"]);
+    const all = [...first.sent, ...second.sent, ...third.sent];
+    expect(all.filter((m) => m.kind === "photo").map((m) => new URL(m.photoUrl!).pathname)).toEqual(["p1", "p2", "p3"].map((n) => `/s/files/1/0000/0001/files/${n}.jpg`));
+    expect(all.filter((m) => m.kind === "text")).toHaveLength(1);
+    expect(await cardRow(o.id)).toMatchObject({ status: "sent", attempts: 1, inflightAt: null });
   });
 
-  it("403 (the worker blocked the bot): the row fails at once — no further photos, no text", async () => {
+  it("403 (the worker blocked the bot): the row fails at once (no further photos, no text), the chat is marked unavailable and later cards are not even queued; any message from the chat lifts it", async () => {
     const o = await newOrder(["b1", "b2", "b3"].map((n): Line => ({ title: n, image: jpg(n) })));
     api.block(CHAT);
     const { calls } = await deliver(o);
-    expect(failed(calls)).toEqual(["sendPhoto: Forbidden: bot was blocked by the user"]);
-    expect(await cardRow(o.id)).toMatchObject({ status: "failed", errorCode: "api_403" });
+    expect(failed(calls)).toEqual(["sendMediaGroup: Forbidden: bot was blocked by the user"]);
+    expect(await cardRow(o.id)).toMatchObject({ status: "failed", errorCode: "bot_blocked" });
+    const [link] = await env.handle.db.select().from(messengerLinks).where(eq(messengerLinks.id, staffLink));
+    expect(link).toMatchObject({ blockedCode: "bot_blocked", status: "active" });
+    expect(link!.blockedAt).not.toBeNull();
+
+    // Нове замовлення, поки чат недоступний: картки в черзі немає (жодного запиту до Telegram).
+    const t1 = nextDay();
+    nowMs = t1.getTime();
+    await pass(env, "production", t1);
+    const o2 = await insertOrder(env, { createdAt: plus(t1, MIN_MS), items: 1 });
+    await pass(env, "production", plus(t1, 2 * MIN_MS));
+    expect((await outbox(env, { kind: "picking_card" })).some((r) => r.dedupeKey === `picking:${o2.id}`)).toBe(false);
+
+    // Працівник розблокував бота й написав — позначку знято; наступна картка доходить.
+    api.unblock(CHAT);
+    nowMs += 2_000;
+    const hello = await processInbound(deps, parseTelegramUpdate(api.userText(CHAT, "/help"), new Date(nowMs))!);
+    expect(hello.outcome).not.toBe("duplicate");
+    const [after] = await env.handle.db.select().from(messengerLinks).where(eq(messengerLinks.id, staffLink));
+    expect([after!.blockedAt, after!.blockedCode]).toEqual([null, null]);
+    const o3 = await newOrder([{ title: "Після розблокування", sku: "OT-UB", image: jpg("ub") }]);
+    const { sent } = await deliver(o3);
+    // (Інші сповіщення того самого проходу — напр. «⏰ Затримка доставки» попередніх замовлень — поза перевіркою.)
+    expect(sent.filter((m) => m.kind === "photo" || shown(m).includes(o3.number)).map((m) => m.kind)).toEqual(["photo", "text"]);
+    expect((await cardRow(o3.id)).status).toBe("sent");
   });
 });
 
@@ -344,15 +404,25 @@ describe("worker buttons on the picking card (Telegram semantics)", () => {
     expect(failed(picked.calls)).toEqual([]);
     expect(shown(api.message(CHAT, card.messageId)!)).toContain(`✔️ Зібрано: ${WORKER}, `);
 
-    // «📷 Фото товарів»: перше фото Telegram не прийняв — друге фото й копія картки з кнопками все одно доходять.
+    // «📷 Фото товарів» — той самий шлях, що й картка: альбом (тихо). Telegram не прийняв альбом через перше фото →
+    // фото по одному: перше — файлом з CDN Shopify, друге — за адресою; копія картки з кнопками доходить.
+    api.inject("sendMediaGroup", (_p, n) => (n === 1 ? { errorCode: 400, description: "Bad Request: wrong file identifier/HTTP URL specified" } : undefined));
     api.inject("sendPhoto", (_p, n) => (n === 1 ? { errorCode: 400, description: "Bad Request: wrong file identifier/HTTP URL specified" } : undefined));
     const photos = await press("📷 Фото товарів", o.id);
-    expect(methods(photos.calls)).toEqual(["answerCallbackQuery", "sendPhoto", "sendPhoto", "sendMessage"]);
-    expect(failed(photos.calls)).toEqual(["sendPhoto: Bad Request: wrong file identifier/HTTP URL specified"]);
-    expect(photos.sent.map((m) => m.kind)).toEqual(["photo", "text"]);
-    const copy = photos.sent[1]!;
+    expect(methods(photos.calls)).toEqual(["answerCallbackQuery", "sendMediaGroup", "sendPhoto", "sendPhoto", "sendPhoto", "sendMessage"]);
+    expect(failed(photos.calls)).toEqual(["sendMediaGroup: Bad Request: wrong file identifier/HTTP URL specified", "sendPhoto: Bad Request: wrong file identifier/HTTP URL specified"]);
+    expect(photos.sent.map((m) => m.kind)).toEqual(["photo", "photo", "text"]);
+    expect(photos.sent.slice(0, 2).every((m) => m.silent)).toBe(true);
+    expect(photos.sent[0]!.photoUpload).toMatchObject({ type: "image/jpeg" });
+    const copy = photos.sent[2]!;
     expect(api.buttons(copy).map(([t]) => t)).toEqual(expect.arrayContaining(["📦 Запаковано", "📷 Фото товарів"]));
     api.inject("sendPhoto", null);
+    api.inject("sendMediaGroup", null);
+
+    // Без відмов — один альбом і копія картки.
+    const again = await press("📷 Фото товарів", o.id);
+    expect(methods(again.calls)).toEqual(["answerCallbackQuery", "sendMediaGroup", "sendMessage"]);
+    expect(again.sent.map((m) => m.kind)).toEqual(["photo", "photo", "text"]);
 
     // Коментар покупця: окреме захищене повідомлення з «🙈 Приховати» → видалення.
     const note = await press("💬 Коментар покупця", o.id);
@@ -365,7 +435,7 @@ describe("worker buttons on the picking card (Telegram semantics)", () => {
 
     // «Запаковано» → підтвердження (нове повідомлення) → «✅ Підтвердити» → результат редагує повідомлення підтвердження.
     const pack = await press("📦 Запаковано", o.id);
-    expect(pack.message.messageId).toBe(copy.messageId); // найновіша картка — копія під фото
+    expect(pack.message.messageId).toBe(again.sent[2]!.messageId); // найновіша картка — копія під фото
     expect(methods(pack.calls)).toEqual(["answerCallbackQuery", "sendMessage"]);
     const confirm = pack.sent[0]!;
     expect(shown(confirm)).toContain(`📦 Запакувати замовлення ${o.number}?`);
