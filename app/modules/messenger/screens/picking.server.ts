@@ -9,7 +9,8 @@
  * - pk:c:<id>[:ph] — картка: товари (назва, варіант, артикул, кількість), комплектація, коробка, примітки й живий стан
  *   (хто взяв / зібрав / запакував — час за Києвом) з кнопками за станом: не взято — «Взяти»; узято мною — «Зібрано»,
  *   «Запаковано», «Немає товару», «Інша проблема», «Відмовитися»; запаковано — «✅ Запаковано <ім'я> <час>» без дій.
- *   «ph» — надіслати фото товарів (і картку під ними).
+ *   «ph» — надіслати фото товарів (і картку під ними): альбом 2–10 фото (одне — окремим фото) без звуку, тим самим шляхом,
+ *   що й картка-сповіщення (транспорт: відмова альбому → окремі фото із запасним завантаженням з CDN Shopify).
  * - pk:take:<id>[:o] — узяти (o — власник перехоплює в іншого працівника); друге натискання іншого працівника — «Уже в
  *   роботі: <ім'я>, <час>». pk:rel — відмовитися (у чергу). pk:pick — «Зібрано» (повтор нічого не змінює).
  * - pk:pack:<id> → підтвердження picking.pack (messenger_confirmations: списання матеріалів і зміна стану) → packPicking.
@@ -18,8 +19,15 @@
  * - pk:note:<id> — коментар покупця (персональні дані): лише telegram.personalData = on_request, новим повідомленням із
  *   protect і «🙈 Приховати»; off — відмова з поясненням.
  * Будь-яка кнопка розділу скасовує незавершене введення коментаря (ядро скасовує лише для інших розділів).
+ *
+ * Повторна обробка того самого оновлення (збій процесу посеред обробки — ядро обробляє повторну доставку знову):
+ * «Взяти» / «Зібрано» / «Запаковано» — ідемпотентні сервіси (already_mine / already_picked / already_packed;
+ * «Запаковано» — через підтвердження, повтор якого виконує ту саму дію знову лише після збою — confirm.server.ts); «Немає
+ * товару» / «Інша проблема» — retrySince (BotRequest.redelivered): запис попередньої спроби не дублюється; коментар
+ * (стан розмови) — проблема й очищення стану в ОДНІЙ транзакції (reportWithComment): або обидва, або жодне.
  */
 import { z } from "zod";
+import type { Db } from "~/db/client.server";
 import { requirePermission } from "~/domain/permissions";
 import { isShipped } from "~/domain/order-status";
 import { isPickingProblemReason, MAX_PICKING_NOTE_LENGTH, PICKING_PROBLEM_REASONS, type PickingProblemReason } from "~/modules/packing/constants";
@@ -248,12 +256,9 @@ async function cardScreen(req: BotRequest, args: readonly string[]): Promise<Bot
   const photos = payload ? pickingPhotos(req.t, payload.items) : [];
   if (photos.length === 0) return { actions: [toast(req.t("bot.picking.toast.noPhotos"))], journal: note("pk.ph", "ok", orderTarget(orderId)) };
   const rows = fitButtonRows(pickingCardButtons(req, c, s), req.caps);
+  const album: OutAction = { kind: "album", photos: photos.map((p) => ({ url: p.url, caption: p.caption })), silent: true };
   return {
-    actions: [
-      toast(req.t("bot.picking.toast.photos")),
-      ...photos.map((p): OutAction => ({ kind: "photo", url: p.url, caption: p.caption, silent: true })),
-      { kind: "message", html: pickingCardHtml(req, c, s), buttons: rows },
-    ],
+    actions: [toast(req.t("bot.picking.toast.photos")), album, { kind: "message", html: pickingCardHtml(req, c, s), buttons: rows }],
     journal: note("pk.ph", "ok", orderTarget(orderId)),
   };
 }
@@ -423,7 +428,7 @@ const itemLabel = (item: Pick<PickingCard["items"][number], "title" | "variant">
 
 async function reportMissing(req: BotRequest, orderId: string, lineId: string | null, comment: string | null): Promise<string> {
   const t = req.t;
-  const r = await reportPickingMissing(req.ctx, orderId, { lineId, note: comment, via: "telegram" });
+  const r = await reportPickingMissing(req.ctx, orderId, { lineId, note: comment, via: "telegram", retrySince: req.redelivered?.since ?? null });
   const c = await loadPickingCard(req.ctx.db, orderId);
   const item = lineId ? c.items.find((i) => i.lineId === lineId) : null;
   const base = item ? t("bot.picking.missing.done", { item: itemLabel(item) }) : t("bot.picking.missing.doneAny");
@@ -432,7 +437,7 @@ async function reportMissing(req: BotRequest, orderId: string, lineId: string | 
 
 async function reportProblem(req: BotRequest, orderId: string, reason: PickingProblemReason, comment: string | null): Promise<string> {
   const t = req.t;
-  const r = await reportPickingProblem(req.ctx, orderId, { reason, note: comment, via: "telegram" });
+  const r = await reportPickingProblem(req.ctx, orderId, { reason, note: comment, via: "telegram", retrySince: req.redelivered?.since ?? null });
   const c = await loadPickingCard(req.ctx.db, orderId);
   const base = t("bot.picking.problem.done", { reason: t(`bot.picking.reason.${reason}`) });
   return card(t("bot.picking.problem.title", { order: c.orderNumber }), [reportedText(req, base, r, comment !== null && comment.trim() !== "")]);
@@ -497,6 +502,25 @@ async function problem(req: BotRequest, args: readonly string[]): Promise<BotRep
   return commentPrompt(req, title, t("bot.picking.problem.chosen", { reason: t(`bot.picking.reason.${reason}`) }), route(V.problem, orderId, reason, "n"), orderId);
 }
 
+/**
+ * Проблема з коментарем і очищення стану розмови — в ОДНІЙ транзакції (сервіс — у вкладеній, savepoint): збій процесу
+ * посеред обробки не губить коментар (повторна доставка того самого оновлення знову бачить стан) і не дублює його (після
+ * фіксації стану вже немає). Відмова сервісу (стан замовлення тощо) стан однаково очищує — працівник не застрягає в
+ * кроці коментаря.
+ */
+async function reportWithComment(req: BotRequest, report: (scoped: BotRequest) => Promise<string>): Promise<string> {
+  try {
+    return await req.ctx.db.transaction(async (tx) => {
+      const scoped: BotRequest = { ...req, ctx: { ...req.ctx, db: tx as unknown as Db } };
+      await clearStateFor(scoped);
+      return report(scoped);
+    });
+  } catch (e) {
+    await clearStateFor(req);
+    throw e;
+  }
+}
+
 /** Коментар (текст) для кроку «miss» / «prob» → проблема з коментарем. */
 async function onStateInput(req: BotRequest, state: ConversationState, text: string): Promise<BotReply> {
   const t = req.t;
@@ -511,15 +535,13 @@ async function onStateInput(req: BotRequest, state: ConversationState, text: str
   if (state.step === "miss") {
     const lineId = state.data.lineId;
     if (lineId !== null && (typeof lineId !== "string" || !uuidArg(lineId))) return stale();
-    await clearStateFor(req);
-    const html = await reportMissing(req, orderId, lineId, comment);
+    const html = await reportWithComment(req, (scoped) => reportMissing(scoped, orderId, lineId, comment));
     return messageReply(html, note("pk.input", "ok", orderTarget(orderId)), { buttons });
   }
   if (state.step === "prob") {
     const reason = state.data.reason;
     if (!isPickingProblemReason(reason)) return stale();
-    await clearStateFor(req);
-    const html = await reportProblem(req, orderId, reason, comment);
+    const html = await reportWithComment(req, (scoped) => reportProblem(scoped, orderId, reason, comment));
     return messageReply(html, note("pk.input", "ok", orderTarget(orderId)), { buttons });
   }
   return stale();

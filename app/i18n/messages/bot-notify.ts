@@ -51,6 +51,7 @@ const messages: MessageModule = {
     "bot.notify.type.daily_ops_report": "Щоденний короткий звіт",
 
     "bot.notify.msg.more": "… та ще {count}",
+    "bot.notify.msg.resent": "🔁 Повторно: це повідомлення могло вже надійти.",
     "bot.notify.msg.new_order.one": "🆕 Нове замовлення",
     "bot.notify.msg.new_order.many": "🆕 Нові замовлення: {count}",
     "bot.notify.msg.new_order.line":
@@ -159,6 +160,7 @@ const messages: MessageModule = {
     "bot.notify.type.daily_ops_report": "Daily short report",
 
     "bot.notify.msg.more": "… and {count} more",
+    "bot.notify.msg.resent": "🔁 Resent: this message may have arrived already.",
     "bot.notify.msg.new_order.one": "🆕 New order",
     "bot.notify.msg.new_order.many": "🆕 New orders: {count}",
     "bot.notify.msg.new_order.line": "{order} · {country} · {items, plural, one {# item} other {# items}}",

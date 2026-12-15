@@ -6,6 +6,8 @@
  *   у базі — лише SHA-256; строк 10 хв; новий код відкликає попередній (у тій самій транзакції; один чинний код на
  *   користувача — частковий унікальний індекс).
  * - Використання (/start <код>, /link <код>) — один раз: рядок коду блокується (FOR UPDATE), CAS used_at is null.
+ *   Повтор уже використаного коду в ТОМУ САМОМУ чаті, де ним створено досі активну прив'язку того самого користувача
+ *   (повторна обробка оновлення після збою процесу або друге /start), — «уже прив'язано», а не «невірний код».
  *   Актор відновлюється з ПОТОЧНИМИ правами (resolveStoredActor): вимкнений працівник / без дозволів → відмова.
  *   Працівник — лише з telegram.allowStaff. Чат, активно прив'язаний до ІНШОГО користувача, — відмова. Попередня
  *   активна прив'язка цього користувача в іншому чаті → unlinked (ядро повідомляє старий чат). Вимкнена власником
@@ -16,9 +18,12 @@
  *   щоденне очищення через 180 днів (journal.server.ts purgeMessenger).
  * - Нова прив'язка працівника → подія link_event у черзі messenger_outbox для активних прив'язок власників (контроль
  *   сторонніх прив'язок; надсилає відправник S8-3).
+ * - Чат недоступний (blocked_at / blocked_code): відправник сповіщень позначає прив'язку, коли канал відмовляє назавжди
+ *   (Telegram: бота заблоковано, користувача деактивовано, чат не знайдено) — сповіщення їй не ставляться в чергу й не
+ *   надсилаються; будь-яке вхідне оновлення з цього чату знімає позначку (ядро). Версія прив'язки не змінюється.
  */
 import { randomBytes } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DbOrTx } from "~/db/client.server";
 import { messengerChannelState, messengerLinkCodes, messengerLinks, messengerOutbox } from "~/db/schema";
@@ -133,6 +138,37 @@ export async function findLinkForAddress(db: DbOrTx, channel: MessengerChannel, 
 /** Оновлює last_seen_at (без зміни версії). */
 export async function touchLink(db: DbOrTx, linkId: string, now: Date): Promise<void> {
   await db.update(messengerLinks).set({ lastSeenAt: now }).where(eq(messengerLinks.id, linkId));
+}
+
+/** Коди «чат недоступний» (messenger_links.blocked_code): канал відмовив назавжди, повтор не допоможе. */
+export const LINK_BLOCK_CODES = ["bot_blocked", "user_deactivated", "chat_not_found", "chat_forbidden"] as const;
+export type LinkBlockCode = (typeof LINK_BLOCK_CODES)[number];
+
+export function isLinkBlockCode(code: unknown): code is LinkBlockCode {
+  return typeof code === "string" && (LINK_BLOCK_CODES as readonly string[]).includes(code);
+}
+
+/**
+ * Позначає прив'язку «чат недоступний» (відправник сповіщень після остаточної відмови каналу). Перша позначка
+ * зберігається (повтор нічого не змінює). Повертає, чи позначено зараз. Без зміни версії.
+ */
+export async function markLinkBlocked(db: DbOrTx, linkId: string, code: LinkBlockCode, now: Date): Promise<boolean> {
+  const rows = await db
+    .update(messengerLinks)
+    .set({ blockedAt: now, blockedCode: code })
+    .where(and(eq(messengerLinks.id, linkId), isNull(messengerLinks.blockedAt)))
+    .returning({ id: messengerLinks.id });
+  return rows.length === 1;
+}
+
+/** Знімає позначку «чат недоступний» (чат знову написав боту). Повертає, чи позначка була. */
+export async function clearLinkBlock(db: DbOrTx, linkId: string): Promise<boolean> {
+  const rows = await db
+    .update(messengerLinks)
+    .set({ blockedAt: null, blockedCode: null })
+    .where(and(eq(messengerLinks.id, linkId), isNotNull(messengerLinks.blockedAt)))
+    .returning({ id: messengerLinks.id });
+  return rows.length === 1;
 }
 
 async function hasDisabledLink(db: DbOrTx, channel: MessengerChannel, actorId: string): Promise<boolean> {
@@ -256,6 +292,10 @@ async function redeemOnce(db: DbOrTx, input: RedeemInput): Promise<RedeemResult>
   try {
     return await db.transaction(async (tx): Promise<RedeemResult> => {
       const [code] = await tx.select().from(messengerLinkCodes).where(eq(messengerLinkCodes.codeSha256, sha)).for("update");
+      if (code && code.channel === input.channel && code.usedAt !== null && code.revokedAt === null && code.linkId) {
+        const repeat = await repeatedRedeem(tx, input, { linkId: code.linkId, actorId: code.actorId, usedAt: code.usedAt });
+        if (repeat) return repeat;
+      }
       if (
         !code ||
         code.channel !== input.channel ||
@@ -349,6 +389,50 @@ async function redeemOnce(db: DbOrTx, input: RedeemInput): Promise<RedeemResult>
     if (e instanceof ConflictError) return { ok: false, reason: "invalid" };
     throw e;
   }
+}
+
+/**
+ * Уже використаний код у тому самому чаті: прив'язка, створена ним (або наявна, до якої його застосовано), досі активна й
+ * належить тому самому користувачу → «уже прив'язано» (без змін у базі). Повторна обробка оновлення після збою процесу
+ * отримує ту саму відповідь, що й перша (зокрема адресу старого чату, прив'язку якого замінено тим самим кодом, — щоб
+ * повідомлення «прив'язку перенесено» не загубилося). Інакше — null (звичайна відмова «невірний код»).
+ */
+async function repeatedRedeem(
+  tx: DbOrTx,
+  input: RedeemInput,
+  used: { linkId: string; actorId: string; usedAt: Date },
+): Promise<RedeemResult | null> {
+  const link = await getLinkById(tx, used.linkId);
+  if (!link || link.status !== "active" || link.channel !== input.channel || link.address !== input.address || link.actorId !== used.actorId) {
+    return null;
+  }
+  const actor = await resolveStoredActor(tx, used.actorId, { mode: input.mode, ownerIds: input.ownerIds });
+  if (!actor || actor.permissions.size === 0) return { ok: false, reason: "actor_inactive" };
+  if (actor.role !== "owner" && !(await loadBotPolicy(tx)).allowStaff) return { ok: false, reason: "staff_not_allowed" };
+  const fresh = link.linkedAt.getTime() === used.usedAt.getTime();
+  const [previous] = fresh
+    ? await tx
+        .select({ address: messengerLinks.address, locale: messengerLinks.locale })
+        .from(messengerLinks)
+        .where(
+          and(
+            eq(messengerLinks.channel, input.channel),
+            eq(messengerLinks.actorId, used.actorId),
+            eq(messengerLinks.status, "unlinked"),
+            eq(messengerLinks.unlinkedAt, used.usedAt),
+            ne(messengerLinks.address, input.address),
+          ),
+        )
+        .limit(1)
+    : [];
+  return {
+    ok: true,
+    link,
+    actor,
+    alreadyLinked: !fresh,
+    previousAddress: previous?.address ?? null,
+    previousLocale: previous && isLocale(previous.locale) ? previous.locale : null,
+  };
 }
 
 /** Подія «прив'язано працівника» для активних прив'язок власників (дедуплікація link:<id>; надсилає S8-3). */
@@ -487,6 +571,9 @@ export interface LinkListItem extends LinkView {
   actorRole: "owner" | "staff";
   disabledAt: Date | null;
   unlinkedAt: Date | null;
+  /** Чат недоступний (бота заблоковано / чат не знайдено) — сповіщення не надсилаються, доки чат не напише боту. */
+  blockedAt: Date | null;
+  blockedCode: LinkBlockCode | null;
 }
 
 /** Прив'язки: власник (staff.manage) — усі; інші — лише власні. Без адрес чатів. Найновіші — першими (≤ 200). */
@@ -509,6 +596,8 @@ export async function listLinks(ctx: ServiceContext, opts: { includeUnlinked?: b
     actorRole: r.actorRole === "owner" ? "owner" : "staff",
     disabledAt: r.disabledAt,
     unlinkedAt: r.unlinkedAt,
+    blockedAt: r.blockedAt,
+    blockedCode: r.blockedAt ? (isLinkBlockCode(r.blockedCode) ? r.blockedCode : "chat_forbidden") : null,
   }));
 }
 

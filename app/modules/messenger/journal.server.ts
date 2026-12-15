@@ -3,7 +3,12 @@
  *
  * Рядок на КОЖНЕ вхідне оновлення (зокрема відмови, сторонні чати й групи), фонову дію (kind "job") і надіслане
  * сповіщення (kind "notification", S8-3). Вхідний рядок вставляється ПЕРШИМ (дедуплікація update_id — унікальний індекс
- * (channel, update_id)) і завершується в кінці обробки. Зберігається: канал, update_id, SHA-256 адреси чату, прив'язка,
+ * (channel, update_id)) і завершується (finished_at, міграція 0017), щойно обробку (і її зміни в базі) закінчено — ДО
+ * доставки відповіді. Повторна доставка того самого update_id: рядок завершено → повтор ("duplicate", нічого не робимо);
+ * не завершено й старший за INBOUND_RECLAIM_AFTER_MS (процес упав посеред обробки) → рядок перехоплюється CAS і оновлення
+ * обробляється знову (натискання не губиться; обробники ідемпотентні); не завершено й молодший → «ще обробляється»
+ * (вебхук відповідає 503 — Telegram повторить пізніше). Рядок старої версії (без finished_at) вважається завершеним, якщо
+ * обробка записала дію чи результат (не "none" / "error"). Зберігається: канал, update_id, SHA-256 адреси чату, прив'язка,
  * актор (id + роль), вид, назва дії (латиниця), результат, ціль (uuid), тривалість. НІКОЛИ: текст повідомлень, адреса
  * чату, ім'я / username, персональні дані, суми, текст помилки.
  *
@@ -20,7 +25,7 @@
  * коди, кількості) лишається до 24-годинного очищення: повторне виконання того самого підтвердження (повтор завдання)
  * читає його, і ідемпотентний сервіс відповідає «already_created» / «replay» (S8-2B).
  */
-import { and, eq, gte, inArray, like, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, like, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
 import { jobs, messengerConfirmations, messengerJournal, messengerLinkCodes, messengerLinks, messengerOutbox } from "~/db/schema";
 import type { Actor } from "~/domain/permissions";
@@ -43,6 +48,11 @@ const HOUR_MS = 60 * 60 * 1000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Через скільки «executing» вважається завислим (процес упав посеред дії; у робочому режимі завдання вже мертве). */
 export const STALE_EXECUTING_MS = DAY_MS;
+/**
+ * Через скільки незавершену обробку вхідного оновлення вважаємо перерваною (збій процесу): повторна доставка того самого
+ * update_id після цього обробляється знову (до цього — «ще обробляється»).
+ */
+export const INBOUND_RECLAIM_AFTER_MS = 60_000;
 /** Скільки зберігаються використані / відкликані / прострочені коди прив'язки. */
 export const LINK_CODE_RETENTION_DAYS = 7;
 /** Скільки днів після відв'язування зберігається рядок прив'язки (B6 фінального огляду). */
@@ -114,11 +124,24 @@ export interface JournalBegin {
   at: Date;
 }
 
+export type JournalBeginResult =
+  /** Обробляти: новий рядок або перехоплений рядок перерваної обробки (redelivered — з часом початку тієї спроби). */
+  | { kind: "process"; id: number; redelivered: { since: Date } | null }
+  /** Оновлення вже оброблено — нічого не робити. */
+  | { kind: "duplicate" }
+  /** Те саме оновлення ще обробляється (або обробка щойно перервалася) — нічого не робити, канал повторить пізніше. */
+  | { kind: "in_progress" };
+
+/** Рядок вхідного оновлення ще не завершено (новий рядок: finished_at; рядок старої версії — ще "none" / "error"). */
+const unfinished = () =>
+  and(isNull(messengerJournal.finishedAt), eq(messengerJournal.action, "none"), eq(messengerJournal.outcome, "error"));
+
 /**
  * Вставляє вхідний рядок ДО обробки (результат "error", дія "none" — якщо обробка впаде, рядок це покаже). Повтор того
- * самого update_id → null (оновлення вже оброблено; нічого не робимо й нічого не надсилаємо).
+ * самого update_id: завершений рядок → duplicate; незавершений, старший за INBOUND_RECLAIM_AFTER_MS → перехоплення CAS
+ * (at = зараз; паралельна повторна доставка бачить «ще обробляється») і повторна обробка; молодший → in_progress.
  */
-export async function beginJournal(db: DbOrTx, begin: JournalBegin): Promise<number | null> {
+export async function beginJournal(db: DbOrTx, begin: JournalBegin): Promise<JournalBeginResult> {
   const updateId = begin.updateId !== null && Number.isSafeInteger(begin.updateId) ? begin.updateId : null;
   const rows = await db
     .insert(messengerJournal)
@@ -133,7 +156,22 @@ export async function beginJournal(db: DbOrTx, begin: JournalBegin): Promise<num
     })
     .onConflictDoNothing()
     .returning({ id: messengerJournal.id });
-  return rows[0]?.id ?? null;
+  if (rows[0]) return { kind: "process", id: rows[0].id, redelivered: null };
+  if (updateId === null) return { kind: "duplicate" };
+  const [open] = await db
+    .select({ id: messengerJournal.id, at: messengerJournal.at })
+    .from(messengerJournal)
+    .where(and(eq(messengerJournal.channel, begin.channel), eq(messengerJournal.updateId, updateId), unfinished()))
+    .limit(1);
+  if (!open) return { kind: "duplicate" };
+  if (open.at.getTime() >= begin.at.getTime() - INBOUND_RECLAIM_AFTER_MS) return { kind: "in_progress" };
+  // CAS за id і попереднім at: з кількох одночасних повторних доставок обробляє лише одна.
+  const reclaimed = await db
+    .update(messengerJournal)
+    .set({ at: begin.at })
+    .where(and(eq(messengerJournal.id, open.id), eq(messengerJournal.at, open.at), unfinished()))
+    .returning({ id: messengerJournal.id });
+  return reclaimed[0] ? { kind: "process", id: reclaimed[0].id, redelivered: { since: open.at } } : { kind: "in_progress" };
 }
 
 export interface JournalFinish {
@@ -146,8 +184,12 @@ export interface JournalFinish {
   durationMs: number;
 }
 
-/** Завершує вхідний рядок. Збій запису лише логується (відповідь уже доставлено). */
-export async function finishJournal(db: DbOrTx, id: number, finish: JournalFinish): Promise<void> {
+/**
+ * Завершує вхідний рядок (finished_at = finishedAt): ядро викликає ДО доставки відповіді — повторна доставка того самого
+ * оновлення після цього вже повтор, тож відповідь не надсилається вдруге (збій посеред доставки губить лише відповідь, а
+ * не дію). Збій запису лише логується.
+ */
+export async function finishJournal(db: DbOrTx, id: number, finish: JournalFinish & { finishedAt?: Date }): Promise<void> {
   const target = journalTarget(finish.targetType, finish.targetId);
   try {
     await db
@@ -160,6 +202,7 @@ export async function finishJournal(db: DbOrTx, id: number, finish: JournalFinis
         targetType: target?.targetType ?? null,
         targetId: target?.targetId ?? null,
         durationMs: duration(finish.durationMs),
+        finishedAt: finish.finishedAt ?? new Date(),
       })
       .where(eq(messengerJournal.id, id));
   } catch (e) {
@@ -182,6 +225,7 @@ export async function writeJournal(db: DbOrTx, entry: JournalEntry): Promise<num
       .insert(messengerJournal)
       .values({
         at: entry.at,
+        finishedAt: entry.at,
         channel: entry.channel,
         updateId: null,
         addressSha256: entry.addressSha256 && /^[0-9a-f]{64}$/.test(entry.addressSha256) ? entry.addressSha256 : null,

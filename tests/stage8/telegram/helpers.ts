@@ -6,7 +6,15 @@
 import { vi } from "vitest";
 import { TelegramApiError, type TelegramBotClient } from "~/integrations/telegram/client.server";
 import type { Message } from "~/integrations/telegram/types";
-import { BotApiRuleError, checkCallbackAnswerText, checkCaption, checkKnownParams, checkMessageText, checkReplyMarkup } from "./bot-api-rules";
+import {
+  BotApiRuleError,
+  checkCallbackAnswerText,
+  checkCaption,
+  checkKnownParams,
+  checkMediaGroupSize,
+  checkMessageText,
+  checkReplyMarkup,
+} from "./bot-api-rules";
 
 /** Вигаданий токен у форматі T7 (`123456:ABC-DEF…`). */
 export const TOKEN = "7000000001:AAFakeTestTokenOnly-not_real_0123456789";
@@ -75,6 +83,13 @@ function strictCheck(method: keyof TelegramBotClient, params: unknown, kinds: Re
       checkKnownParams(method, p);
       checkReplyMarkup(p.reply_markup, "edit");
       return;
+    case "sendMediaGroup":
+      checkKnownParams(method, p);
+      for (const item of checkMediaGroupSize(p.media)) {
+        const m = (item ?? {}) as Record<string, unknown>;
+        checkCaption(m.caption, m.parse_mode);
+      }
+      return;
     case "answerCallbackQuery":
       checkKnownParams(method, p);
       checkCallbackAnswerText(p.text);
@@ -88,7 +103,7 @@ function strictCheck(method: keyof TelegramBotClient, params: unknown, kinds: Re
   }
 }
 
-const SENT_KIND: Partial<Record<keyof TelegramBotClient, SentKind>> = { sendMessage: "text", sendPhoto: "photo", sendDocument: "document" };
+const SENT_KIND: Partial<Record<keyof TelegramBotClient, SentKind>> = { sendMessage: "text", sendPhoto: "photo", sendDocument: "document", sendMediaGroup: "photo" };
 
 /**
  * Підроблений клієнт: записує виклики; спершу — суворі правила Bot API (strictCheck: порушення → TelegramApiError
@@ -100,7 +115,7 @@ export function fakeClient(handlers: Partial<Record<keyof TelegramBotClient, Han
   let nextId = 100;
   const kinds = new Map<number, SentKind>();
   const counters = new Map<string, number>();
-  const defaults: Record<keyof TelegramBotClient, () => unknown> = {
+  const defaults: Record<keyof TelegramBotClient, (params?: unknown) => unknown> = {
     getMe: () => ({ id: 7000000001, is_bot: true, first_name: "OT Test", username: "OneTunneTestBot", can_join_groups: false }),
     setWebhook: () => true,
     deleteWebhook: () => true,
@@ -115,6 +130,10 @@ export function fakeClient(handlers: Partial<Record<keyof TelegramBotClient, Han
     answerCallbackQuery: () => true,
     sendDocument: () => sentMessage(++nextId),
     sendPhoto: () => sentMessage(++nextId),
+    sendMediaGroup: (params?: unknown) => {
+      const media = Array.isArray((params as { media?: unknown } | undefined)?.media) ? (params as { media: unknown[] }).media : [];
+      return media.map(() => sentMessage(++nextId));
+    },
     sendChatAction: () => true,
   };
   const client = {} as Record<string, (params?: unknown) => Promise<unknown>>;
@@ -130,10 +149,12 @@ export function fakeClient(handlers: Partial<Record<keyof TelegramBotClient, Han
         throw new TelegramApiError({ code: `api_${e.errorCode}`, method, description: e.description, httpStatus: e.errorCode });
       }
       const handler = handlers[method];
-      const result = handler ? handler(params, n) : defaults[method]();
+      const result = handler ? handler(params, n) : defaults[method](params);
       const kind = SENT_KIND[method];
-      const id = (result as Partial<Message> | null)?.message_id;
-      if (kind && typeof id === "number") kinds.set(id, kind);
+      for (const m of Array.isArray(result) ? result : [result]) {
+        const id = (m as Partial<Message> | null)?.message_id;
+        if (kind && typeof id === "number") kinds.set(id, kind);
+      }
       return result;
     };
   }

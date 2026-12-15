@@ -48,6 +48,14 @@ export function assertTelegramSafeActions(actions: readonly OutAction[]): void {
   for (const a of actions) {
     const html = a.kind === "message" || a.kind === "edit" ? a.html : a.kind === "photo" || a.kind === "document" ? a.caption : undefined;
     if (html) parseTelegramHtml(html);
+    if (a.kind === "album") {
+      // T84: альбом — 2–10 фото (одне — окремим фото; транспорт це робить сам), підписи — HTML, кнопок немає.
+      if (a.photos.length < 1 || a.photos.length > 10) throw new Error(`album of ${a.photos.length} photos (Telegram: 2-10; one — sendPhoto)`);
+      for (const p of a.photos) {
+        if (!/^https:\/\//.test(p.url)) throw new Error("album photo URL must be https://");
+        if (p.caption) parseTelegramHtml(p.caption);
+      }
+    }
     const buttons = a.kind === "message" || a.kind === "edit" || a.kind === "photo" || a.kind === "document" ? (a.buttons ?? []) : [];
     for (const b of buttons.flat()) {
       if (typeof b.callback === "string") {

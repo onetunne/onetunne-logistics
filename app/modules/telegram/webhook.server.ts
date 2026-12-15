@@ -17,7 +17,10 @@
  * Вимкнений власником бот (telegram.enabled = false) — НЕ 404: оновлення обробляє ядро (рішення ведучого, §5.1).
  * Ядро не записало оновлення в журнал (InboundNotRecordedError — збій бази ДО рядка журналу; нічого не оброблено й не
  * надіслано) → 503: Telegram повторить доставку (T17), а повтор після запису відсіче дедуплікація update_id (D9).
- * Після запису оновлення — ЗАВЖДИ 200 (і коли ядро потім кинуло помилку: журнал без даних запиту), щоб Telegram не
+ * Те саме оновлення ще обробляється (InboundResult.retryLater: рядок журналу без finished_at, молодший за
+ * INBOUND_RECLAIM_AFTER_MS — паралельна повторна доставка або щойно впала перша обробка) → 503: Telegram повторить, і
+ * повтор або побачить завершену обробку (200, нічого не робимо), або оброблятиме оновлення знову (перша спроба впала).
+ * Інакше після запису оновлення — 200 (і коли ядро потім кинуло помилку: журнал без даних запиту), щоб Telegram не
  * повторював оновлення без кінця; повтор доставки відсікає дедуплікація update_id у журналі ядра (T9). Відповіді вебхука
  * методом (T33) не використовуються — ядро доставляє дії транспортом (deps.transport).
  */
@@ -213,7 +216,8 @@ export async function handleTelegramWebhook(request: Request, deps: TelegramWebh
   if (!coreDeps) return empty(404);
 
   try {
-    await deps.processInbound(coreDeps, classified.envelope);
+    const result = await deps.processInbound(coreDeps, classified.envelope);
+    if (result.retryLater) return empty(503);
   } catch (e) {
     if (e instanceof InboundNotRecordedError) {
       // Нічого не записано й не оброблено — Telegram повторить (T17); лише тип / код причини, без даних запиту.

@@ -153,6 +153,8 @@ export interface OutDocument {
 /**
  * Фото за адресою https:// (комплектація: справжні фото товарів Shopify; канал сам завантажує файл за адресою — Telegram
  * sendPhoto, T62). Підпис — HTML (≤ maxCaptionLength), без персональних даних. Адреса фото НЕ потрапляє в журнали.
+ * Адресу, яку канал не прийняв, транспорт Telegram для cdn.shopify.com завантажує сам і надсилає файлом
+ * (integrations/telegram/photo-download.server.ts); фото, яке так і не дійшло, лише пропускається (решта дій — далі).
  */
 export interface OutPhoto {
   kind: "photo";
@@ -161,6 +163,20 @@ export interface OutPhoto {
   protect?: boolean;
   silent?: boolean;
   buttons?: OutButton[][];
+}
+
+/**
+ * Фото товарів альбомом (Telegram sendMediaGroup, T84: 2–10; одне фото — як OutPhoto): кожне — адреса https:// і
+ * підпис-HTML; кнопок альбом не має (картка з кнопками — окремим повідомленням після нього). Альбом, який канал не
+ * прийняв (400), транспорт типово надсилає окремими фото з тим самим запасним шляхом, що OutPhoto (fallback "singles");
+ * fallback "none" — відмова альбому повертається викликачу (відправник черги сам веде хід окремих фото й повтори).
+ */
+export interface OutAlbum {
+  kind: "album";
+  photos: ReadonlyArray<{ url: string; caption?: string }>;
+  protect?: boolean;
+  silent?: boolean;
+  fallback?: "singles" | "none";
 }
 /** Обов'язкова відповідь на натискання кнопки (Telegram answerCallbackQuery). */
 export interface OutAnswer {
@@ -187,7 +203,7 @@ export interface OutTyping {
   action: "typing" | "upload_document";
 }
 
-export type OutAction = OutMessage | OutEdit | OutDocument | OutPhoto | OutAnswer | OutDelete | OutTyping;
+export type OutAction = OutMessage | OutEdit | OutDocument | OutPhoto | OutAlbum | OutAnswer | OutDelete | OutTyping;
 
 /** Що записати в журнал бота про обробку (без тексту, персональних даних і сум). */
 export interface JournalNote {
@@ -262,6 +278,13 @@ export interface BotRequest {
   event: InboundEvent;
   /** id повідомлення з кнопкою (для редагування), якщо подія — натискання. */
   messageId: number | null;
+  /**
+   * Повторна доставка того самого оновлення, обробка якого раніше не завершилася (збій процесу посеред обробки —
+   * journal.server.ts beginJournal); since — початок попередньої спроби. Підтвердження синхронної дії, що «зависло» в
+   * executing через той збій, виконується знову (дії ідемпотентні — confirm.server.ts); «Немає товару» / «Інша
+   * проблема» без коментаря не повторює запис, який попередня спроба вже зробила (packing/picking.server.ts retrySince).
+   */
+  redelivered?: { since: Date };
 }
 
 /** Обробник маршруту: дані кнопки вже розібрані (args — частини після простору імен і дієслова). */
@@ -363,4 +386,9 @@ export interface InboundResult {
   actions: OutAction[];
   outcome: MessengerOutcome;
   journalKind: JournalKind;
+  /**
+   * Те саме оновлення ще обробляється (рядок журналу без finished_at, молодший за INBOUND_RECLAIM_AFTER_MS) — нічого не
+   * зроблено; канал має повторити доставку пізніше (вебхук → 503): якщо перша обробка впала, повтор обробить оновлення.
+   */
+  retryLater?: boolean;
 }

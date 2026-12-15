@@ -195,8 +195,18 @@ export function defaultEnabled(type: NotificationType, role: Role): boolean {
 export function prefEnabled(prefs: NotificationPrefs, actor: Pick<Actor, "role" | "permissions">, type: NotificationType): boolean {
   const explicit = prefs.enabled[type];
   if (explicit !== undefined) return explicit;
-  if (type === "new_order" && canReceiveType(actor, "picking_card") && prefEnabled(prefs, actor, "picking_card")) return false;
+  if (type === "new_order" && newOrderReplacedByPicking(prefs, actor)) return false;
   return defaultEnabled(type, actor.role);
+}
+
+/**
+ * «🆕 Нове замовлення» цій прив'язці замінено карткою комплектації (типове правило: картки доступні й увімкнені, явного
+ * вибору «Нових замовлень» немає). Відправник пропускає такі рядки з кодом «superseded» (зокрема поставлені в чергу
+ * старою версією застосунку, яка цього правила не знає), черга — замінює їх, щойно надходить картка того самого
+ * замовлення (enqueue.server.ts).
+ */
+export function newOrderReplacedByPicking(prefs: NotificationPrefs, actor: Pick<Actor, "role" | "permissions">): boolean {
+  return prefs.enabled.new_order === undefined && canReceiveType(actor, "picking_card") && prefEnabled(prefs, actor, "picking_card");
 }
 
 export interface EffectivePrefs {

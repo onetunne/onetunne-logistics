@@ -5,7 +5,9 @@
  * виду "answer" (сповіщення-підказка), документи — base64 у payload лише до 2 МБ (інакше опис із розміром і
  * "too_large"). Видалення («🙈 Приховати») позначає рядок і стирає збережений вміст (текст, підпис, base64 файлу — B8).
  * Фото (комплектація) — рядок виду "photo": адреса https:// і підпис (файл не завантажується — у демо фото товарів зазвичай
- * немає, сторінка тоді показує лише підпис).
+ * немає, сторінка тоді показує лише підпис). Альбом (OutAlbum, ≤ 10 фото) — рядок "photo" на кожне фото з позначкою
+ * album (як у Telegram: альбом — кілька повідомлень-фото без кнопок); запасного завантаження файлу симулятор не потребує
+ * (мережі немає, відмов каналу немає).
  * Ніколи не звертається до мережі. Межі — ті самі числа, що в Telegram (§2).
  */
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -13,7 +15,7 @@ import type { DbOrTx } from "~/db/client.server";
 import { messengerSimMessages } from "~/db/schema";
 import { TELEGRAM_CAPABILITIES } from "~/integrations/telegram/limits";
 import type { MessengerChannel } from "../constants";
-import type { ChannelCapabilities, MessengerTransport, OutAction, OutDocument, OutEdit, OutMessage, OutPhoto } from "../types";
+import type { ChannelCapabilities, MessengerTransport, OutAction, OutAlbum, OutDocument, OutEdit, OutMessage, OutPhoto } from "../types";
 
 /** Адреса чату симулятора (той самий шаблон, що CHECK messenger_sim_messages_address_chk). */
 export const SIM_ADDRESS_RE = /^sim-[a-z0-9-]{1,40}$/;
@@ -74,7 +76,7 @@ function messagePayload(a: OutMessage): Record<string, unknown> {
 }
 
 /** Фото: адреса лише https:// (інша — не зберігається, лише підпис), підпис ≤ межі каналу. */
-function photoPayload(a: OutPhoto, caps: ChannelCapabilities): Record<string, unknown> {
+function photoPayload(a: OutPhoto, caps: ChannelCapabilities, album = false): Record<string, unknown> {
   const url = /^https:\/\/[^\s"<>]+$/i.test(a.url) && a.url.length <= 2000 ? a.url : null;
   const caption = a.caption ? Array.from(a.caption).slice(0, caps.maxCaptionLength).join("") : null;
   return {
@@ -84,7 +86,22 @@ function photoPayload(a: OutPhoto, caps: ChannelCapabilities): Record<string, un
     protect: Boolean(a.protect),
     silent: Boolean(a.silent),
     buttons: a.buttons ?? [],
+    ...(album ? { album: true } : {}),
   };
+}
+
+/** Найбільше фото альбому (Telegram sendMediaGroup, T84). */
+const SIM_ALBUM_MAX = 10;
+
+/** Фото альбому як окремі OutPhoto (без кнопок; ≤ 10). */
+function albumPhotos(a: OutAlbum): OutPhoto[] {
+  return a.photos.slice(0, SIM_ALBUM_MAX).map((p) => ({
+    kind: "photo",
+    url: p.url,
+    ...(p.caption ? { caption: p.caption } : {}),
+    ...(a.protect ? { protect: true } : {}),
+    ...(a.silent ? { silent: true } : {}),
+  }));
 }
 
 function documentPayload(a: OutDocument, caps: ChannelCapabilities): Record<string, unknown> {
@@ -130,6 +147,17 @@ export class SimulatorTransport implements MessengerTransport {
         case "photo":
           ids.push(await appendSimMessage(this.db, address, "out", photoPayload(a, this.caps), this.now()));
           break;
+        case "album": {
+          // Як sendMediaGroup: кожне фото — окреме повідомлення; повертається номер першого.
+          const photos = albumPhotos(a);
+          let first: number | null = null;
+          for (const photo of photos) {
+            const id = await appendSimMessage(this.db, address, "out", photoPayload(photo, this.caps, photos.length > 1), this.now());
+            first ??= id;
+          }
+          ids.push(first);
+          break;
+        }
         case "answer":
           if (a.text) await appendSimMessage(this.db, address, "out", { kind: "answer", text: a.text, alert: Boolean(a.alert) }, this.now());
           ids.push(null);

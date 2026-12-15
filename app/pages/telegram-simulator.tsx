@@ -256,6 +256,8 @@ export type SimMessageView =
       buttons: SimButtonView[][];
       protect: boolean;
       deleted: boolean;
+      /** Фото альбому (Telegram sendMediaGroup): кілька фото поспіль без кнопок — щільніше. */
+      album: boolean;
     })
   | (SimBase & { dir: "out"; kind: "answer"; text: string; alert: boolean });
 
@@ -374,6 +376,7 @@ export function buildChatView(rows: readonly SimMessage[]): SimChatView {
         buttons: deleted ? [] : buttons,
         protect: p.protect === true,
         deleted,
+        album: p.album === true,
       });
     } else if (p.kind === "answer") {
       messages.push({ ...base, dir: "out", kind: "answer", text: str(p.text).slice(0, 200), alert: p.alert === true });
@@ -758,7 +761,7 @@ function SimMessageRow({ message: m, fetcher, download, busy }: { message: SimMe
   if (m.kind === "photo") {
     // Фото товару (комплектація): зображення лише за адресою https://; у демо фото зазвичай немає — лише підпис.
     return (
-      <div className="ot-sim-out">
+      <div className={m.album ? "ot-sim-out ot-sim-out--album" : "ot-sim-out"}>
         <div className="ot-sim-bubble ot-sim-bubble--out ot-sim-photo">
           {m.url ? <img className="ot-sim-photo__img" src={m.url} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="ot-sim-photo__none" aria-hidden="true">📷</span>}
           {m.caption.length > 0 ? (
@@ -898,6 +901,7 @@ const SIM_CSS = `
 .ot-sim-key:focus-visible,.ot-sim-send:focus-visible,.ot-sim-voice__button:focus-visible{outline:2px solid var(--ot-color-focus);outline-offset:2px}
 .ot-sim-doc{gap:6px}
 .ot-sim-photo{gap:6px}
+.ot-sim-out--album .ot-sim-photo{padding:4px}
 .ot-sim-photo__img{display:block;width:100%;max-width:280px;height:auto;border-radius:10px;background:var(--ot-color-surface-subdued)}
 .ot-sim-photo__none{font-size:28px;line-height:1}
 .ot-sim-doc__name{font-weight:600;overflow-wrap:anywhere}

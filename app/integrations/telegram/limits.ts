@@ -25,6 +25,12 @@ export const TELEGRAM_LIMITS = {
   /** T84: sendMediaGroup — 2–10 елементів (документи — лише з документами). */
   mediaGroupMin: 2,
   mediaGroupMax: 10,
+  /**
+   * T62: фото за адресою (Telegram завантажує сам) — до 5 МБ; фото файлом (multipart/form-data) — до 10 МБ. Одиниця
+   * «MB» не уточнена — беремо 10^6 байтів (менша межа).
+   */
+  photoUrlMaxBytes: 5_000_000,
+  photoUploadMaxBytes: 10_000_000,
   /** T56 / T104: команда — 1–32 символи, лише малі латинські літери, цифри й «_». */
   commandMaxLength: 32,
   commandRe: /^[a-z0-9_]{1,32}$/,
@@ -71,6 +77,14 @@ export const TELEGRAM_TRANSPORT_LIMITS = {
   webhookMaxConnections: 4,
   /** Довжина тексту помилки Telegram (description), яку зберігаємо в TelegramApiError (без токена). */
   errorDescriptionMax: 200,
+  /**
+   * Запасний шлях фото (photo-download.server.ts): сервер сам завантажує фото ЛИШЕ з https://cdn.shopify.com, коли
+   * Telegram не прийняв адресу, — не більше 5 МБ (та сама межа, що в Telegram для фото за адресою), не довше 10 с на все
+   * завантаження, щонайбільше 2 переадресації в межах того самого хоста.
+   */
+  photoDownloadMaxBytes: 5_000_000,
+  photoDownloadTimeoutMs: 10_000,
+  photoDownloadMaxRedirects: 2,
 } as const;
 
 /**

@@ -1,7 +1,8 @@
 /**
  * Етап 8 (S8-3A): одержувачі сповіщень і запис у чергу messenger_outbox (docs/stage8-design.md §10, §5.3).
  *
- * Одержувач — АКТИВНА прив'язка (status = active), чий актор ЗНОВУ визначений з поточними правами (resolveStoredActor)
+ * Одержувач — АКТИВНА прив'язка (status = active) доступного чату (без blocked_at: бот не заблокований, чат існує —
+ * позначку ставить відправник, знімає будь-яке вхідне оновлення з чату), чий актор ЗНОВУ визначений з поточними правами (resolveStoredActor)
  * активний (хоч один дозвіл), дозволений політикою бота (policyAllowsActor: працівник — лише з allowStaff), бот
  * увімкнено (telegram.enabled), адреса доставна (симулятор — лише демо; Telegram — лише з токеном І підключеним ботом:
  * telegramDeliverable), а тип доступний актору
@@ -18,8 +19,14 @@
  * завершилася за останню добу. Подій НЕ відсікаємо за моментом підключення: «Підключити ще раз» без відключення
  * (connectedAt оновлюється) інакше губив би події кількох останніх хвилин. Симулятор демо від підключення не залежить.
  * Запис — ON CONFLICT (link_id, dedupe_key) DO NOTHING: паралельні проходи й перекриття вікна не дублюють рядків.
+ *
+ * Картка комплектації замінює «🆕 Нове замовлення» (types.ts newOrderReplacedByPicking — типове правило без явного
+ * вибору): ставлячи картку в чергу прив'язці, якій «Нове замовлення» не надсилається, черга (1) переводить ще не
+ * надіслані рядки «Нове замовлення» того самого замовлення цієї прив'язки в skipped «superseded» (CAS: pending, не «у
+ * польоті») і (2) ставить «надгробок» — skipped-рядок із тим самим ключем new_order:<замовлення>, тож пізніший запис
+ * «Нового замовлення» (стара версія застосунку під час розгортання, яка правила не знає) конфліктує й не з'являється.
  */
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
 import { messengerLinks, messengerOutbox } from "~/db/schema";
 import type { Actor } from "~/domain/permissions";
@@ -84,6 +91,8 @@ export async function loadRecipients(db: DbOrTx, opts: RecipientOptions): Promis
   const actors = new Map<string, Actor | null>();
   const out: Recipient[] = [];
   for (const row of rows) {
+    // Чат недоступний (бота заблоковано / чат не знайдено) — подій не ставимо, доки чат знову не напише боту.
+    if (row.blockedAt) continue;
     if (!opts.deliverable(row.address)) continue;
     if (!actors.has(row.actorId)) actors.set(row.actorId, await resolveStoredActor(db, row.actorId, { mode: opts.mode, ownerIds: opts.ownerIds }));
     const actor = actors.get(row.actorId) ?? null;
@@ -113,6 +122,8 @@ const INSERT_CHUNK = 400;
  */
 export async function enqueueEvents(db: DbOrTx, events: readonly NotificationEvent[], recipients: readonly Recipient[], now: Date): Promise<number> {
   const rows: Array<typeof messengerOutbox.$inferInsert> = [];
+  /** Картки комплектації: «Нове замовлення» того самого замовлення цим прив'язкам — замінено (див. опис модуля). */
+  const replaced = new Map<string, { channel: MessengerChannel; linkIds: string[] }>();
   for (const e of events) {
     const parsed = OUTBOX_PAYLOADS[e.kind].safeParse(e.payload);
     if (!parsed.success) {
@@ -122,6 +133,16 @@ export async function enqueueEvents(db: DbOrTx, events: readonly NotificationEve
     const targets = e.linkId
       ? recipients.filter((r) => r.linkId === e.linkId && canReceiveKind(r.actor, e.kind))
       : recipientsForKind(e.kind, recipients).filter((r) => e.at.getTime() >= r.linkedAt.getTime());
+    if (e.kind === "picking_card") {
+      const orderId = (parsed.data as { orderId: string }).orderId;
+      for (const r of targets) {
+        if (typeEnabledFor(r.prefs, r.actor, "new_order")) continue;
+        const key = newOrderDedupeKey(orderId);
+        const entry = replaced.get(key);
+        if (entry) entry.linkIds.push(r.linkId);
+        else replaced.set(key, { channel: r.channel, linkIds: [r.linkId] });
+      }
+    }
     for (const r of targets) {
       rows.push({
         channel: r.channel,
@@ -146,5 +167,52 @@ export async function enqueueEvents(db: DbOrTx, events: readonly NotificationEve
       .returning({ id: messengerOutbox.id });
     inserted += res.length;
   }
+  for (const [dedupeKey, { channel, linkIds }] of replaced) await supersedeNewOrders(db, channel, dedupeKey, linkIds, now);
   return inserted;
+}
+
+/** Ключ дедуплікації «Нового замовлення» (той самий, що в джерелі orders — sources.server.ts). */
+export function newOrderDedupeKey(orderId: string): string {
+  return `new_order:${orderId}`;
+}
+
+/**
+ * «Нове замовлення» замінено карткою комплектації: незахоплені рядки (pending, не «у польоті») → skipped «superseded»;
+ * для решти прив'язок — «надгробок» (skipped-рядок із тим самим ключем: новий запис «Нового замовлення» конфліктує).
+ * Надгробки не рахуються в «нових рядках» і не надсилаються.
+ */
+async function supersedeNewOrders(db: DbOrTx, channel: MessengerChannel, dedupeKey: string, linkIds: readonly string[], now: Date): Promise<void> {
+  const ids = [...new Set(linkIds)];
+  for (let i = 0; i < ids.length; i += INSERT_CHUNK) {
+    const chunk = ids.slice(i, i + INSERT_CHUNK);
+    await db
+      .update(messengerOutbox)
+      .set({ status: "skipped", errorCode: "superseded" })
+      .where(
+        and(
+          inArray(messengerOutbox.linkId, chunk),
+          eq(messengerOutbox.dedupeKey, dedupeKey),
+          eq(messengerOutbox.kind, "new_order"),
+          eq(messengerOutbox.status, "pending"),
+          isNull(messengerOutbox.inflightAt),
+        ),
+      );
+    await db
+      .insert(messengerOutbox)
+      .values(
+        chunk.map((linkId) => ({
+          channel,
+          linkId,
+          kind: "new_order" as const,
+          dedupeKey,
+          payload: {},
+          status: "skipped" as const,
+          errorCode: "superseded",
+          attempts: 0,
+          nextAttemptAt: now,
+          createdAt: now,
+        })),
+      )
+      .onConflictDoNothing({ target: [messengerOutbox.linkId, messengerOutbox.dedupeKey] });
+  }
 }

@@ -25,7 +25,7 @@
  * - Дозвіл — packing.perform (сервер перевіряє кожен виклик); фінансів і даних покупця тут немає (картка — лише каталог:
  *   назва, варіант, артикул, фото, кількість; коментар покупця — лише ознака, текст — loadCustomerNote за явним запитом).
  */
-import { and, asc, count, desc, eq, inArray, isNull, max, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull, max, ne, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "~/db/client.server";
 import { issueEvents, issues, orderChanges, orderLineItems, orderPacking, orders, packagingMaterials, shipments, type OrderPriority } from "~/db/schema";
 import { isOrderFulfilledInShopify, isShipped, type OrderStatus } from "~/domain/order-status";
@@ -537,6 +537,7 @@ async function openPickingIssue(
     eventParams: Record<string, string | number | boolean | null>;
     note: string | null;
     via?: PickingChannel;
+    retrySince?: Date | null;
   },
 ): Promise<PickingIssueResult> {
   const now = ctx.now();
@@ -545,6 +546,23 @@ async function openPickingIssue(
     .from(issues)
     .where(and(eq(issues.fingerprint, input.fingerprint), eq(issues.status, "open")))
     .limit(1);
+  if (existing && input.retrySince) {
+    // Повторна обробка того самого натискання: попередня спроба вже записала це повідомлення — без нового запису.
+    const [prior] = await tx
+      .select({ type: issueEvents.type })
+      .from(issueEvents)
+      .where(
+        and(
+          eq(issueEvents.issueId, existing.id),
+          eq(issueEvents.actorId, ctx.actor.id),
+          gte(issueEvents.createdAt, input.retrySince),
+          input.note === null ? isNull(issueEvents.note) : eq(issueEvents.note, input.note),
+        ),
+      )
+      .orderBy(asc(issueEvents.createdAt))
+      .limit(1);
+    if (prior) return { kind: prior.type === "opened" ? "opened" : "repeated", issueId: existing.id };
+  }
   let issueId = existing?.id ?? null;
   let repeated = Boolean(existing);
   if (!issueId) {
@@ -601,12 +619,14 @@ function assertReportable(order: OrderRow): void {
 
 /**
  * «Немає товару»: проблема PICKING_ITEM_MISSING (пріоритет «високий», категорія «Склад»), одна відкрита на позицію
- * (lineId) або «будь-яка» (null — кілька / не з переліку); повтор — коментар до тієї самої проблеми.
+ * (lineId) або «будь-яка» (null — кілька / не з переліку); повтор — коментар до тієї самої проблеми. retrySince —
+ * повторна обробка того самого натискання (бот: збій процесу посеред обробки): якщо з цього часу цей самий працівник
+ * уже записав те саме (подія проблеми з тим самим коментарем), нового запису немає — результат той самий.
  */
 export async function reportPickingMissing(
   ctx: ServiceContext,
   orderId: string,
-  input: { lineId: string | null; note?: string | null; via?: PickingChannel },
+  input: { lineId: string | null; note?: string | null; via?: PickingChannel; retrySince?: Date | null },
 ): Promise<PickingIssueResult> {
   requirePermission(ctx.actor, "packing.perform");
   const id = normalizeId(orderId, "order");
@@ -628,15 +648,16 @@ export async function reportPickingMissing(
       eventParams: { reason: "item_missing", lineId },
       note,
       via: input.via,
+      retrySince: input.retrySince ?? null,
     });
   });
 }
 
-/** «Інша проблема»: PICKING_PROBLEM з кодом причини (одна відкрита на причину); повтор — коментар. */
+/** «Інша проблема»: PICKING_PROBLEM з кодом причини (одна відкрита на причину); повтор — коментар (retrySince — як вище). */
 export async function reportPickingProblem(
   ctx: ServiceContext,
   orderId: string,
-  input: { reason: PickingProblemReason; note?: string | null; via?: PickingChannel },
+  input: { reason: PickingProblemReason; note?: string | null; via?: PickingChannel; retrySince?: Date | null },
 ): Promise<PickingIssueResult> {
   requirePermission(ctx.actor, "packing.perform");
   const id = normalizeId(orderId, "order");
@@ -654,6 +675,7 @@ export async function reportPickingProblem(
       eventParams: { reason: input.reason },
       note,
       via: input.via,
+      retrySince: input.retrySince ?? null,
     });
   });
 }

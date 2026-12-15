@@ -11,6 +11,11 @@
  *            DEFERRED_JOB_DELAY_MS — D2: ядро встигає показати «⏳ Виконую…», і швидкий результат завдання його не
  *            перезапише) у тій самій транзакції і «⏳ Виконую…»; демо — виконання одразу після доставки відповіді;
  *     інакше — виконання зараз, CAS executing → done / failed, результат замінює повідомлення підтвердження.
+ *   Повторна доставка ТОГО САМОГО натискання після збою процесу посеред синхронної дії (BotRequest.redelivered — ядро
+ *   перехопило незавершений рядок журналу): рядок у стані «executing» синхронної дії виконується знову (CAS executing →
+ *   executing за version — лише одна повторна обробка; синхронні дії ідемпотентні: перевірка, поле з очікуваною
+ *   версією, повторна синхронізація, масові дії CAS, «Запаковано» — already_packed, приймання — operationId = id
+ *   підтвердження, партія — позначка id підтвердження). Без redelivered — як і раніше «Дія вже виконується».
  *   «Скасувати» → CAS pending → cancelled; /cancel скасовує так само всі чинні pending цього чату (cancelPendingConfirmations).
  * Відкладене важке читання (startDeferredAction, дія з confirm: false): без кнопки підтвердження — рядок одразу
  *   «executing», повідомлення про хід (його id ядро зберігає) і те саме завдання messenger.action (у демо — одразу після
@@ -470,7 +475,13 @@ export async function handleConfirmCallback(req: BotRequest, verb: string, args:
     };
   }
 
-  if (row.status === "executing") return toast(t("bot.confirm.alreadyRunning"), { action: row.action, outcome: "ignored", ...target });
+  if (row.status === "executing") {
+    const resumable = req.redelivered ? getAction(row.action) : undefined;
+    if (!resumable || resumable.async || !actionNeedsConfirmation(resumable)) {
+      return toast(t("bot.confirm.alreadyRunning"), { action: row.action, outcome: "ignored", ...target });
+    }
+    return resumeSync(req, row, resumable, messageId);
+  }
   if (row.status === "expired") {
     return {
       reply: { actions: [answer(), editOrSend(caps, messageId, esc(t("bot.confirm.expired")))], journal: { action: row.action, outcome: "expired", ...target } },
@@ -531,25 +542,69 @@ export async function handleConfirmCallback(req: BotRequest, verb: string, args:
   if (!(await transition(db, row.id, ["pending"], "executing", now, { version: row.version }))) {
     return toast(t("bot.confirm.alreadyRunning"), { action: row.action, outcome: "ignored", ...target });
   }
+  return runSync(req, row, def, payload, messageId);
+}
+
+/** Синхронна дія після переходу в «executing»: виконання → CAS executing → done / failed → результат у повідомленні. */
+async function runSync(
+  req: BotRequest,
+  row: ConfirmationRow,
+  def: ActionDefinition,
+  payload: Record<string, unknown>,
+  messageId: number | null,
+): Promise<ConfirmCallbackResult> {
   const result = await executeDefinition(def, {
     ctx: req.ctx,
     actor: req.actor,
     link: req.link,
     locale: req.locale,
-    t,
-    caps,
+    t: req.t,
+    caps: req.caps,
     policy: req.policy,
     payload,
     confirmationId: row.id,
   });
-  await finishExecution(db, row.id, result, req.ctx.now());
+  await finishExecution(req.ctx.db, row.id, result, req.ctx.now());
   return {
     reply: {
-      actions: [answer(), editOrSend(caps, messageId, result.html, result.buttons), ...(result.extra ?? [])],
+      actions: [answer(), editOrSend(req.caps, messageId, result.html, result.buttons), ...(result.extra ?? [])],
       journal: { action: row.action, outcome: result.outcome, ...resultTarget(result, row.id) },
     },
     inlineRun: null,
   };
+}
+
+/**
+ * Повторна доставка натискання «Підтвердити», перша обробка якого впала посеред синхронної дії (рядок «executing»):
+ * права ПОТОЧНОГО актора → payload → CAS executing → executing за version (паралельна повторна доставка нічого не
+ * повторює) → та сама ідемпотентна дія.
+ */
+async function resumeSync(req: BotRequest, row: ConfirmationRow, def: ActionDefinition, messageId: number | null): Promise<ConfirmCallbackResult> {
+  const t = req.t;
+  const db = req.ctx.db;
+  const now = req.ctx.now();
+  const target = confirmationTarget(row.id);
+  const access = actionAccess(def, req.actor);
+  if (access !== "ok") {
+    await transition(db, row.id, ["executing"], "cancelled", now, { resultCode: "forbidden" });
+    const text = t(access === "owner_only" ? "bot.core.ownerOnly" : "bot.core.forbidden");
+    return { reply: { actions: [answer(), editOrSend(req.caps, messageId, esc(text))], journal: { action: row.action, outcome: "forbidden", ...target } }, inlineRun: null };
+  }
+  let payload: Record<string, unknown>;
+  try {
+    payload = storedPayload(def, row);
+  } catch {
+    await transition(db, row.id, ["executing"], "failed", now, { resultCode: "invalid_payload" });
+    return {
+      reply: { actions: [answer(), editOrSend(req.caps, messageId, esc(t("bot.core.invalidInput")))], journal: { action: row.action, outcome: "invalid", ...target } },
+      inlineRun: null,
+    };
+  }
+  if (!(await transition(db, row.id, ["executing"], "executing", now, { version: row.version }))) {
+    return toast(t("bot.confirm.alreadyRunning"), { action: row.action, outcome: "ignored", ...target });
+  }
+  logger.warn("messenger.confirmation_resumed", { action: row.action });
+  return runSync(req, row, def, payload, messageId);
 }
 
 export interface ExecutionReport {

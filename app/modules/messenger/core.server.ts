@@ -2,8 +2,13 @@
  * Етап 8: ядро месенджер-бота (контракт S8-0, реалізація S8-1A; docs/stage8-design.md §3, §5, §6).
  *
  * processInbound (одне вхідне оновлення від транспорту — вебхук Telegram S8-1B або симулятор демо):
- *  1. Дедуплікація: рядок messenger_journal вставляється ПЕРШИМ (унікальний (channel, update_id)); повтор → "duplicate",
- *     нічого не надсилається. Збій бази ДО цього рядка → InboundNotRecordedError (вебхук → 503, Telegram повторить — D9).
+ *  1. Дедуплікація: рядок messenger_journal вставляється ПЕРШИМ (унікальний (channel, update_id)); повтор завершеного
+ *     оновлення → "duplicate", нічого не надсилається. Повтор НЕЗАВЕРШЕНОГО (finished_at немає — процес упав посеред
+ *     обробки): молодший за INBOUND_RECLAIM_AFTER_MS → "duplicate" з retryLater (вебхук → 503, Telegram повторить), старший
+ *     → рядок перехоплюється (CAS) і оновлення обробляється знову (BotRequest.redelivered; обробники ідемпотентні) —
+ *     натискання не губиться. Збій бази ДО цього рядка → InboundNotRecordedError (вебхук → 503, Telegram повторить — D9).
+ *     Будь-яке оновлення з чату знімає позначку «чат недоступний» його прив'язки (blocked_at: бот заблоковано / чат не
+ *     знайдено — відправник сповіщень, notifications/sender.server.ts).
  *  2. Лише особистий чат (групи / канали → "ignored", без повідомлень).
  *  3. Обмеження частоти: > MESSENGER_LIMITS.inboundPerMinute рядків журналу з цієї адреси за 60 с → "rate_limited" без
  *     обробки (попередження — не частіше разу на хвилину).
@@ -26,11 +31,12 @@
  *     вимкнений бот, чужий чат) — порожню (D4); без відповіді лишаються лише повтори update_id. Помилки: ForbiddenError →
  *     «немає прав», DomainError → переклад, NotFoundError → «не знайдено», інше → загальна помилка + logger.error (тип /
  *     код, без тексту й адреси).
- *  9. Доставка deps.transport.deliver(address, дії) — ядро доставляє САМЕ (повернені actions — уже доставлені, для
- *     журналу маршруту й тестів); повідомлення з постійною клавіатурою І inline-кнопками / ForceReply ділиться на два
- *     (separateReplyKeyboards — одна розмітка на повідомлення, T71); id повідомлення з confirmationId →
- *     messenger_confirmations.message_id; рядок журналу завершується (дія, результат, прив'язка, актор, ціль, тривалість
- *     — без тексту й адреси).
+ *  9. Рядок журналу завершується (дія, результат, прив'язка, актор, ціль, тривалість — без тексту й адреси; finished_at)
+ *     ОДРАЗУ після обробки, ДО доставки: збій посеред доставки не призводить до повторної обробки й повторних
+ *     повідомлень (губиться лише недоставлена відповідь; дію вже виконано). Доставка deps.transport.deliver(address, дії)
+ *     — ядро доставляє САМЕ (повернені actions — уже доставлені, для журналу маршруту й тестів); повідомлення з
+ *     постійною клавіатурою І inline-кнопками / ForceReply ділиться на два (separateReplyKeyboards — одна розмітка на
+ *     повідомлення, T71); id повідомлення з confirmationId → messenger_confirmations.message_id.
  * 10. Демо: async-дія після «Підтвердити» і відкладене читання (startDeferredAction) виконуються одразу після доставки
  *     (той самий запит, свій рядок журналу kind "job"); у робочому режимі — завдання messenger.action.
  *
@@ -58,8 +64,17 @@ import {
 import { MESSENGER_LIMITS, SIMULATOR_ADDRESS_PREFIX, type JournalKind } from "./constants";
 import { describeError, InboundNotRecordedError } from "./errors.server";
 import { parseCommand } from "./interpreter";
-import { addressSha256, beginJournal, countRecentJournal, finishJournal, journalJob } from "./journal.server";
-import { findLinkForAddress, localeFromLanguageCode, redeemLinkCode, toLinkView, touchLink, type LinkRow, type RedeemRefusal } from "./links.server";
+import { addressSha256, beginJournal, countRecentJournal, finishJournal, journalJob, type JournalBeginResult } from "./journal.server";
+import {
+  clearLinkBlock,
+  findLinkForAddress,
+  localeFromLanguageCode,
+  redeemLinkCode,
+  toLinkView,
+  touchLink,
+  type LinkRow,
+  type RedeemRefusal,
+} from "./links.server";
 import { loadBotPolicy, policyAllowsActor } from "./policy.server";
 import { getScreen } from "./registry";
 import { esc, note, separateReplyKeyboards } from "./render";
@@ -202,6 +217,8 @@ interface Pass {
   journalId: number;
   addrSha: string;
   now: Date;
+  /** Повторна обробка оновлення, попередня спроба якого не завершилася (beginJournal). */
+  redelivered: { since: Date } | null;
 }
 
 export async function processInbound(deps: CoreDeps, env: InboundEnvelope): Promise<InboundResult> {
@@ -211,25 +228,40 @@ export async function processInbound(deps: CoreDeps, env: InboundEnvelope): Prom
   const now = deps.ctx.now();
   const kind = journalKindOf(env.event);
   const addrSha = addressSha256(env.channel, env.address);
-  let journalId: number | null;
+  let begun: JournalBeginResult;
   try {
-    journalId = await beginJournal(db, { channel: env.channel, updateId: env.updateId, addressSha256: addrSha, kind, at: now });
+    begun = await beginJournal(db, { channel: env.channel, updateId: env.updateId, addressSha256: addrSha, kind, at: now });
   } catch (e) {
     // Оновлення не записано (і не оброблено): транспорт має попросити канал повторити доставку (вебхук → 503, D9).
     throw new InboundNotRecordedError(e);
   }
   // Справжній повтор update_id — без жодної дії (навіть відповіді на кнопку: її вже дала перша обробка).
-  if (journalId === null) return { actions: [], outcome: "duplicate", journalKind: kind };
+  if (begun.kind === "duplicate") return { actions: [], outcome: "duplicate", journalKind: kind };
+  // Те саме оновлення ще обробляється (або обробка щойно впала): нічого не робимо, канал повторить пізніше.
+  if (begun.kind === "in_progress") return { actions: [], outcome: "duplicate", journalKind: kind, retryLater: true };
+  const journalId = begun.id;
+  if (begun.redelivered) logger.warn("messenger.inbound_reprocessed", { event: env.event.kind });
 
   let handled: Handled;
   try {
-    handled = await handleEnvelope(deps, env, { journalId, addrSha, now });
+    handled = await handleEnvelope(deps, env, { journalId, addrSha, now, redelivered: begun.redelivered });
   } catch (e) {
     // Збій до екрана (база тощо): повідомлення «помилка» й журнал error — вебхук усе одно відповідає 200 (§3).
     const t = makeT(localeFromLanguageCode(env.sender.languageCode));
     const d = describeError(e, t, localeFromLanguageCode(env.sender.languageCode), "messenger.inbound_failed");
     handled = { actions: [textAction(env.event, d.text, deps.transport.caps)], note: { action: "none", outcome: d.outcome } };
   }
+  // Обробку завершено (зміни в базі зафіксовано): рядок журналу — ДО доставки (повтор доставки оновлення — уже повтор).
+  await finishJournal(db, journalId, {
+    action: handled.note.action,
+    outcome: handled.note.outcome,
+    linkId: handled.linkId ?? null,
+    actor: handled.actor ?? null,
+    targetType: handled.note.targetType ?? null,
+    targetId: handled.note.targetId ?? null,
+    durationMs: Date.now() - startedMs,
+    finishedAt: deps.ctx.now(),
+  });
 
   const lt = makeT(handled.locale ?? localeFromLanguageCode(env.sender.languageCode));
   const actions = handled.silent
@@ -253,15 +285,6 @@ export async function processInbound(deps: CoreDeps, env: InboundEnvelope): Prom
   } catch (e) {
     logger.error("messenger.after_delivery_failed", runtimeErrorLogFields(e));
   }
-  await finishJournal(db, journalId, {
-    action: handled.note.action,
-    outcome: handled.note.outcome,
-    linkId: handled.linkId ?? null,
-    actor: handled.actor ?? null,
-    targetType: handled.note.targetType ?? null,
-    targetId: handled.note.targetId ?? null,
-    durationMs: Date.now() - startedMs,
-  });
 
   const delivered = [...actions];
   for (const id of inline) {
@@ -323,6 +346,8 @@ async function handleEnvelope(deps: CoreDeps, env: InboundEnvelope, pass: Pass):
 
   const policy = await loadBotPolicy(db);
   const found = await findLinkForAddress(db, env.channel, env.address);
+  // Чат написав боту — він знову доступний (розблокував бота / чат існує): сповіщення відновлюються.
+  if (found?.blockedAt) await clearLinkBlock(db, found.id);
   const locale = found ? linkLocale(found) : localeFromLanguageCode(env.sender.languageCode);
   const t = makeT(locale);
   if (!policy.enabled) return { ...(await disabledFlow(deps, env, pass, found, t)), locale };
@@ -343,7 +368,7 @@ async function handleEnvelope(deps: CoreDeps, env: InboundEnvelope, pass: Pass):
     return { actions: [textAction(env.event, t("bot.core.staffNotAllowed"), deps.transport.caps)], note: { action: "policy", outcome: "forbidden" }, ...linkRef, actor };
   }
   await touchLink(db, found.id, pass.now);
-  const req = buildRequest(deps, env, found, actor, policy, pass.now);
+  const req = buildRequest(deps, env, found, actor, policy, pass.now, pass.redelivered);
   const r = await dispatchEvent(req);
   return { actions: r.reply.actions, note: r.reply.journal, ...linkRef, actor, inlineRuns: r.inlineRun ? [r.inlineRun] : [] };
 }
@@ -369,7 +394,15 @@ async function disabledFlow(deps: CoreDeps, env: InboundEnvelope, pass: Pass, fo
   };
 }
 
-function buildRequest(deps: CoreDeps, env: InboundEnvelope, link: LinkRow, actor: Actor, policy: BotPolicy, now: Date): BotRequest {
+function buildRequest(
+  deps: CoreDeps,
+  env: InboundEnvelope,
+  link: LinkRow,
+  actor: Actor,
+  policy: BotPolicy,
+  now: Date,
+  redelivered: { since: Date } | null,
+): BotRequest {
   const locale = linkLocale(link);
   return {
     ctx: { ...deps.ctx, actor },
@@ -381,6 +414,7 @@ function buildRequest(deps: CoreDeps, env: InboundEnvelope, link: LinkRow, actor
     policy,
     event: env.event,
     messageId: env.event.kind === "callback" ? env.event.messageId : null,
+    ...(redelivered ? { redelivered } : {}),
   };
 }
 

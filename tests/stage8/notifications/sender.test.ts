@@ -171,13 +171,14 @@ describe("notification sender", () => {
     expect(later).toMatchObject({ sent: 2, messages: 2 });
   });
 
-  it("other errors → backoff 30 s · 2^(n−1); after outboxMaxAttempts → failed with the error code (journal «error»); 4xx → failed at once", async () => {
+  it("errors before the request was sent → backoff 30 s · 2^(n−1); after outboxMaxAttempts → failed with the error code (journal «error»); 403 → failed at once, the chat is marked unavailable", async () => {
     const t0 = nextDay();
     const row = await queue(ownerLink, "new_order", orderPayload(8001), t0);
     const transport = new ScriptedTransport(() => 0);
     let now = plus(t0, MIN_MS);
     for (let attempt = 1; attempt <= MESSENGER_LIMITS.outboxMaxAttempts; attempt++) {
-      transport.failures.push(Object.assign(new Error("Telegram sendMessage: network"), { code: "network" }));
+      // З'єднання не встановлено (ECONNREFUSED) — запит точно не надіслано: повтор безпечний.
+      transport.failures.push(Object.assign(new Error("Telegram sendMessage: network"), { code: "network", description: "TypeError/ECONNREFUSED" }));
       const r = await send(env, "demo", now, transport, { transportFor: () => transport });
       expect(r.claimed).toBe(1);
       const [x] = await env.handle.db.select().from(messengerOutbox).where(eq(messengerOutbox.id, row.id));
@@ -201,11 +202,14 @@ describe("notification sender", () => {
     transport.failures.push(Object.assign(new Error("Telegram sendMessage: api_403"), { code: "api_403" }));
     await send(env, "demo", plus(t0, 2 * MIN_MS), transport, { transportFor: () => transport });
     const [y] = await env.handle.db.select().from(messengerOutbox).where(eq(messengerOutbox.id, blocked.id));
-    expect(y).toMatchObject({ status: "failed", attempts: 1, errorCode: "api_403" });
-    expect(classifySendError({ code: "api_429", retryAfter: 3 })).toEqual({ code: "rate_limited", retryAfterMs: 3000, permanent: false });
+    expect(y).toMatchObject({ status: "failed", attempts: 1, errorCode: "chat_forbidden" });
+    const [staffRow] = await env.handle.db.select().from(messengerLinks).where(eq(messengerLinks.id, staffLink));
+    expect(staffRow).toMatchObject({ blockedCode: "chat_forbidden" });
+    expect(staffRow!.blockedAt).not.toBeNull();
+    expect(classifySendError({ code: "api_429", retryAfter: 3 })).toEqual({ code: "rate_limited", retryAfterMs: 3000, permanent: false, fate: "rate_limited" });
     expect(classifySendError({ code: "api_400" }).permanent).toBe(true);
-    expect(classifySendError({ code: "http_502" }).permanent).toBe(false);
-    expect(classifySendError(new Error("boom: +380671112233"))).toEqual({ code: "error", retryAfterMs: null, permanent: false });
+    expect(classifySendError({ code: "http_502" })).toMatchObject({ permanent: false, fate: "uncertain" });
+    expect(classifySendError(new Error("boom: +380671112233"))).toEqual({ code: "error", retryAfterMs: null, permanent: false, fate: "not_sent" });
   });
 
   it("no transport for the address → failed «transport_unavailable»; an invalid / extended payload → failed «invalid_payload» (the rest is sent)", async () => {

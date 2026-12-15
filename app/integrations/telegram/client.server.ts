@@ -18,7 +18,7 @@
  * політика повторів у транспорті (app/modules/telegram/transport.server.ts).
  */
 import { z } from "zod";
-import { TELEGRAM_TRANSPORT_LIMITS } from "./limits";
+import { TELEGRAM_LIMITS, TELEGRAM_TRANSPORT_LIMITS } from "./limits";
 import type {
   BotCommand,
   BotCommandScope,
@@ -204,12 +204,12 @@ export interface SendDocumentParams {
 
 /**
  * sendPhoto (Bot API, https://core.telegram.org/bots/api#sendphoto): photo — адреса HTTP(S), за якою Telegram сам
- * завантажує фото (T62: за адресою — до 5 МБ); підпис 0–1024 символи після розбору сутностей. Лише https:// — інше
- * клієнт не надсилає.
+ * завантажує фото (T62: за адресою — до 5 МБ; лише https:// — інше клієнт не надсилає), або файл multipart/form-data
+ * (T62: до 10 МБ; «Pass … a new photo using multipart/form-data»); підпис 0–1024 символи після розбору сутностей.
  */
 export interface SendPhotoParams {
   chat_id: number;
-  photo: string;
+  photo: string | InputFileUpload;
   caption?: string;
   parse_mode?: ParseMode;
   disable_notification?: boolean;
@@ -217,8 +217,27 @@ export interface SendPhotoParams {
   reply_markup?: ReplyMarkup;
 }
 
-/** Адреса фото для sendPhoto: лише https:// без пробілів і керівних символів. */
+/** Адреса фото для sendPhoto / sendMediaGroup: лише https:// без пробілів і керівних символів. */
 export const TELEGRAM_PHOTO_URL_RE = /^https:\/\/[^\s"<>\u0000-\u001f]+$/i;
+
+/** InputMediaPhoto (https://core.telegram.org/bots/api#inputmediaphoto): фото альбому за адресою https://. */
+export interface InputMediaPhoto {
+  type: "photo";
+  media: string;
+  caption?: string;
+  parse_mode?: ParseMode;
+}
+
+/**
+ * sendMediaGroup (https://core.telegram.org/bots/api#sendmediagroup, T84): 2–10 фото одним альбомом; повертає масив
+ * надісланих повідомлень. reply_markup альбом не має (кнопки — окремим повідомленням).
+ */
+export interface SendMediaGroupParams {
+  chat_id: number;
+  media: InputMediaPhoto[];
+  disable_notification?: boolean;
+  protect_content?: boolean;
+}
 
 /** T85 / T86. */
 export interface SendChatActionParams {
@@ -243,8 +262,13 @@ export interface TelegramBotClient {
   answerCallbackQuery(params: AnswerCallbackQueryParams): Promise<true>;
   /** Завантаження multipart/form-data (тайм-аут завантаження — 30 с). */
   sendDocument(params: SendDocumentParams): Promise<Message>;
-  /** Фото за адресою https:// (Telegram завантажує сам; JSON-запит, тайм-аут — як у інших методів). */
+  /**
+   * Фото за адресою https:// (Telegram завантажує сам; JSON-запит, тайм-аут — як у інших методів) або файлом
+   * (multipart/form-data, тайм-аут завантаження — 30 с).
+   */
   sendPhoto(params: SendPhotoParams): Promise<Message>;
+  /** Альбом 2–10 фото за адресами https:// (JSON-запит; Telegram завантажує всі фото — тайм-аут завантаження, 30 с). */
+  sendMediaGroup(params: SendMediaGroupParams): Promise<Message[]>;
   sendChatAction(params: SendChatActionParams): Promise<true>;
 }
 
@@ -306,6 +330,16 @@ const parseMessage: Parser<Message> = (r) => {
   return p.success ? (p.data as unknown as Message) : undefined;
 };
 const parseMessageOrTrue: Parser<Message | true> = (r) => (r === true ? true : parseMessage(r));
+const parseMessages: Parser<Message[]> = (r) => {
+  if (!Array.isArray(r) || r.length === 0) return undefined;
+  const out: Message[] = [];
+  for (const item of r) {
+    const m = parseMessage(item);
+    if (!m) return undefined;
+    out.push(m);
+  }
+  return out;
+};
 const parseBotInfo: Parser<BotFullInfo> = (r) => {
   const p = botInfoSchema.safeParse(r);
   if (!p.success) return undefined;
@@ -459,9 +493,30 @@ class HttpTelegramBotClient implements TelegramBotClient {
   }
 
   sendPhoto(params: SendPhotoParams): Promise<Message> {
+    if (typeof params.photo !== "string") {
+      // Файл (запасний шлях фото — photo-download.server.ts): multipart/form-data, як sendDocument (T2 / T61).
+      if (params.photo.bytes.byteLength > TELEGRAM_LIMITS.photoUploadMaxBytes) throw new Error("telegram: sendPhoto upload exceeds the 10 MB limit");
+      const form = new FormData();
+      form.append("chat_id", String(params.chat_id));
+      form.append("photo", new Blob([new Uint8Array(params.photo.bytes)], { type: params.photo.contentType }), params.photo.name);
+      if (params.caption !== undefined) form.append("caption", params.caption);
+      if (params.parse_mode !== undefined) form.append("parse_mode", params.parse_mode);
+      if (params.disable_notification !== undefined) form.append("disable_notification", String(params.disable_notification));
+      if (params.protect_content !== undefined) form.append("protect_content", String(params.protect_content));
+      if (params.reply_markup !== undefined) form.append("reply_markup", JSON.stringify(params.reply_markup));
+      return this.request("sendPhoto", form, undefined, this.uploadTimeoutMs, parseMessage);
+    }
     // Адреса фото — не секрет, але й не для журналів: у помилці лише назва методу й код (як в інших методах).
     if (!TELEGRAM_PHOTO_URL_RE.test(params.photo)) throw new Error("telegram: sendPhoto accepts https:// photo URLs only");
     return this.json("sendPhoto", params, parseMessage);
+  }
+
+  sendMediaGroup(params: SendMediaGroupParams): Promise<Message[]> {
+    const n = params.media.length;
+    if (n < TELEGRAM_LIMITS.mediaGroupMin || n > TELEGRAM_LIMITS.mediaGroupMax) throw new Error("telegram: sendMediaGroup needs 2-10 items");
+    if (params.media.some((m) => m.type !== "photo" || !TELEGRAM_PHOTO_URL_RE.test(m.media))) throw new Error("telegram: sendMediaGroup accepts https:// photo URLs only");
+    // Telegram завантажує всі фото альбому, поки ми чекаємо, — тайм-аут як для завантаження файлу.
+    return this.request("sendMediaGroup", JSON.stringify(params), { "Content-Type": "application/json; charset=utf-8" }, this.uploadTimeoutMs, parseMessages);
   }
 
   sendChatAction(params: SendChatActionParams): Promise<true> {

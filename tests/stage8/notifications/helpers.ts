@@ -101,6 +101,8 @@ export async function resetNotify(env: TestEnv): Promise<void> {
   await db.delete(messengerOutbox);
   await db.delete(messengerCursors);
   await db.delete(messengerJournal).where(eq(messengerJournal.kind, "notification"));
+  // Позначка «чат недоступний» (відправник після 403 / «chat not found») — у кожного тесту своя.
+  await db.update(messengerLinks).set({ blockedAt: null, blockedCode: null });
 }
 
 export async function outbox(env: TestEnv, filter: { linkId?: string; kind?: string } = {}) {

@@ -240,7 +240,16 @@ export async function loader({ request }: LoaderFunctionArgs) {
     policyVersion: owner ? versions.telegram : null,
     personalDataModes: [...PERSONAL_DATA_MODES],
     myLink: mine
-      ? { id: mine.id, status: mine.status, label: mine.label, linkedAt: mine.linkedAt, lastSeenAt: mine.lastSeenAt, version: mine.version }
+      ? {
+          id: mine.id,
+          status: mine.status,
+          label: mine.label,
+          linkedAt: mine.linkedAt,
+          lastSeenAt: mine.lastSeenAt,
+          version: mine.version,
+          // Чат недоступний (бота заблоковано / чат не знайдено): сповіщення призупинено, доки чат не напише боту.
+          blockedCode: mine.blockedCode,
+        }
       : null,
     linkingBlock: linkingBlock(ctx.actor, policy, mine),
     links: manageLinks
@@ -252,6 +261,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
           linkedAt: l.linkedAt,
           lastSeenAt: l.lastSeenAt,
           disabledAt: l.disabledAt,
+          blocked: l.blockedAt !== null,
           me: l.actorId === ctx.actor.id,
         }))
       : [],
@@ -723,6 +733,9 @@ function MyTelegramCard({ data, result }: { data: LoaderData; result: TelegramAc
             </Form>
           </Stack>
         ) : null}
+        {link && link.status === "active" && link.blockedCode ? (
+          <Banner tone="warning">{t("telegramPage.my.chatBlocked", { reason: t(`telegramPage.my.chatBlockedReason.${link.blockedCode}`) })}</Banner>
+        ) : null}
         {link && link.status === "disabled" ? <Banner tone="warning">{t("telegramPage.my.disabledByOwner")}</Banner> : null}
         {data.linkingBlock && data.linkingBlock !== "link_disabled" ? <Banner tone="warning">{t(`telegramPage.my.blocked.${data.linkingBlock}`)}</Banner> : null}
         {code ? <CodePanel code={code} mode={data.mode} simulatorHref={data.simulatorHref} /> : null}
@@ -939,7 +952,13 @@ function LinksCard({ data }: { data: LoaderData }) {
       key: "status",
       header: t("telegramPage.links.status"),
       render: (r) =>
-        r.status === "active" ? <Badge tone="success">{t("telegramPage.links.statusActive")}</Badge> : <Badge tone="critical">{t("telegramPage.links.statusDisabled")}</Badge>,
+        r.status !== "active" ? (
+          <Badge tone="critical">{t("telegramPage.links.statusDisabled")}</Badge>
+        ) : r.blocked ? (
+          <Badge tone="warning">{t("telegramPage.links.statusBlocked")}</Badge>
+        ) : (
+          <Badge tone="success">{t("telegramPage.links.statusActive")}</Badge>
+        ),
     },
     {
       key: "action",
@@ -987,6 +1006,11 @@ function LinksCard({ data }: { data: LoaderData }) {
           caption={t("telegramPage.links.title")}
           emptyState={<Text tone="subdued">{t("telegramPage.links.empty")}</Text>}
         />
+        {data.links.some((l) => l.status === "active" && l.blocked) ? (
+          <Text variant="body-sm" tone="subdued">
+            {t("telegramPage.links.blockedHint")}
+          </Text>
+        ) : null}
         <Text variant="body-sm" tone="subdued">
           {t("telegramPage.links.staffHint")}
         </Text>

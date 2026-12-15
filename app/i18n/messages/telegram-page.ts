@@ -81,6 +81,12 @@ const messages: MessageModule = {
     "telegramPage.my.unlinked": "Telegram відв'язано.",
     "telegramPage.my.disabledByOwner":
       "Власник вимкнув доступ до бота для вашого облікового запису. Щоб знову користуватися ботом, зверніться до власника.",
+    "telegramPage.my.chatBlocked":
+      "Сповіщення в Telegram призупинено: {reason}. Відкрийте чат із ботом і надішліть будь-яке повідомлення (або натисніть Start) — сповіщення відновляться самі.",
+    "telegramPage.my.chatBlockedReason.bot_blocked": "бота заблоковано в Telegram",
+    "telegramPage.my.chatBlockedReason.user_deactivated": "обліковий запис Telegram деактивовано",
+    "telegramPage.my.chatBlockedReason.chat_not_found": "Telegram не знаходить цей чат",
+    "telegramPage.my.chatBlockedReason.chat_forbidden": "Telegram не дозволяє боту писати в цей чат",
     "telegramPage.my.blocked.unsupported": "Прив'язати Telegram може лише користувач застосунку.",
     "telegramPage.my.blocked.inactive": "Ваш обліковий запис вимкнено — прив'язка недоступна.",
     "telegramPage.my.blocked.staff_not_allowed": "Власник вимкнув бота для працівників.",
@@ -180,6 +186,7 @@ const messages: MessageModule = {
     "telegramPage.links.status": "Стан",
     "telegramPage.links.statusActive": "Активна",
     "telegramPage.links.statusDisabled": "Вимкнена власником",
+    "telegramPage.links.statusBlocked": "Сповіщення не доходять",
     "telegramPage.links.disable": "Вимкнути",
     "telegramPage.links.disableTitle": "Вимкнути доступ до бота?",
     "telegramPage.links.disableConfirm":
@@ -188,6 +195,8 @@ const messages: MessageModule = {
     "telegramPage.links.empty": "Ще ніхто не прив'язав Telegram.",
     "telegramPage.links.staffHint":
       "Повністю вимкнути працівника (у застосунку й у боті) можна в розділі «Працівники»: бот одразу перестає його обслуговувати.",
+    "telegramPage.links.blockedHint":
+      "«Сповіщення не доходять» — користувач заблокував бота або чат Telegram недоступний. Бот не надсилає йому сповіщень, доки він сам не напише боту (будь-яке повідомлення або Start) — тоді все відновиться автоматично.",
     "telegramPage.links.offboardingWarning":
       "Видалення працівника в Shopify не вимикає його Telegram: вимкніть прив'язку тут або зніміть «Доступ увімкнено» в розділі «Працівники».",
     "telegramPage.links.ownDisableRefused":
@@ -344,6 +353,12 @@ const messages: MessageModule = {
       "The bot will stop answering in that chat and stop sending you notifications. You can link again at any time with a new code.",
     "telegramPage.my.unlinked": "Telegram is unlinked.",
     "telegramPage.my.disabledByOwner": "The owner has turned off bot access for your account. Contact the owner to use the bot again.",
+    "telegramPage.my.chatBlocked":
+      "Telegram notifications are paused: {reason}. Open the chat with the bot and send any message (or press Start) — notifications resume on their own.",
+    "telegramPage.my.chatBlockedReason.bot_blocked": "the bot is blocked in Telegram",
+    "telegramPage.my.chatBlockedReason.user_deactivated": "the Telegram account is deactivated",
+    "telegramPage.my.chatBlockedReason.chat_not_found": "Telegram cannot find this chat",
+    "telegramPage.my.chatBlockedReason.chat_forbidden": "Telegram does not let the bot write to this chat",
     "telegramPage.my.blocked.unsupported": "Only an app user can link Telegram.",
     "telegramPage.my.blocked.inactive": "Your account is deactivated — linking is not available.",
     "telegramPage.my.blocked.staff_not_allowed": "The owner has turned the bot off for staff.",
@@ -438,6 +453,7 @@ const messages: MessageModule = {
     "telegramPage.links.status": "Status",
     "telegramPage.links.statusActive": "Active",
     "telegramPage.links.statusDisabled": "Turned off by the owner",
+    "telegramPage.links.statusBlocked": "Notifications not delivered",
     "telegramPage.links.disable": "Turn off",
     "telegramPage.links.disableTitle": "Turn off bot access?",
     "telegramPage.links.disableConfirm": "The bot will stop serving this account, and the user cannot link Telegram again until you turn access back on.",
@@ -445,6 +461,8 @@ const messages: MessageModule = {
     "telegramPage.links.empty": "Nobody has linked Telegram yet.",
     "telegramPage.links.staffHint":
       "To deactivate a staff member completely (in the app and in the bot), use the “Staff” section: the bot stops serving them at once.",
+    "telegramPage.links.blockedHint":
+      "“Notifications not delivered” — the user blocked the bot or the Telegram chat is unavailable. The bot sends them no notifications until they write to the bot themselves (any message or Start) — then everything resumes automatically.",
     "telegramPage.links.offboardingWarning":
       "Removing a staff member in Shopify does not turn off their Telegram: turn off the link here or clear “Access enabled” in the “Staff” section.",
     "telegramPage.links.ownDisableRefused":

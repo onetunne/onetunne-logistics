@@ -14,11 +14,19 @@
  * - document → sendDocument multipart (T61, T80 ≤ 50 МБ), підпис — HTML, обрізаний до 1024 (T82), protect_content.
  * - photo → sendPhoto за адресою https:// (Telegram завантажує фото сам, T62 — до 5 МБ): підпис — HTML, обрізаний до
  *   1024, protect_content / disable_notification, inline-кнопки. Комплектація: для cdn.shopify.com — менше фото JPEG
- *   (width=800, format=pjpg для JPEG — pickingPhotoUrl). Фото лише ілюструє: відмову Telegram завантажити його (400 —
- *   «wrong file identifier/HTTP URL specified», «failed to get HTTP URL content», «wrong type of the web page content»
- *   тощо) і тайм-аут (Telegram завантажує файл, поки ми чекаємо; повтор міг би дати дубль) транспорт ПРОПУСКАЄ (null,
- *   у журналі — лише код), і решта дій — зокрема картка з кнопками після фото — доставляється. 429 (після політики
- *   повторів), 403 та інші збої — викликачу, як для інших дій. Адреса фото не журналюється.
+ *   (width=800, format=pjpg для JPEG і PNG — pickingPhotoUrl). Адресу, яку Telegram не прийняв (400 — «wrong file
+ *   identifier/HTTP URL specified», «failed to get HTTP URL content», «wrong type of the web page content» тощо), для
+ *   https://cdn.shopify.com сервер завантажує сам (photo-download.server.ts: лише цей хост, ≤ 5 МБ, ≤ 10 с, JPEG / PNG
+ *   за типом і сигнатурою) і надсилає файлом (multipart). Фото лише ілюструє: якщо й так не вийшло (інший хост, файл не
+ *   завантажився, Telegram відмовив і файлу) або результат невідомий (тайм-аут: Telegram завантажує файл, поки ми чекаємо;
+ *   повтор міг би дати дубль), фото ПРОПУСКАЄТЬСЯ (null, у журналі — лише код), і решта дій — зокрема картка з кнопками
+ *   після фото — доставляється. 429 (після політики повторів), 403 та інші збої — викликачу, як для інших дій. Адреса фото
+ *   не журналюється.
+ * - album → sendMediaGroup (T84: 2–10 фото за адресами, підписи — HTML ≤ 1024, без кнопок; одне фото — як photo).
+ *   Тайм-аут — результат невідомий: альбом не повторюється (null). Відмова 400 (якесь фото не завантажилось) →
+ *   fallback "singles" (типово): кожне фото окремо тим самим шляхом, що photo (із запасним завантаженням), з паузою
+ *   між ними ≈ 1 с (T128: ≈ 1 повідомлення / с у чат); fallback "none" — відмова викликачу (відправник черги веде хід сам).
+ *   Після фото / альбому наступне повідомлення тієї самої доставки — після такої ж паузи.
  * - answer → answerCallbackQuery (T47, текст ≤ 200 — T78); delete → deleteMessage (T76: лише молодші за 48 год; відмова
  *   400 + fallbackHtml → editMessageText цим текстом без кнопок — «🙈 Приховано.» замість даних, D5; документ так не
  *   змінити — відмову лише журналюємо кодом); typing → sendChatAction (T85 / T86). Ці три — «за можливості»: помилка API
@@ -29,9 +37,17 @@
  * продовження довгого тексту); answer / delete / typing — null; message_id 0 від Telegram («непридатне», T38) — null.
  * Помилки — TelegramApiError (код, без токена й тексту запиту).
  */
-import { TelegramApiError, withFloodRetry, type FloodRetryOptions, type TelegramBotClient } from "~/integrations/telegram/client.server";
+import {
+  TELEGRAM_PHOTO_URL_RE,
+  TelegramApiError,
+  withFloodRetry,
+  type FetchLike,
+  type FloodRetryOptions,
+  type TelegramBotClient,
+} from "~/integrations/telegram/client.server";
 import { splitAtLastLineBreak, splitHtmlMessage, truncateCaption, truncatePlain } from "~/integrations/telegram/html";
 import { TELEGRAM_CAPABILITIES, TELEGRAM_LIMITS } from "~/integrations/telegram/limits";
+import { allowedPhotoSource, downloadShopifyPhoto } from "~/integrations/telegram/photo-download.server";
 import type { InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message, ReplyKeyboardMarkup, ReplyMarkup } from "~/integrations/telegram/types";
 import { logger } from "~/lib/logger.server";
 import { utf8Bytes } from "~/modules/messenger/callbacks";
@@ -39,6 +55,7 @@ import type {
   ChannelCapabilities,
   MessengerTransport,
   OutAction,
+  OutAlbum,
   OutButton,
   OutDelete,
   OutDocument,
@@ -105,8 +122,11 @@ export function isNotModifiedError(e: unknown): boolean {
 /** Відмова Telegram виконати запит із такими даними (400): повідомлення не можна редагувати / видалити тощо. */
 const isBadRequest = (e: unknown): e is TelegramApiError => e instanceof TelegramApiError && e.code === "api_400";
 
-/** Фото не доставлено через саме фото (400 — адреса / вміст / тип файлу) або результат невідомий (тайм-аут). */
-const isSkippablePhotoError = (e: unknown): e is TelegramApiError => isBadRequest(e) || (e instanceof TelegramApiError && e.code === "timeout");
+/** Результат невідомий: тайм-аут (Telegram міг уже надіслати — повтор дав би дубль). */
+const isTimeout = (e: unknown): e is TelegramApiError => e instanceof TelegramApiError && e.code === "timeout";
+
+/** Пауза між фото / після фото в той самий чат (T128: ≈ 1 повідомлення / с; короткі пачки Telegram дозволяє). */
+export const PHOTO_PAUSE_MS = 1000;
 
 interface PartsMarkup {
   /** Розмітка першої частини (лише постійна клавіатура разом з inline-кнопками — див. опис модуля). */
@@ -117,8 +137,18 @@ interface PartsMarkup {
   silent?: boolean;
 }
 
-/** Політика 429 (очікування й межа — тести підставляють миттєве очікування). */
-export type TelegramTransportOptions = FloodRetryOptions;
+/**
+ * Політика 429 (очікування й межа — тести підставляють миттєве очікування), мережа запасного завантаження фото (тести —
+ * модель CDN Shopify; справжній cdn.shopify.com не викликається) і пауза між фото.
+ */
+export interface TelegramTransportOptions extends FloodRetryOptions {
+  photoFetch?: FetchLike;
+  photoPauseMs?: number;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** Дії, що створюють нове повідомлення в чаті (пауза після фото / альбому — перед ними). */
+const createsMessage = (a: OutAction) => a.kind === "message" || a.kind === "document" || a.kind === "photo" || a.kind === "album";
 
 export class TelegramTransport implements MessengerTransport {
   readonly channel = "telegram" as const;
@@ -132,12 +162,21 @@ export class TelegramTransport implements MessengerTransport {
   async deliver(address: string, actions: readonly OutAction[]): Promise<Array<number | null>> {
     const chatId = telegramChatId(address);
     const ids: Array<number | null> = [];
-    for (const action of actions) ids.push(await this.deliverOne(chatId, action));
+    let afterPhotos = false;
+    for (const action of actions) {
+      if (afterPhotos && createsMessage(action)) await this.pause();
+      ids.push(await this.deliverOne(chatId, action));
+      if (createsMessage(action)) afterPhotos = action.kind === "photo" || action.kind === "album";
+    }
     return ids;
   }
 
   private retry<T>(fn: () => Promise<T>): Promise<T> {
     return withFloodRetry(fn, this.opts);
+  }
+
+  private pause(): Promise<void> {
+    return (this.opts.sleep ?? defaultSleep)(this.opts.photoPauseMs ?? PHOTO_PAUSE_MS);
   }
 
   private async deliverOne(chatId: number, action: OutAction): Promise<number | null> {
@@ -150,6 +189,8 @@ export class TelegramTransport implements MessengerTransport {
         return this.sendDocument(chatId, action);
       case "photo":
         return this.sendPhoto(chatId, action);
+      case "album":
+        return this.sendAlbum(chatId, action);
       case "answer": {
         const text = action.text ? truncatePlain(action.text, TELEGRAM_LIMITS.callbackAnswerMax) : undefined;
         await this.bestEffort("answer", () =>
@@ -290,24 +331,85 @@ export class TelegramTransport implements MessengerTransport {
   private async sendPhoto(chatId: number, p: OutPhoto): Promise<number | null> {
     const caption = p.caption ? truncateCaption(p.caption, TELEGRAM_LIMITS.captionMax) : "";
     const inline = inlineKeyboard(p.buttons);
+    const common = {
+      chat_id: chatId,
+      ...(caption ? { caption, parse_mode: "HTML" as const } : {}),
+      ...(p.protect ? { protect_content: true } : {}),
+      ...(p.silent ? { disable_notification: true } : {}),
+      ...(inline ? { reply_markup: { inline_keyboard: inline } satisfies InlineKeyboardMarkup } : {}),
+    };
     try {
-      const sent = await this.retry(() =>
-        this.client.sendPhoto({
-          chat_id: chatId,
-          photo: p.url,
-          ...(caption ? { caption, parse_mode: "HTML" as const } : {}),
-          ...(p.protect ? { protect_content: true } : {}),
-          ...(p.silent ? { disable_notification: true } : {}),
-          ...(inline ? { reply_markup: { inline_keyboard: inline } satisfies InlineKeyboardMarkup } : {}),
-        }),
-      );
+      const sent = await this.retry(() => this.client.sendPhoto({ ...common, photo: p.url }));
       return usableId(sent);
     } catch (e) {
       // Фото, яке Telegram не зміг завантажити, не зупиняє решту дій (картку з кнопками під фото) — див. опис модуля.
-      if (!isSkippablePhotoError(e)) throw e;
+      if (isTimeout(e)) {
+        logger.warn("telegram.photo_skipped", { code: e.code });
+        return null;
+      }
+      if (!isBadRequest(e)) throw e;
       logger.warn("telegram.photo_skipped", { code: e.code });
+    }
+    // Запасний шлях: фото з CDN Shopify сервер завантажує сам і надсилає файлом (інші адреси — не завантажуються).
+    if (!allowedPhotoSource(p.url)) return null;
+    const downloaded = await downloadShopifyPhoto(p.url, { fetch: this.opts.photoFetch });
+    if (!downloaded.ok) {
+      logger.warn("telegram.photo_download_failed", { code: downloaded.code });
       return null;
     }
+    try {
+      const sent = await this.retry(() =>
+        this.client.sendPhoto({ ...common, photo: { name: downloaded.photo.name, contentType: downloaded.photo.contentType, bytes: downloaded.photo.bytes } }),
+      );
+      return usableId(sent);
+    } catch (e) {
+      if (!isBadRequest(e) && !isTimeout(e)) throw e;
+      logger.warn("telegram.photo_upload_skipped", { code: e.code });
+      return null;
+    }
+  }
+
+  /** Альбом (див. опис модуля): 2–10 фото — sendMediaGroup; одне — sendPhoto; відмова 400 → окремі фото (fallback). */
+  private async sendAlbum(chatId: number, a: OutAlbum): Promise<number | null> {
+    const photos = a.photos.filter((p) => TELEGRAM_PHOTO_URL_RE.test(p.url)).slice(0, TELEGRAM_LIMITS.mediaGroupMax);
+    const single = (p: OutAlbum["photos"][number]): OutPhoto => ({
+      kind: "photo",
+      url: p.url,
+      ...(p.caption ? { caption: p.caption } : {}),
+      ...(a.protect ? { protect: true } : {}),
+      ...(a.silent ? { silent: true } : {}),
+    });
+    if (photos.length === 0) return null;
+    if (photos.length < TELEGRAM_LIMITS.mediaGroupMin) return this.sendPhoto(chatId, single(photos[0]!));
+    try {
+      const sent = await this.retry(() =>
+        this.client.sendMediaGroup({
+          chat_id: chatId,
+          media: photos.map((p) => {
+            const caption = p.caption ? truncateCaption(p.caption, TELEGRAM_LIMITS.captionMax) : "";
+            return { type: "photo" as const, media: p.url, ...(caption ? { caption, parse_mode: "HTML" as const } : {}) };
+          }),
+          ...(a.silent ? { disable_notification: true } : {}),
+          ...(a.protect ? { protect_content: true } : {}),
+        }),
+      );
+      return sent[0] ? usableId(sent[0]) : null;
+    } catch (e) {
+      if (isTimeout(e)) {
+        // Telegram міг уже надіслати альбом — не повторюємо (дубль гірший за відсутні фото).
+        logger.warn("telegram.album_skipped", { code: e.code });
+        return null;
+      }
+      if (!isBadRequest(e) || a.fallback === "none") throw e;
+      logger.warn("telegram.album_fallback", { code: e.code, photos: photos.length });
+    }
+    let first: number | null = null;
+    for (let i = 0; i < photos.length; i++) {
+      if (i > 0) await this.pause();
+      const id = await this.sendPhoto(chatId, single(photos[i]!));
+      first ??= id;
+    }
+    return first;
   }
 
   private async sendDocument(chatId: number, d: OutDocument): Promise<number | null> {
