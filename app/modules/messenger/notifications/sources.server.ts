@@ -15,6 +15,11 @@
  *    рядків цієї мілісекунди пропускається, але курсор однаково просувається. У такому проході перекриття 10 хв не діє;
  *  - немає жодного одержувача → курсори просто переводяться на «зараз» (fastForwardCursors), без читання таблиць.
  *
+ * Затримки відстеження (waiting_handover, tracking_stale) під час збою опитування перевізника оцінюються станом на ПОЧАТОК
+ * збою (ScanWindow.tracking — monitoring/tracking-outage.server.ts, те саме правило, що в детекторі): відсутність нових
+ * статусів через збій API не стає «статус не змінювався 7 днів». Затримка, що настала під час збою й лишилася після
+ * відновлення, надсилається один раз — у прохід, що бачить tracking.poll_recovered (scanDelaysAfterRecovery).
+ *
  * Ключі ідемпотентності: new_order:<замовлення>; issue:<проблема>; waybill:<відправлення>:<стан>;
  * delay:<замовлення>:<вид>:<доба Києва моменту затримки>; returned:<замовлення>; return_case:<випадок>; stock:<попередження>;
  * receipt:<надходження>; refund:<факт повернення коштів>; job:<завдання>; carrier:<проблема>; bulk:<масова операція>.
@@ -45,10 +50,11 @@ import {
   stockAlerts,
   stockItems,
 } from "~/db/schema";
-import { delayCondition } from "~/modules/bulk-operations/filter.server";
+import { delayCondition, TRACKING_DELAY_KINDS } from "~/modules/bulk-operations/filter.server";
 import { DELAY_THRESHOLD_HOURS } from "~/modules/commands/limits";
 import { BULK_KINDS, BULK_STATUSES, type BulkCounts, type DelayKind } from "~/modules/commands/types";
 import { logger } from "~/lib/logger.server";
+import { trackingRecoveriesSince, type TrackingScope } from "~/modules/monitoring/tracking-outage.server";
 import { categoryCodeFilter } from "~/modules/problems/categories";
 import { NOTIFICATION_SOURCES, type NotificationSource, type OutboxKind } from "../constants";
 import type { ActionResultPayload } from "./payloads";
@@ -89,6 +95,16 @@ export interface ScanWindow {
   limit: number;
   /** Межа добору мілісекунди останнього рядка повної сторінки (типово SOURCE_BOUNDARY_LIMIT). */
   boundaryLimit?: number;
+  /**
+   * Лише джерело «затримки»: перевізники з відстеженням і їхні поточні збої опитування (loadTrackingScope). Без нього
+   * умови затримок відстеження — станом на «зараз», а відновлення після збою не перевіряються.
+   */
+  tracking?: TrackingScope;
+}
+
+/** Контекст проходу, який джерело не читає саме (notify.server.ts). */
+export interface ScanContext {
+  tracking?: TrackingScope;
 }
 
 export interface ScanResult {
@@ -342,6 +358,25 @@ function delayStartSql(kind: DelayKind): SQL {
 }
 
 const DELAY_SCAN_KINDS: readonly DelayKind[] = ["waiting_waybill", "waiting_handover", "tracking_stale", "delivery_problem"];
+/** Затримки, що залежать від даних відстеження перевізника (оцінюються з урахуванням збою опитування). */
+const TRACKING_DELAY_SCAN_KINDS: readonly DelayKind[] = DELAY_SCAN_KINDS.filter((k) => TRACKING_DELAY_KINDS.has(k));
+
+interface DelayRow {
+  orderId: string;
+  orderNumber: string;
+  country: string | null;
+  keyMs: number;
+}
+
+/** Подія затримки: ключ ідемпотентності — доба Києва МОМЕНТУ ПОЧАТКУ затримки (той самий у звичайного й пізнього сканування). */
+function delayEvent(r: DelayRow, kind: DelayKind, at: Date): NotificationEvent {
+  return {
+    kind: "delivery_delay",
+    dedupeKey: `delay:${r.orderId}:${kind}:${kyivClock(new Date(r.keyMs)).date}`,
+    payload: { ...orderRef(r), delay: kind, hours: delayHours(kind) },
+    at,
+  };
+}
 
 /** Затримки: замовлення, що СТАЛИ затриманими у вікні (момент початку затримки ≥ курсора) і досі затримані. */
 async function scanDelays(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
@@ -353,23 +388,61 @@ async function scanDelays(db: DbOrTx, w: ScanWindow): Promise<ScanResult> {
       db
         .select({ orderId: orders.id, orderNumber: orders.orderNumber, country: orders.shipCountryCode, keyMs: keyMsOf(start) })
         .from(orders)
-        .where(and(delayCondition(kind, w.now), exprRange(start, r)))
+        .where(and(delayCondition(kind, w.now, w.tracking?.outage), exprRange(start, r)))
         .orderBy(sql`(${start}) asc`)
         .limit(r.limit),
     );
-    for (const r of rows) {
-      // Момент початку затримки до мілісекунди (як і раніше: дата JS) — доба Києва ключа ідемпотентності.
-      const at = new Date(r.keyMs);
-      events.push({
-        kind: "delivery_delay",
-        dedupeKey: `delay:${r.orderId}:${kind}:${kyivClock(at).date}`,
-        payload: { ...orderRef(r), delay: kind, hours: delayHours(kind) },
-        at,
-      });
-    }
+    // Момент початку затримки до мілісекунди (як і раніше: дата JS) — доба Києва ключа ідемпотентності.
+    for (const r of rows) events.push(delayEvent(r, kind, new Date(r.keyMs)));
     truncated.push(next);
   }
+  const seen = new Set(events.map((e) => e.dedupeKey));
+  for (const e of await scanDelaysAfterRecovery(db, w)) {
+    if (seen.has(e.dedupeKey)) continue;
+    seen.add(e.dedupeKey);
+    events.push(e);
+  }
   return { events, truncatedAt: earliest(...truncated) };
+}
+
+/**
+ * Затримки відстеження, що настали ПІД ЧАС збою опитування перевізника (момент початку — між першим невдалим опитуванням
+ * і відновленням) і лишилися після відновлення: під час збою їх не надіслано (умова — станом на початок збою), а курсор
+ * джерела вже за моментом їхнього початку. Надсилаються в прохід, що бачить відновлення (tracking.poll_recovered з
+ * моменту курсора; перекриття вікна — повтор, який відсікає той самий ключ ідемпотентності), момент події —
+ * відновлення. Без відновлень у вікні — один запит.
+ */
+async function scanDelaysAfterRecovery(db: DbOrTx, w: ScanWindow): Promise<NotificationEvent[]> {
+  const carriers = w.tracking?.carriers ?? [];
+  if (carriers.length === 0) return [];
+  const recoveries = await trackingRecoveriesSince(db, carriers, w.from);
+  const cap = Math.max(1, w.boundaryLimit ?? SOURCE_BOUNDARY_LIMIT);
+  const events: NotificationEvent[] = [];
+  for (const rec of recoveries) {
+    for (const kind of TRACKING_DELAY_SCAN_KINDS) {
+      const start = delayStartSql(kind);
+      const rows = await db
+        .select({ orderId: orders.id, orderNumber: orders.orderNumber, country: orders.shipCountryCode, keyMs: keyMsOf(start) })
+        .from(orders)
+        .where(
+          and(
+            delayCondition(kind, w.now, w.tracking?.outage),
+            sql`(${start}) >= ${ts(new Date(rec.outageStartMs))}`,
+            sql`(${start}) < ${ts(new Date(rec.recoveredMs))}`,
+            sql`exists (select 1 from ${shipments} s where s.order_id = ${orders.id} and s.status = 'created' and s.carrier_code = ${rec.carrier})`,
+          ),
+        )
+        .orderBy(sql`(${start}) asc`)
+        .limit(cap + 1);
+      if (rows.length > cap) {
+        // Лише назва запиту й кількості (без даних рядків).
+        logger.warn("messenger.notify_boundary_capped", { query: `delays.${kind}.recovered`, pageRows: rows.length, kept: cap, cap });
+        rows.length = cap;
+      }
+      for (const r of rows) events.push(delayEvent(r, kind, new Date(rec.recoveredMs)));
+    }
+  }
+  return events;
 }
 
 /** Види випадків повернення, за якими посилка повертається (лише повернення коштів / втрата — ні). */
@@ -744,13 +817,14 @@ export async function scanSource(
   now: Date,
   limit = SOURCE_SCAN_LIMIT,
   boundaryLimit = SOURCE_BOUNDARY_LIMIT,
+  context: ScanContext = {},
 ): Promise<SourceScan> {
   const cursor = await readCursor(db, source);
   if (!cursor) {
     await initCursor(db, source, now);
     return { initialized: true, events: [], nextCursor: null };
   }
-  const result = await SOURCE_SCANNERS[source](db, { from: cursor, now, limit, boundaryLimit });
+  const result = await SOURCE_SCANNERS[source](db, { from: cursor, now, limit, boundaryLimit, ...context });
   const nextCursor = result.truncatedAt ?? new Date(now.getTime() - SOURCE_OVERLAP_MS);
   return { initialized: false, events: result.events, nextCursor };
 }

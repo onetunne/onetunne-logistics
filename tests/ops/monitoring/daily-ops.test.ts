@@ -2,14 +2,15 @@
  * Щоденний короткий звіт власнику (daily_ops_report) — PGlite (PostgreSQL з TEST_DATABASE_URL), чиста база, демо з
  * прив'язками симулятора:
  * - кількості дня за Києвом (нові оплачені, запаковані, доставлені, повернення) і стан на момент звіту (без накладної,
- *   не передано, у дорозі, на митниці, відкриті проблеми за пріоритетами, помилки інтеграцій);
+ *   не передано, у дорозі, на митниці, повертаються, повернулись і чекають приймання, доставку не підтверджено, відкриті
+ *   проблеми за пріоритетами, помилки інтеграцій і поточні збої);
  * - той самий час, що й щоденний фінансовий звіт прив'язки; раз на день; лише власник; вимикається налаштуванням
  *   monitoring.dailyReport;
  * - суворий payload (лише кількості) і текст без сум.
  */
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { auditLog, issues, messengerLinks, orderPacking } from "~/db/schema";
+import { auditLog, issues, messengerLinks, orderPacking, shipments } from "~/db/schema";
 import { makeT } from "~/i18n";
 import { buildDailyOpsReport } from "~/modules/monitoring/daily-ops.server";
 import { OUTBOX_PAYLOADS } from "~/modules/messenger/notifications/payloads";
@@ -105,8 +106,12 @@ describe("daily ops report", () => {
       delivered: 2,
       returned: 1,
       packedToday: 1,
+      returning: 0,
+      returnedAwaiting: 0,
+      deliveryUnconfirmed: 0,
       problems: { critical: 2, high: 1, normal: 1, low: 1 },
       integrationErrors: 1,
+      outages: [],
     });
     expect(OUTBOX_PAYLOADS.daily_ops_report.safeParse(p).success).toBe(true);
     expect(OUTBOX_PAYLOADS.daily_ops_report.safeParse({ ...p, revenue: 100 }).success).toBe(false);
@@ -146,5 +151,34 @@ describe("daily ops report", () => {
     const link = (await env.handle.db.select().from(messengerLinks).where(eq(messengerLinks.id, ownerLink)))[0]!;
     // Дата фінансового звіту не змінюється коротким звітом.
     expect(link.lastDailyReportOn).toBeNull();
+  });
+
+  it("returns in progress, returned parcels awaiting acceptance, unconfirmed deliveries and the current outage (one line per integration)", async () => {
+    const db = env.handle.db;
+    const returning = await addOrder(env, { placedAt: new Date("2026-11-05T09:00:00Z"), status: "delivery_problem" });
+    const returningShipment = await addShipment(env, returning.id, { createdAt: new Date("2026-11-06T09:00:00Z"), handedOverAt: new Date("2026-11-07T09:00:00Z"), trackingStatus: "returning" });
+    await db.update(shipments).set({ returnDetectedAt: new Date("2026-11-15T09:00:00Z") }).where(eq(shipments.id, returningShipment));
+    // Повернення вже доставлено відправнику / доставку не підтверджено — не «повертаються».
+    const back = await addOrder(env, { placedAt: new Date("2026-11-05T09:00:00Z"), status: "returned" });
+    const backShipment = await addShipment(env, back.id, { createdAt: new Date("2026-11-06T09:00:00Z"), handedOverAt: new Date("2026-11-07T09:00:00Z"), trackingStatus: "returned" });
+    await db.update(shipments).set({ returnDetectedAt: new Date("2026-11-12T09:00:00Z"), returnedAt: new Date("2026-11-17T09:00:00Z") }).where(eq(shipments.id, backShipment));
+    const unsure = await addOrder(env, { placedAt: new Date("2026-11-05T09:00:00Z"), status: "delivery_problem" });
+    const unsureShipment = await addShipment(env, unsure.id, { createdAt: new Date("2026-11-06T09:00:00Z"), handedOverAt: new Date("2026-11-07T09:00:00Z"), trackingStatus: "delivered" });
+    await db.update(shipments).set({ returnDetectedAt: new Date("2026-11-12T09:00:00Z"), deliveryUnconfirmedAt: new Date("2026-11-17T09:00:00Z") }).where(eq(shipments.id, unsureShipment));
+    const since = new Date("2026-11-18T08:42:00Z");
+    await db.insert(issues).values([
+      { orderId: back.id, code: "PARCEL_RETURNED", severity: "warning", params: {}, fingerprint: `${back.id}:PARCEL_RETURNED:` },
+      { orderId: unsure.id, code: "DELIVERY_UNCONFIRMED", severity: "warning", params: {}, fingerprint: `${unsure.id}:DELIVERY_UNCONFIRMED:` },
+      { orderId: null, code: "INTEGRATION_ERROR", severity: "error", priority: 3, level: 1, params: { count: 4, threshold: 3 }, fingerprint: "monitor:INTEGRATION_ERROR:carrier", createdAt: since, updatedAt: since },
+    ]);
+    const p = await buildDailyOpsReport(db, DAY, NOW);
+    expect(p).toMatchObject({ returning: 1, returnedAwaiting: 1, deliveryUnconfirmed: 1, integrationErrors: 2, outages: [{ integration: "carrier", since: since.toISOString() }] });
+    expect(OUTBOX_PAYLOADS.daily_ops_report.safeParse(p).success).toBe(true);
+    const html = renderDailyOpsReport(makeT("uk"), "uk", p).html;
+    expect(html).toContain("Повертаються відправнику: 1");
+    expect(html).toContain("Повернулись, чекають приймання на склад: 1");
+    expect(html).toContain("Доставку не підтверджено: 1");
+    expect(html).toContain("🔌 Збій: Перевізник (відстеження) — виявлено 18.11.2026, 10:42");
+    expect(html).not.toMatch(/€|EUR|UAH|₴|\$/);
   });
 });

@@ -39,11 +39,13 @@ import {
   loadShopifySyncStatus,
   type AttentionTile,
 } from "~/modules/dashboard/attention.server";
+import { loadTrackingOutage, NO_TRACKING_OUTAGE } from "~/modules/monitoring/tracking-outage.server";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
 import type { RequestContext } from "~/server/types";
 import {
   Badge,
+  Banner,
   Button,
   Card,
   ConfirmSubmitButton,
@@ -81,6 +83,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const canPlanBatches = canViewWarehouse && can(ctx.actor, "production.manage");
   const now = ctx.now();
   const today = businessDate(now);
+  // Збій опитування відстеження перевізника (те саме правило, що в детекторі): плитки відправлень рахують «без руху»
+  // станом на початок збою, а головна показує одне повідомлення на перевізника. Без перевізників з відстеженням (демо)
+  // — без запитів.
+  const trackingOutage = canViewOrders || canViewProblems ? await loadTrackingOutage(ctx) : NO_TRACKING_OUTAGE;
 
   // Етап 6, WP8 (§18.3): віджет фінансів — лише власник (finance.view + роль owner); працівнику `finance: null` і жодної
   // фінансової розмітки (сервіс віджета навіть не викликається).
@@ -88,7 +94,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     await Promise.all([
       canViewOrders || canBulk ? countOrdersByStatus(ctx.db) : null,
       canViewProblems ? countOpenIssues(ctx.db) : null,
-      canViewOrders ? countShipmentAttention(ctx.db, now) : null,
+      canViewOrders ? countShipmentAttention(ctx.db, now, trackingOutage) : null,
       canViewOrders ? listShipments(ctx.db, { limit: 5 }) : null,
       getSetting(ctx.db, "automation"),
       canViewWarehouse ? loadAlertSummary(ctx.db, 3) : null,
@@ -116,6 +122,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
       shipments: shipmentAttention,
     }),
     paidCount: counts && canBulk ? counts.paid : null,
+    /** Поточні збої відстеження: перевізник (код і назва) і початок збою (ISO). */
+    trackingOutages: [...trackingOutage.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([code, sinceMs]) => ({ code, name: ctx.carriers.get(code)?.displayName ?? code, since: new Date(sinceMs).toISOString() })),
     sync: {
       shopify: shopify
         ? { demo: false as const, connected: shopify.connected, lastWebhookAt: shopify.lastWebhookAt, productsSyncedAt: shopify.productsSyncedAt }
@@ -557,6 +567,28 @@ function AttentionTileLink({ tile }: { tile: AttentionItem }) {
   );
 }
 
+/**
+ * Збій відстеження перевізника: одне повідомлення на перевізника з часом початку (Київ); посилання на центр проблем,
+ * відфільтрований на помилки інтеграцій, — лише з переглядом проблем.
+ */
+function TrackingOutageNotice({ outage }: { outage: LoaderData["trackingOutages"][number] }) {
+  const t = useT();
+  const locale = useLocale();
+  const href = useHref();
+  const canDo = useCan();
+  return (
+    <div data-testid="home-tracking-outage" data-carrier={outage.code}>
+      <Banner
+        tone="warning"
+        title={t("dashboard.trackingOutage.title", { carrier: outage.name })}
+        action={canDo("problems.view") ? <Link to={href("problems?code=INTEGRATION_ERROR")}>{t("dashboard.trackingOutage.link")}</Link> : undefined}
+      >
+        {t("dashboard.trackingOutage.body", { since: formatDateTime(outage.since, locale) })}
+      </Banner>
+    </div>
+  );
+}
+
 /** Один пункт смуги «Синхронізація»: посилання на сторінку налаштувань/синхронізації, якщо вона доступна. */
 function SyncItem({ to, name, badge, meta, testId }: { to: string | null; name: string; badge: ReactNode; meta: ReactNode; testId: string }) {
   const body = (
@@ -736,6 +768,10 @@ export default function DashboardPage() {
       <style data-ot-home="" dangerouslySetInnerHTML={{ __html: PAGE_CSS }} />
       <Stack gap={5}>
         <ActionBanner data={actionData} />
+
+        {data.trackingOutages.map((outage) => (
+          <TrackingOutageNotice key={outage.code} outage={outage} />
+        ))}
 
         {data.attention.length > 0 ? (
           <section data-testid="home-attention">

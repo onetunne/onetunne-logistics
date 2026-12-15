@@ -1,7 +1,8 @@
 import type { MessageModule } from "../types";
 
 /**
- * Головна сторінка: «Потребує уваги», «Синхронізація», швидкі дії, останні накладні, склад, автоматизація.
+ * Головна сторінка: збій відстеження перевізника, «Потребує уваги», «Синхронізація», швидкі дії, останні накладні, склад,
+ * автоматизація.
  * Ключі dashboard.automation.pausedTitle / pausedBody також використовує глобальний банер у app/components/layout.tsx.
  */
 const messages: MessageModule = {
@@ -21,6 +22,11 @@ const messages: MessageModule = {
     "dashboard.attention.delayed.hint": "Не передано > {notSent} дн. · без руху > {inTransit} дн.",
     "dashboard.attention.customs.label": "Проблеми з митницею",
     "dashboard.attention.customs.hint": "На митниці > {days} дн.",
+    // Збій відстеження перевізника (повідомлення над плитками)
+    "dashboard.trackingOutage.title": "{carrier}: відстеження не отримує даних",
+    "dashboard.trackingOutage.body":
+      "Збій з {since}. Статуси посилок не оновлюються, тож затримки й митниця рахуються станом на початок збою. Перевірте підключення перевізника.",
+    "dashboard.trackingOutage.link": "Помилки інтеграцій",
 
     // «Синхронізація»
     "dashboard.sync.title": "Синхронізація",
@@ -142,6 +148,10 @@ const messages: MessageModule = {
     "dashboard.attention.delayed.hint": "Not handed over > {notSent}d · no update > {inTransit}d",
     "dashboard.attention.customs.label": "Customs issues",
     "dashboard.attention.customs.hint": "In customs > {days}d",
+    "dashboard.trackingOutage.title": "{carrier}: tracking is not receiving data",
+    "dashboard.trackingOutage.body":
+      "Outage since {since}. Parcel statuses are not updated, so delays and customs are counted as of the outage start. Check the carrier connection.",
+    "dashboard.trackingOutage.link": "Integration errors",
 
     // "Sync"
     "dashboard.sync.title": "Sync",

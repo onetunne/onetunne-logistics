@@ -8,6 +8,9 @@
  * - placedFrom / placedTo — дата оформлення за Києвом (включно);
  * - priority — normal / high / urgent (orders.priority 0 / 1 / 2);
  * - delay — затримка певного виду (пороги DELAY_THRESHOLD_HOURS, limits.ts; опис видів — DELAY_KINDS, types.ts).
+ *   Види, що залежать від відстеження (TRACKING_DELAY_KINDS: немає передачі, статус без змін), під час збою опитування
+ *   перевізника оцінюються станом на початок збою (outage — monitoring/tracking-outage.server.ts; те саме правило, що в
+ *   детекторі контролю доставки): відсутність нових статусів через збій API — не «затримка посилки».
  * Без фільтра статусу й номерів сторінка обмежує набір типовими статусами виду (candidates.server.ts).
  */
 import { and, inArray, sql, type SQL } from "drizzle-orm";
@@ -17,6 +20,7 @@ import { BUSINESS_TIME_ZONE } from "~/lib/format";
 import { normalizeOrderNumber, type BulkFilter } from "~/modules/commands/catalog";
 import { DELAY_THRESHOLD_HOURS } from "~/modules/commands/limits";
 import type { DelayKind } from "~/modules/commands/types";
+import type { TrackingOutage } from "~/modules/monitoring/tracking-outage.server";
 import { categoryCodeFilter } from "~/modules/problems/categories";
 
 /** Пріоритет фільтра → orders.priority. */
@@ -51,8 +55,26 @@ export const hasActiveShipment = sql`exists (select 1 from ${shipments} s where 
 const notFulfilledInShopify = sql`not (coalesce(${orders.fulfillmentStatus}, '') = 'fulfilled'
   or (coalesce(${orders.fulfillmentStatus}, '') = 'partially_fulfilled' and coalesce(${orders.shopifyShippableFulfilled}, true)))`;
 
-/** Умова затримки виду (now — ctx.now()). */
-export function delayCondition(kind: DelayKind, now: Date): SQL {
+/** Види затримки, що залежать від даних відстеження перевізника (під час збою опитування — станом на його початок). */
+export const TRACKING_DELAY_KINDS: ReadonlySet<DelayKind> = new Set<DelayKind>(["waiting_handover", "tracking_stale"]);
+
+/**
+ * Межа умови тривалості накладної перевізника (timestamptz): «зараз» − години; під час збою опитування перевізника цієї
+ * накладної (`carrier` — SQL-вираз коду перевізника) — початок збою − години (dataNowMs детектора). Без збою — константа.
+ */
+export function carrierCutoffSql(carrier: SQL, now: Date, hours: number, outage?: TrackingOutage): SQL {
+  const at = (ms: number) => sql`${new Date(ms - hours * HOUR_MS).toISOString()}::timestamptz`;
+  const nowMs = now.getTime();
+  const branches = [...(outage ?? new Map<string, number>()).entries()]
+    .filter(([, since]) => Number.isFinite(since) && since < nowMs)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([code, since]) => sql`when ${code} then ${at(since)}`);
+  if (branches.length === 0) return at(nowMs);
+  return sql`(case ${carrier} ${sql.join(branches, sql` `)} else ${at(nowMs)} end)`;
+}
+
+/** Умова затримки виду (now — ctx.now(); outage — поточні збої опитування перевізників, типово немає). */
+export function delayCondition(kind: DelayKind, now: Date, outage?: TrackingOutage): SQL {
   const before = (hours: number) => new Date(now.getTime() - hours * HOUR_MS).toISOString();
   switch (kind) {
     case "waiting_waybill":
@@ -61,11 +83,11 @@ export function delayCondition(kind: DelayKind, now: Date): SQL {
     case "waiting_handover":
       return sql`(${orders.status} in ${list(WAITING_HANDOVER_STATUSES)} and exists (
         select 1 from ${shipments} s where s.order_id = ${orders.id} and s.status = 'created' and s.handed_over_at is null
-          and s.created_at < ${before(DELAY_THRESHOLD_HOURS.waiting_handover)}::timestamptz))`;
+          and s.created_at < ${carrierCutoffSql(sql`s.carrier_code`, now, DELAY_THRESHOLD_HOURS.waiting_handover, outage)}))`;
     case "tracking_stale":
       return sql`(${orders.status} in ${list(IN_TRANSIT_STATUSES)} and exists (
         select 1 from ${shipments} s where s.order_id = ${orders.id} and s.status = 'created' and s.handed_over_at is not null
-          and coalesce(s.carrier_status_at, s.handed_over_at) < ${before(DELAY_THRESHOLD_HOURS.tracking_stale)}::timestamptz))`;
+          and coalesce(s.carrier_status_at, s.handed_over_at) < ${carrierCutoffSql(sql`s.carrier_code`, now, DELAY_THRESHOLD_HOURS.tracking_stale, outage)}))`;
     case "delivery_problem":
       return sql`${orders.status} = 'delivery_problem'`;
     default: {
@@ -88,9 +110,9 @@ export function problemCategoryCondition(category: NonNullable<BulkFilter["probl
 
 /**
  * Умови фільтра (без типового набору статусів виду). Порожній фільтр → []. Номери нормалізуються
- * (normalizeOrderNumber: "1850" → "#1850").
+ * (normalizeOrderNumber: "1850" → "#1850"). outage — поточні збої опитування перевізників (затримки відстеження).
  */
-export function bulkFilterConditions(filter: BulkFilter, now: Date): SQL[] {
+export function bulkFilterConditions(filter: BulkFilter, now: Date, outage?: TrackingOutage): SQL[] {
   const out: SQL[] = [];
   if (filter.status?.length) out.push(inArray(orders.status, [...filter.status]));
   if (filter.orderNumbers?.length) out.push(inArray(orders.orderNumber, [...new Set(filter.orderNumbers.map(normalizeOrderNumber))]));
@@ -99,7 +121,7 @@ export function bulkFilterConditions(filter: BulkFilter, now: Date): SQL[] {
   if (filter.placedFrom) out.push(sql`(${orders.placedAt} at time zone ${BUSINESS_TIME_ZONE})::date >= ${filter.placedFrom}::date`);
   if (filter.placedTo) out.push(sql`(${orders.placedAt} at time zone ${BUSINESS_TIME_ZONE})::date <= ${filter.placedTo}::date`);
   if (filter.priority) out.push(sql`${orders.priority} = ${PRIORITY_VALUE[filter.priority]}`);
-  if (filter.delay) out.push(delayCondition(filter.delay, now));
+  if (filter.delay) out.push(delayCondition(filter.delay, now, outage));
   return out;
 }
 

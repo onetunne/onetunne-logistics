@@ -1,7 +1,8 @@
 /**
  * Контроль доставки й інтеграцій: пороги на сторінці «Налаштування» → «Сповіщення» (monitoring.settings.*), коротка
  * причина зі значеннями (monitoring.reason.<код>), назви інтеграцій (monitoring.integration.*), зведення проблем
- * власнику (bot.notify.msg.problem_alert.*, monitoring.alert.*), щоденний короткий звіт (bot.monitoring.daily.*),
+ * власнику (bot.notify.msg.problem_alert.*, monitoring.alert.* — і про збої інтеграцій, і про їх завершення), щоденний
+ * короткий звіт (bot.monitoring.daily.*, з поверненнями, непідтвердженою доставкою й поточними збоями інтеграцій),
  * розділ бота «🚨 Проблеми» (bot.problems.*, bot.menu.problems) і назва фонового завдання детектора.
  * Лише кількості, номери замовлень, країни, тривалості й пороги — без персональних даних і сум.
  */
@@ -12,9 +13,16 @@ const messages: MessageModule = {
     // Зведення проблем власнику (Telegram)
     "bot.notify.msg.problem_alert.one": "🚨 Проблемне замовлення",
     "bot.notify.msg.problem_alert.many": "🚨 Проблемні замовлення: {count}",
+    "bot.notify.msg.problem_alert.integration.one": "🚨 Збій інтеграції",
+    "bot.notify.msg.problem_alert.integration.many": "🚨 Збої інтеграцій: {count}",
+    "bot.notify.msg.problem_alert.mixed": "🚨 Проблеми: {count}",
+    "bot.notify.msg.problem_alert.resolved.one": "✅ Збій інтеграції минув",
+    "bot.notify.msg.problem_alert.resolved.many": "✅ Збої інтеграцій минули: {count}",
     "monitoring.alert.button.list": "🚨 Відкрити проблеми",
     "monitoring.alert.change.worse": "погіршилось",
     "monitoring.alert.change.repeat": "досі не вирішено",
+    "monitoring.alert.change.resolved": "вирішено",
+    "monitoring.alert.recovered": "{integration} — знову працює: збоїв немає {hours} год",
     "monitoring.alert.footer":
       "Повторне нагадування — лише якщо стане гірше або через заданий інтервал. Пороги: «Налаштування» → «Сповіщення».",
 
@@ -29,8 +37,12 @@ const messages: MessageModule = {
     "bot.monitoring.daily.line.notHandedOver": "Накладна є, не передано перевізнику: {count}",
     "bot.monitoring.daily.line.inTransit": "У дорозі: {count}",
     "bot.monitoring.daily.line.customs": "На митниці: {count}",
+    "bot.monitoring.daily.line.returning": "Повертаються відправнику: {count}",
+    "bot.monitoring.daily.line.returnedAwaiting": "Повернулись, чекають приймання на склад: {count}",
+    "bot.monitoring.daily.line.deliveryUnconfirmed": "Доставку не підтверджено: {count}",
     "bot.monitoring.daily.line.problems": "Відкриті проблеми: {list}",
     "bot.monitoring.daily.line.integrationErrors": "Помилки інтеграцій: {count}",
+    "bot.monitoring.daily.line.outage": "🔌 Збій: {integration} — виявлено {since}",
 
     // Причина зі значеннями
     "monitoring.reason.MONITOR_NO_WAYBILL": "оплачено {value} год тому, накладної немає (поріг {threshold} год)",
@@ -127,9 +139,16 @@ const messages: MessageModule = {
   en: {
     "bot.notify.msg.problem_alert.one": "🚨 Problem order",
     "bot.notify.msg.problem_alert.many": "🚨 Problem orders: {count}",
+    "bot.notify.msg.problem_alert.integration.one": "🚨 Integration outage",
+    "bot.notify.msg.problem_alert.integration.many": "🚨 Integration outages: {count}",
+    "bot.notify.msg.problem_alert.mixed": "🚨 Problems: {count}",
+    "bot.notify.msg.problem_alert.resolved.one": "✅ Integration outage is over",
+    "bot.notify.msg.problem_alert.resolved.many": "✅ Integration outages are over: {count}",
     "monitoring.alert.button.list": "🚨 Open problems",
     "monitoring.alert.change.worse": "got worse",
     "monitoring.alert.change.repeat": "still not resolved",
+    "monitoring.alert.change.resolved": "resolved",
+    "monitoring.alert.recovered": "{integration} — working again: no failures for {hours} h",
     "monitoring.alert.footer":
       "You are reminded again only if it gets worse or after the set interval. Thresholds: “Settings” → “Notifications”.",
 
@@ -143,8 +162,12 @@ const messages: MessageModule = {
     "bot.monitoring.daily.line.notHandedOver": "Waybill created, not handed over: {count}",
     "bot.monitoring.daily.line.inTransit": "In transit: {count}",
     "bot.monitoring.daily.line.customs": "At customs: {count}",
+    "bot.monitoring.daily.line.returning": "Returning to sender: {count}",
+    "bot.monitoring.daily.line.returnedAwaiting": "Returned, awaiting acceptance to stock: {count}",
+    "bot.monitoring.daily.line.deliveryUnconfirmed": "Delivery not confirmed: {count}",
     "bot.monitoring.daily.line.problems": "Open problems: {list}",
     "bot.monitoring.daily.line.integrationErrors": "Integration errors: {count}",
+    "bot.monitoring.daily.line.outage": "🔌 Outage: {integration} — detected {since}",
 
     "monitoring.reason.MONITOR_NO_WAYBILL": "paid {value} h ago, no waybill (threshold {threshold} h)",
     "monitoring.reason.MONITOR_NOT_HANDED_OVER": "waybill {value} h old, not handed over (threshold {threshold} h)",

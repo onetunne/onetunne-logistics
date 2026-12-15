@@ -8,7 +8,8 @@
  *   notified_level (наступний прохід не надсилає «погіршилась» про вже відомий рівень);
  * - один прохід → ОДНЕ повідомлення-зведення від найвищого пріоритету з кнопками «Відкрити проблеми» й картками замовлень;
  *   без персональних даних (вигадані ПД замовлення, номери накладних, трек-номери);
- * - помилки інтеграцій — не зведенням (канал — system_error); вимкнений контроль → лише повідомлення комплектації;
+ * - збій інтеграції (INTEGRATION_ERROR) — теж рядком зведення з кнопкою його картки (без system_error про той самий збій —
+ *   owner-alerts-routing.test.ts); вимкнений контроль → лише факти відстеження й повідомлення комплектації;
  * - суворий payload (зайве поле / керівні символи — відхилено).
  */
 import { eq } from "drizzle-orm";
@@ -23,7 +24,7 @@ import { dismissProblem, resolveProblem } from "~/modules/problems/actions.serve
 import { createTestEnv, OWNER, type TestEnv } from "../../helpers";
 import { DEMO_OWNER, DEMO_STAFF, OWNER_IDS, linkChat, makeDeps } from "../../stage8/core/helpers";
 import { FICTIONAL_PII, RecordingTransport, insertOrder, outbox, pass, resetNotify, send, sentHtml } from "../../stage8/notifications/helpers";
-import { DAY, HOUR, addInTransit, addJob, addOrder, at, clean, detect, issueById, openIssue, resetMonitoring, setMonitoring } from "./helpers";
+import { DAY, HOUR, addInTransit, addJob, addOrder, at, clean, detect, integrationIssue, issueById, openIssue, resetMonitoring, setMonitoring } from "./helpers";
 
 const OWNER_CHAT = "sim-mon-owner-1";
 const STAFF_CHAT = "sim-mon-staff-1";
@@ -209,7 +210,7 @@ describe("owner problem alerts", () => {
     expect(await alertsOf(ownerLink)).toHaveLength(2);
   });
 
-  it("one pass → ONE grouped message ordered by priority, «Open problems» and order-card buttons, no personal data; integration errors are not alerted here", async () => {
+  it("one pass → ONE grouped message ordered by priority, «Open problems», the integration card and order-card buttons, no personal data", async () => {
     const lost = await addInTransit(env, { handedOverAt: at(T0, -20 * DAY), carrier: "nova_post", trackingStatus: "lost", carrierStatusCode: "117", carrierStatusAt: at(T0, -1 * DAY) });
     const refused = await addInTransit(env, { handedOverAt: at(T0, -6 * DAY), carrier: "nova_post", carrierStatusCode: "103", carrierStatusAt: at(T0, -1 * HOUR) });
     const pii = await insertOrder(env, { createdAt: at(T0, -30 * HOUR) });
@@ -226,12 +227,14 @@ describe("owner problem alerts", () => {
     for (let i = 0; i < 3; i++) await addJob(env, { type: "shopify.sync_order", status: "dead", attempts: 1, at: at(T0, -HOUR) });
     const summary = await detect(env, T0);
     expect(summary.opened).toBe(4); // втрата, відмова, без накладної, інтеграція
-    expect(PROBLEM_ALERT_CODES).not.toContain("INTEGRATION_ERROR");
+    expect(PROBLEM_ALERT_CODES).toContain("INTEGRATION_ERROR");
+    const integration = (await integrationIssue(env, "shopify"))!;
 
     const now = at(T0, MIN);
-    expect((await pass(env, "demo", now, ONLY)).enqueued.monitoring).toBe(4);
+    expect((await pass(env, "demo", now, ONLY)).enqueued.monitoring).toBe(5);
     const payloads = (await alertsOf(ownerLink)).map((r) => r.payload as Record<string, unknown>);
-    expect(payloads.map((p) => p.code).sort()).toEqual(["DELIVERY_REFUSED", "MONITOR_NO_WAYBILL", "PARCEL_LOST", "PICKING_ITEM_MISSING"]);
+    expect(payloads.map((p) => p.code).sort()).toEqual(["DELIVERY_REFUSED", "INTEGRATION_ERROR", "MONITOR_NO_WAYBILL", "PARCEL_LOST", "PICKING_ITEM_MISSING"]);
+    expect(payloads.find((p) => p.code === "INTEGRATION_ERROR")).toMatchObject({ orderId: null, integration: "shopify", priority: 3, value: 3 });
     expect(payloads.find((p) => p.code === "PICKING_ITEM_MISSING")).toMatchObject({ priority: 2 });
 
     const transport = new RecordingTransport();
@@ -243,14 +246,15 @@ describe("owner problem alerts", () => {
     if (message.kind !== "message") throw new Error("message");
     const lines = message.html.split("\n");
     const icons = lines.map((l) => l.slice(0, 2)).filter((l) => ["🔴", "🟠", "🟡", "⚪"].includes(l));
-    expect(icons).toEqual(["🔴", "🟠", "🟠", "🟡"]);
+    expect(icons).toEqual(["🔴", "🔴", "🟠", "🟠", "🟡"]);
     expect(message.html).toContain(lost.number);
     expect(message.html).toContain(refused.number);
     expect(message.html).toContain(pii.number);
 
     const buttons = message.buttons ?? [];
     expect(buttons[0]).toEqual([{ text: expect.any(String), callback: "pr:l:all:0" }]);
-    const orderButtons = buttons.slice(1).flat();
+    expect(buttons[1]).toEqual([{ text: "🔌 Shopify", callback: `pr:i:${integration.id}` }]);
+    const orderButtons = buttons.slice(2).flat();
     expect(orderButtons.map((b) => b.callback).sort()).toEqual(
       [lost.orderId, refused.orderId, pii.id, picking.id].map((id) => `o:c:${id}`).sort(),
     );
@@ -263,7 +267,7 @@ describe("owner problem alerts", () => {
     expect(all).not.toMatch(/\bWB[0-9A-F]{12}\b|\bTRK[0-9A-F]{12}\b/);
   });
 
-  it("monitoring disabled → only picking alerts", async () => {
+  it("monitoring disabled → only tracking facts and picking alerts (here: picking)", async () => {
     const o = await addOrder(env, { placedAt: at(T0, -30 * HOUR) });
     await detect(env, T0);
     await setMonitoring(env, { enabled: false });

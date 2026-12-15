@@ -318,10 +318,14 @@ export async function insertRefund(env: TestEnv, orderId: string, opts: { fetche
   return row!.id;
 }
 
+/**
+ * Завдання, що остаточно не вдалося. Типово — НЕ інтеграції (фінанси): збій інтеграції, який покриває зведення проблем
+ * (INTEGRATION_ERROR), власник отримує зведенням, а не system_error (tests/ops/monitoring/owner-alerts-routing.test.ts).
+ */
 export async function insertDeadJob(env: TestEnv, opts: { at: Date; type?: string }): Promise<string> {
   const [row] = await env.handle.db
     .insert(jobs)
-    .values({ type: opts.type ?? "shopify.sync_order", status: "dead", attempts: 6, maxAttempts: 6, lastError: "Error: phone +380671112233 Олена", payload: {}, updatedAt: opts.at, createdAt: opts.at })
+    .values({ type: opts.type ?? "finance.sync_order", status: "dead", attempts: 6, maxAttempts: 6, lastError: "Error: phone +380671112233 Олена", payload: {}, updatedAt: opts.at, createdAt: opts.at })
     .returning({ id: jobs.id });
   return row!.id;
 }

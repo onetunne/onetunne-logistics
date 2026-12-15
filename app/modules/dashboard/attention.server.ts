@@ -2,7 +2,9 @@ import { eq, sql } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
 import { orders, shipments, shopInstallations, stores, webhookEvents } from "~/db/schema";
 import type { OrderStatus } from "~/domain/order-status";
+import { carrierCutoffSql } from "~/modules/bulk-operations/filter.server";
 import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
+import { NO_TRACKING_OUTAGE, type TrackingOutage } from "~/modules/monitoring/tracking-outage.server";
 
 /**
  * Головна → «Потребує уваги»: лічильники-плитки, кожна веде на відфільтрований список.
@@ -10,6 +12,10 @@ import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
  * Запити (мінімум): статуси замовлень і відкриті проблеми — наявні `countOrdersByStatus` / `countOpenIssues`
  * (loader головної викликав їх і раніше); відправлення — ОДИН агрегат `countShipmentAttention` (FILTER); стан
  * синхронізації Shopify — ОДИН запит `loadShopifySyncStatus` (лише в робочому режимі). Без персональних даних і сум.
+ *
+ * Збій опитування відстеження перевізника (monitoring/tracking-outage.server.ts — те саме правило, що в детекторі):
+ * «Затримані відправлення» й «Проблеми з митницею» для накладних цього перевізника оцінюються станом на ПОЧАТОК збою —
+ * без нових статусів через збій API посилка не стає «без руху». Головна показує окреме повідомлення про збій.
  */
 
 // Пороги «Затримані» та статуси — ті самі, що й у розділі «Накладні» (одне джерело: waybill-categories.ts),
@@ -30,7 +36,7 @@ import {
 /** Статус відстеження «митниця» довше за N днів → «Проблеми з митницею». */
 export const CUSTOMS_STUCK_DAYS = 3;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const DAY_HOURS = 24;
 
 export interface ShipmentAttention {
   /** Активна накладна (`created`), замовлення ще не передано перевізнику. */
@@ -55,9 +61,12 @@ const toIso = (value: unknown): string | null => {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 };
 
-/** Один агрегат по відправленнях (shipments ⋈ orders) з FILTER-лічильниками. */
-export async function countShipmentAttention(db: DbOrTx, now: Date): Promise<ShipmentAttention> {
-  const cutoff = (days: number) => sql`${new Date(now.getTime() - days * DAY_MS).toISOString()}::timestamptz`;
+/**
+ * Один агрегат по відправленнях (shipments ⋈ orders) з FILTER-лічильниками. `outage` — поточні збої відстеження
+ * (перевізник → початок): пороги тривалості для накладних цього перевізника відлічуються від початку збою.
+ */
+export async function countShipmentAttention(db: DbOrTx, now: Date, outage: TrackingOutage = NO_TRACKING_OUTAGE): Promise<ShipmentAttention> {
+  const cutoff = (days: number) => carrierCutoffSql(sql`${shipments.carrierCode}`, now, days * DAY_HOURS, outage);
   const active = sql`${shipments.status} = 'created'`;
   const notSent = sql`${active} and ${orders.status} in (${list(NOT_SENT_ORDER_STATUSES)})`;
   const inTransit = sql`${active} and ${orders.status} in (${list(IN_TRANSIT_ORDER_STATUSES)})

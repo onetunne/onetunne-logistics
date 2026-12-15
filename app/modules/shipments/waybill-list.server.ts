@@ -6,11 +6,14 @@
  *     (count(*) і count(*) FILTER (WHERE «без змін»)) — з них вкладки, чип «Без змін» і загальна кількість;
  *  2) сторінка рядків (LIMIT 50 OFFSET …) з тими самими фільтрами + категорія / «без змін»;
  *  3) варіанти фільтрів: DISTINCT (країна, перевізник) серед усіх накладних.
- * У робочому режимі ще один дрібний запит — прив'язаний магазин (boundShop) для посилань на адмінку Shopify.
+ * У робочому режимі ще один дрібний запит — прив'язаний магазин (boundShop) для посилань на адмінку Shopify; з
+ * перевізником, що вміє відстеження, — ще 1–2 (налаштування tracking і поточний збій опитування, loadTrackingOutage).
  *
  * Категорія й «без змін» у SQL будуються з тих самих таблиць, що чисті функції (waybill-categories.ts), — тест
  * порівнює обидва шляхи на всіх комбінаціях станів. Визначення «Створені, не відправлені», «Без змін» (?stale=1) і
- * «На митниці» узгоджені з плитками головної (modules/dashboard/attention.server.ts).
+ * «На митниці» узгоджені з плитками головної (modules/dashboard/attention.server.ts). Під час збою опитування відстеження
+ * перевізника «без змін» для його накладних — станом на початок збою (monitoring/tracking-outage.server.ts, як плитка
+ * «Затримані» й детектор): без нових статусів через збій API накладна не стає «без змін N дн.».
  *
  * У браузер не передаються знімок запиту до перевізника (персональні дані) і текст помилок.
  */
@@ -19,6 +22,8 @@ import type { DbOrTx } from "~/db/client.server";
 import { orders, shipments } from "~/db/schema";
 import { requirePermission } from "~/domain/permissions";
 import { BUSINESS_TIME_ZONE } from "~/lib/format";
+import { carrierCutoffSql } from "~/modules/bulk-operations/filter.server";
+import { dataNowMsFor, loadTrackingOutage, type TrackingOutage } from "~/modules/monitoring/tracking-outage.server";
 import { boundShop } from "~/modules/shopify-sync/store-binding.server";
 import type { ServiceContext } from "~/server/types";
 import {
@@ -91,16 +96,16 @@ const durationEndSql = sql.raw(
   `(coalesce("shipments"."delivered_at", case when ${S_STATUS} in ('cancelled', 'failed') then "shipments"."updated_at" when ${S_TRACKING} in ('returned', 'cancelled') then coalesce("shipments"."carrier_status_at", "shipments"."updated_at") end))`,
 );
 
-/** «Без змін» (дзеркало staleDays; те саме, що плитка «Затримані» на головній). */
-function staleSql(now: Date): SQL {
-  const notSentCutoff = new Date(now.getTime() - STALE_NOT_SHIPPED_DAYS * DAY_MS).toISOString();
-  const inTransitCutoff = new Date(now.getTime() - STALE_DAYS * DAY_MS).toISOString();
+/** «Без змін» (дзеркало staleDays; те саме, що плитка «Затримані» на головній); outage — збої опитування перевізників. */
+function staleSql(now: Date, outage?: TrackingOutage): SQL {
+  const cutoff = (days: number) => carrierCutoffSql(sql`${shipments.carrierCode}`, now, (days * DAY_MS) / HOUR_MS, outage);
   return sql`(${sql.raw(S_STATUS)} = 'created' and (
-    (${sql.raw(O_STATUS)} in (${sql.raw(litList(NOT_SENT_ORDER_STATUSES))}) and ${shipments.createdAt} < ${notSentCutoff}::timestamptz)
+    (${sql.raw(O_STATUS)} in (${sql.raw(litList(NOT_SENT_ORDER_STATUSES))}) and ${shipments.createdAt} < ${cutoff(STALE_NOT_SHIPPED_DAYS)})
     or (${sql.raw(O_STATUS)} in (${sql.raw(litList(IN_TRANSIT_ORDER_STATUSES))})
       and (${sql.raw(S_TRACKING)} is null or ${sql.raw(S_TRACKING)} not in (${sql.raw(litList(FINAL_TRACKING))}))
-      and ${lastUpdateSql} < ${inTransitCutoff}::timestamptz)))`;
+      and ${lastUpdateSql} < ${cutoff(STALE_DAYS)})))`;
 }
+const HOUR_MS = 60 * 60 * 1000;
 
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (c) => `\\${c}`);
@@ -184,7 +189,9 @@ export async function loadWaybillList(ctx: ServiceContext & { sessionShop?: stri
   requirePermission(ctx.actor, "orders.view");
   const db: DbOrTx = ctx.db;
   const now = ctx.now();
-  const stale = staleSql(now);
+  // Збій опитування перевізника: «без змін» — станом на початок збою (0 запитів без перевізників з відстеженням).
+  const outage = await loadTrackingOutage(ctx);
+  const stale = staleSql(now, outage);
   const base = baseConditions(f);
 
   // 1) Лічильники.
@@ -297,7 +304,10 @@ export async function loadWaybillList(ctx: ServiceContext & { sessionShop?: stri
       chargeableWeightGrams: r.chargeableWeightGrams,
       createdAt: r.createdAt,
       lastChangeAt,
-      staleDays: staleDays({ status: r.status, orderStatus: r.orderStatus, trackingStatus: r.trackingStatus, createdAt: r.createdAt, lastUpdateAt: lastChangeAt }, now),
+      staleDays: staleDays(
+        { status: r.status, orderStatus: r.orderStatus, trackingStatus: r.trackingStatus, createdAt: r.createdAt, lastUpdateAt: lastChangeAt },
+        new Date(dataNowMsFor(outage, r.carrierCode, now.getTime())),
+      ),
       durationMs: Math.max(0, end.getTime() - r.durationStart.getTime()),
     };
   });

@@ -141,8 +141,12 @@ export const PICKING_CARD_PAYLOAD = z
   })
   .strict();
 
-/** Що сталося з проблемою з часу попереднього сповіщення. */
-export const PROBLEM_ALERT_CHANGES = ["new", "worse", "repeat"] as const;
+/**
+ * Що сталося з проблемою з часу попереднього сповіщення: new / worse / repeat — відкрита проблема; resolved — лише
+ * INTEGRATION_ERROR, збій минув (закрито автоматично) — одне повідомлення про відновлення, якщо власника про цей збій
+ * сповіщали (source-monitoring.server.ts).
+ */
+export const PROBLEM_ALERT_CHANGES = ["new", "worse", "repeat", "resolved"] as const;
 export const PROBLEM_ALERT_PAYLOAD = z
   .object({
     issueId: uuid,
@@ -162,7 +166,17 @@ export const PROBLEM_ALERT_PAYLOAD = z
   })
   .strict();
 
-/** Щоденний короткий звіт власнику: лише кількості (без сум і персональних даних). */
+/** Збій інтеграції в щоденному звіті: інтеграція й момент, коли детектор його виявив (без тексту помилок). */
+export const DAILY_OPS_OUTAGE = z
+  .object({ integration: z.enum(["shopify", "carrier", "telegram"]), since: z.string().datetime() })
+  .strict();
+/** Найбільше рядків збоїв інтеграцій у звіті (одна відкрита проблема на інтеграцію — їх щонайбільше три). */
+export const DAILY_OPS_MAX_OUTAGES = 3;
+
+/**
+ * Щоденний короткий звіт власнику: лише кількості (без сум і персональних даних). Поля повернень, непідтвердженої
+ * доставки й збоїв інтеграцій — необов'язкові: рядок черги, поставлений до оновлення, лишається дійсним (без цих рядків).
+ */
 export const DAILY_OPS_REPORT_PAYLOAD = z
   .object({
     /** День звіту (за Києвом) і момент побудови. */
@@ -176,8 +190,16 @@ export const DAILY_OPS_REPORT_PAYLOAD = z
     delivered: count,
     returned: count,
     packedToday: count,
+    /** Посилки, що повертаються відправнику (ознака повернення є, ще не повернулись). */
+    returning: count.optional(),
+    /** Повернулись і чекають, поки їх заберуть і приймуть на склад (відкриті PARCEL_RETURNED). */
+    returnedAwaiting: count.optional(),
+    /** Доставку не підтверджено (відкриті DELIVERY_UNCONFIRMED). */
+    deliveryUnconfirmed: count.optional(),
     problems: z.object({ critical: count, high: count, normal: count, low: count }).strict(),
     integrationErrors: count,
+    /** Поточні збої інтеграцій (відкриті INTEGRATION_ERROR). */
+    outages: z.array(DAILY_OPS_OUTAGE).max(DAILY_OPS_MAX_OUTAGES).optional(),
   })
   .strict();
 

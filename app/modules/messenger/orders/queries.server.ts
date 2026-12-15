@@ -17,6 +17,7 @@ import { computeBulkCandidates, type BulkCandidates } from "~/modules/bulk-opera
 import { normalizeOrderNumber } from "~/modules/commands/catalog";
 import { delayKindSql, OPEN_ISSUES_COUNT } from "~/modules/commands/queries/order-sql.server";
 import type { DelayKind } from "~/modules/commands/types";
+import { loadTrackingOutage } from "~/modules/monitoring/tracking-outage.server";
 import {
   loadCountryRules,
   loadLineItems,
@@ -186,7 +187,8 @@ export interface OrderCard extends OrderAggregate {
 export async function loadOrderCard(ctx: ServiceContext, orderId: string): Promise<OrderCard> {
   requirePermission(ctx.actor, "orders.view");
   const agg = await loadOrderAggregate(ctx.db, orderId);
-  const [row] = await ctx.db.select({ delay: delayKindSql(ctx.now()) }).from(orders).where(eq(orders.id, orderId));
+  // Збій опитування перевізника: «статус не змінювався N днів» — станом на початок збою (не через відсутність даних).
+  const [row] = await ctx.db.select({ delay: delayKindSql(ctx.now(), await loadTrackingOutage(ctx)) }).from(orders).where(eq(orders.id, orderId));
   const active = agg.shipments.find((s) => (ACTIVE_SHIPMENT_STATUSES as readonly string[]).includes(s.status)) ?? null;
   return { ...agg, active, delayKind: row?.delay ?? null };
 }

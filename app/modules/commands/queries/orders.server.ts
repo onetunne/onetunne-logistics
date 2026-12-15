@@ -27,6 +27,7 @@ import { appLink, pathWithQuery } from "../projections/links";
 import type { DelayKind } from "../types";
 import { waybillScopeFilter } from "~/modules/bulk-operations/candidates.server";
 import { bulkFilterConditions } from "~/modules/bulk-operations/filter.server";
+import { loadTrackingOutage, type TrackingOutage } from "~/modules/monitoring/tracking-outage.server";
 import { VALIDATABLE_STATUSES } from "~/modules/orders/workflow.server";
 import { PACKING_QUEUE_STATUSES } from "~/modules/packing/constants";
 import { ACTIVE_WAYBILL_EXISTS, andAll, delayKindSql, hasOpenIssueCode, OPEN_ISSUE_CODES, OPEN_ISSUES_COUNT, priorityCode, sqlList, WAYBILL_STATE } from "./order-sql.server";
@@ -55,9 +56,9 @@ export function bulkFilterOf(input: Input): BulkFilter {
   };
 }
 
-/** Умови фільтра (спільні для кількості й рядків). */
-export function ordersFindConditions(input: Input, now: Date): SQL[] {
-  const conds: SQL[] = [...bulkFilterConditions(bulkFilterOf(input), now)];
+/** Умови фільтра (спільні для кількості й рядків); outage — поточні збої опитування перевізників (затримки відстеження). */
+export function ordersFindConditions(input: Input, now: Date, outage?: TrackingOutage): SQL[] {
+  const conds: SQL[] = [...bulkFilterConditions(bulkFilterOf(input), now, outage)];
   if (input.problemCode) conds.push(hasOpenIssueCode(input.problemCode));
   if (input.hasProblems === true) conds.push(sql`${OPEN_ISSUES_COUNT} > 0`);
   if (input.hasProblems === false) conds.push(sql`${OPEN_ISSUES_COUNT} = 0`);
@@ -83,14 +84,16 @@ const rowsOf = <T>(r: unknown): T[] => ((r as { rows?: T[] }).rows ?? (r as T[])
 
 export async function findOrdersForCommand(ctx: ServiceContext, input: Input): Promise<Output> {
   const now = ctx.now();
-  const where = andAll(ordersFindConditions(input, now));
+  // Збій опитування перевізника: «статус без змін» / «не передано» — станом на початок збою (як детектор і бот).
+  const outage = await loadTrackingOutage(ctx);
+  const where = andAll(ordersFindConditions(input, now, outage));
   const limit = Math.min(input.limit ?? RESPONSE_LIST_LIMITS.orders, RESPONSE_LIST_LIMITS.orders);
   const [totalRes] = rowsOf<{ c: number }>(await ctx.db.execute(sql`select count(*)::int as c from "orders" where ${where}`));
   const rows = rowsOf<Row>(
     await ctx.db.execute(sql`select "orders"."order_number" as order_number, "orders"."status" as status,
       "orders"."ship_country_code" as country, "orders"."placed_at" as placed_at, "orders"."priority" as priority,
       ${WAYBILL_STATE} as waybill, ${OPEN_ISSUES_COUNT} as open_problems, ${OPEN_ISSUE_CODES} as problem_codes,
-      ${delayKindSql(now)} as delay
+      ${delayKindSql(now, outage)} as delay
       from "orders" where ${where}
       order by "orders"."placed_at" desc, "orders"."order_number" desc limit ${limit}`),
   );

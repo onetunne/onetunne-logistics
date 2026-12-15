@@ -34,7 +34,8 @@ import { FINAL_TRACKING_STATUSES, trackable } from "~/modules/tracking/tracking.
 import { validateOrder } from "~/modules/validation";
 import type { ServiceContext } from "~/server/types";
 import type { BulkBlockCode } from "./codes";
-import { allOf, bulkFilterConditions, filterHasExplicitScope } from "./filter.server";
+import { loadTrackingOutage } from "~/modules/monitoring/tracking-outage.server";
+import { allOf, bulkFilterConditions, filterHasExplicitScope, TRACKING_DELAY_KINDS } from "./filter.server";
 
 /** Найбільше замовлень, які розглядає один перегляд (захист пам'яті; більше — scanTruncated). */
 export const BULK_SCAN_LIMIT = 5_000;
@@ -196,7 +197,9 @@ export async function computeBulkCandidates(
   opts: CandidateOptions = {},
 ): Promise<BulkCandidates> {
   requirePermission(ctx.actor, "orders.view");
-  const conditions: SQL[] = bulkFilterConditions(filter, ctx.now());
+  // Затримка відстеження під час збою опитування перевізника — станом на початок збою (як ot_orders_find і бот).
+  const outage = filter.delay && TRACKING_DELAY_KINDS.has(filter.delay) ? await loadTrackingOutage(ctx) : undefined;
+  const conditions: SQL[] = bulkFilterConditions(filter, ctx.now(), outage);
   if (!filterHasExplicitScope(filter)) conditions.push(inArray(orders.status, [...DEFAULT_SCOPE_STATUSES[kind]]));
   const order = kind === "documents.print" ? [desc(orders.priority), asc(orders.placedAt), asc(orders.id)] : [asc(orders.placedAt), asc(orders.orderNumber)];
   const rows: OrderRow[] = await ctx.db

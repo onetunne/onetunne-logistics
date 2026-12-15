@@ -9,12 +9,10 @@
 import { sql, type SQL } from "drizzle-orm";
 import type { OrderStatus } from "~/domain/order-status";
 import { delayCondition } from "~/modules/bulk-operations/filter.server";
+import type { TrackingOutage } from "~/modules/monitoring/tracking-outage.server";
 import { ACTIVE_SHIPMENT_STATUSES } from "~/modules/shipments/waybill.server";
-import { DELAY_THRESHOLD_HOURS } from "../limits";
 import { PRIORITY_CODES } from "../catalog";
 import type { DelayKind } from "../types";
-
-const HOUR_MS = 60 * 60 * 1000;
 
 /** Список рядків для SQL `in (...)` (лише константи коду, не вхід користувача). */
 export function sqlList(values: readonly string[]): SQL {
@@ -42,24 +40,16 @@ export function hasOpenIssueCode(code: string): SQL {
   return sql`exists (select 1 from "issues" i where i."order_id" = "orders"."id" and i."status" = 'open' and i."code" = ${code})`;
 }
 
-/** Пороги затримок (DELAY_THRESHOLD_HOURS) відносно now (огляд відправлень — ті самі пороги, що delayCondition). */
-export function delayCutoffs(now: Date): Record<keyof typeof DELAY_THRESHOLD_HOURS, Date> {
-  return {
-    waiting_waybill: new Date(now.getTime() - DELAY_THRESHOLD_HOURS.waiting_waybill * HOUR_MS),
-    waiting_handover: new Date(now.getTime() - DELAY_THRESHOLD_HOURS.waiting_handover * HOUR_MS),
-    tracking_stale: new Date(now.getTime() - DELAY_THRESHOLD_HOURS.tracking_stale * HOUR_MS),
-  };
-}
-
 /**
  * Вид затримки рядка замовлення — CASE з ТИХ САМИХ умов, що фільтр `delay` масових операцій (delayCondition,
  * bulk-operations/filter.server.ts; одна семантика для ot_orders_find, ot_bulk_candidates і сторінки /bulk/:kind).
  * Порядок гілок: delivery_problem → waiting_waybill → waiting_handover → tracking_stale (статуси видів не
- * перетинаються, крім delivery_problem, яка має пріоритет).
+ * перетинаються, крім delivery_problem, яка має пріоритет). outage — поточні збої опитування перевізників
+ * (loadTrackingOutage): затримки відстеження — станом на початок збою, як у детекторі контролю доставки.
  */
-export function delayKindSql(now: Date): SQL<DelayKind | null> {
+export function delayKindSql(now: Date, outage?: TrackingOutage): SQL<DelayKind | null> {
   const branches = (["delivery_problem", "waiting_waybill", "waiting_handover", "tracking_stale"] as const).map(
-    (k) => sql`when ${delayCondition(k, now)} then ${sql.raw(`'${k}'`)}`,
+    (k) => sql`when ${delayCondition(k, now, outage)} then ${sql.raw(`'${k}'`)}`,
   );
   return sql<DelayKind | null>`case ${sql.join(branches, sql` `)} else null end`;
 }
