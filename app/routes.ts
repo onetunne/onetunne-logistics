@@ -19,6 +19,8 @@ const pages = (prefix: "demo" | "app") => [
   route("country-rules", "pages/country-rules.tsx", { id: `${prefix}-country-rules` }),
   route("settings", "pages/settings.tsx", { id: `${prefix}-settings` }),
   route("settings/nova-post-directory", "pages/nova-post-directory.tsx", { id: `${prefix}-nova-post-directory` }),
+  // Резервна копія бази (лише власник; ресурсний: status / download / verify / restore).
+  route("settings/backup/:op", "pages/settings-backup.tsx", { id: `${prefix}-settings-backup` }),
   route("shopify", "pages/shopify-sync.tsx", { id: `${prefix}-shopify` }),
   route("staff", "pages/staff.tsx", { id: `${prefix}-staff` }),
   // Етап 5: склад, виробництво, комплектація/пакування.

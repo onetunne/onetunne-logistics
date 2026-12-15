@@ -56,6 +56,8 @@ import settingsTabs from "./messages/settings-tabs";
 import botPicking from "./messages/bot-picking";
 import monitoring from "./messages/monitoring";
 import appNav from "./messages/app-nav";
+// Стабілізація перед запуском (пакет B): резервна копія бази.
+import backup from "./messages/backup";
 
 export * from "./types";
 
@@ -112,6 +114,7 @@ export const MESSAGE_MODULES: Record<string, MessageModule> = {
   botPicking,
   monitoring,
   appNav,
+  backup,
 };
 
 function merge(locale: Locale): Messages {

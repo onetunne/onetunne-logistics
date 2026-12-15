@@ -56,6 +56,7 @@ import {
 import { loadSettings, updateSetting, type UpdateSettingResult } from "~/modules/settings/settings.server";
 import { monitoringSettingsView, saveMonitoringForm } from "~/modules/monitoring/settings-form.server";
 import { MonitoringSettings } from "~/components/monitoring-settings";
+import { DatabaseBackupCard } from "~/components/database-backup";
 import { saveWarehouseSettings } from "~/modules/warehouse/settings.server";
 import { STORE_INTENTS, runStoreIntent, type StoreIntent } from "~/modules/shopify-sync/store-actions.server";
 import { storeStatus, type CountComparison, type StoreStatus } from "~/modules/shopify-sync/store-binding.server";
@@ -1094,6 +1095,7 @@ export default function SettingsPage() {
     case "backup":
       content = (
         <>
+          {data.isOwner ? <DatabaseBackupCard /> : null}
           <TransferCards
             importResult={resultFor("importSettings")}
             exportResult={resultFor("exportSettings")}
