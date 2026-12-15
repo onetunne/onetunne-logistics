@@ -24,6 +24,11 @@ const messages: MessageModule = {
     "dashboard.attention.customs.hint": "На митниці > {days} дн.",
     // Збій відстеження перевізника (повідомлення над плитками)
     "dashboard.trackingOutage.title": "{carrier}: відстеження не отримує даних",
+    "dashboard.backupReminder.title": "Збережіть резервну копію бази",
+    "dashboard.backupReminder.body":
+      "Остання копія — {date} ({days, plural, one {# день тому} few {# дні тому} many {# днів тому} other {# дня тому}}). Безкоштовну базу Render можуть видалити: зберігайте копію щотижня.",
+    "dashboard.backupReminder.never": "Копії бази ще не було. Безкоштовну базу Render можуть видалити: збережіть копію зараз і далі — щотижня.",
+    "dashboard.backupReminder.link": "Зробити копію",
     "dashboard.trackingOutage.body":
       "Збій з {since}. Статуси посилок не оновлюються, тож затримки й митниця рахуються станом на початок збою. Перевірте підключення перевізника.",
     "dashboard.trackingOutage.link": "Помилки інтеграцій",
@@ -149,6 +154,11 @@ const messages: MessageModule = {
     "dashboard.attention.customs.label": "Customs issues",
     "dashboard.attention.customs.hint": "In customs > {days}d",
     "dashboard.trackingOutage.title": "{carrier}: tracking is not receiving data",
+    "dashboard.backupReminder.title": "Save a database backup",
+    "dashboard.backupReminder.body":
+      "The last backup is from {date} ({days, plural, one {# day ago} other {# days ago}}). A free Render database can be deleted: save a backup every week.",
+    "dashboard.backupReminder.never": "There is no database backup yet. A free Render database can be deleted: save a backup now and then every week.",
+    "dashboard.backupReminder.link": "Make a backup",
     "dashboard.trackingOutage.body":
       "Outage since {since}. Parcel statuses are not updated, so delays and customs are counted as of the outage start. Check the carrier connection.",
     "dashboard.trackingOutage.link": "Integration errors",

@@ -13,7 +13,7 @@ import { parseWaybillFilters } from "~/modules/shipments/waybill-categories";
 import { loadWaybillList } from "~/modules/shipments/waybill-list.server";
 import { TRACKING_POLL_ENTITY, TRACKING_POLL_FAILED, TRACKING_POLL_RECOVERED } from "~/modules/tracking/poll-health.server";
 import type { RequestContext } from "~/server/types";
-import { STAFF, createTestEnv, type TestEnv } from "../helpers";
+import { OWNER, STAFF, createTestEnv, type TestEnv } from "../helpers";
 
 /**
  * Головна під час збою опитування відстеження перевізника (PGlite, без демо-даних; контекст запиту підмінено, перевізник з
@@ -141,6 +141,35 @@ describe("dashboard: carrier tracking outage", () => {
     expect(await staleList()).toEqual({ chip: 1, rows: 1, days: [6] });
     expect(await renderDashboard("uk")).not.toContain('data-testid="home-tracking-outage"');
     await env.handle.db.delete(auditLog).where(eq(auditLog.action, TRACKING_POLL_RECOVERED));
+  });
+});
+
+describe("dashboard: database backup reminder (owner only)", () => {
+  it("owner without any backup → reminder with a link to Settings → «Імпорт і копія»; staff → none", async () => {
+    setContext(OWNER);
+    const data = await load();
+    expect(data.backupReminder).toEqual({ lastDownloadAt: null, days: null, remindAfterDays: 7 });
+    for (const locale of ["uk", "en"] as const) {
+      const html = await renderDashboard(locale, OWNER);
+      expect(html, locale).toContain('data-testid="home-backup-reminder"');
+      expect(html, locale).toContain(DICTIONARIES[locale]["dashboard.backupReminder.never"]!.replace(/'/g, "&#x27;"));
+      expect(html, locale).toContain('href="/demo/settings?tab=backup"');
+    }
+    setContext(STAFF);
+    expect((await load()).backupReminder).toBeNull();
+    expect(await renderDashboard("uk", STAFF)).not.toContain('data-testid="home-backup-reminder"');
+  });
+
+  it("a backup downloaded 3 days ago → no reminder; 8 days ago → reminder with the date", async () => {
+    const downloaded = (when: Date) =>
+      env.handle.db.insert(auditLog).values({ actorType: "user", actorId: OWNER.id, action: "backup.downloaded", entityType: "backup", details: {}, createdAt: when });
+    await downloaded(ago(8));
+    setContext(OWNER);
+    expect((await load()).backupReminder).toEqual({ lastDownloadAt: ago(8).toISOString(), days: 8, remindAfterDays: 7 });
+    expect(await renderDashboard("uk", OWNER)).toContain(formatDateTime(ago(8), "uk"));
+    await downloaded(ago(3));
+    expect((await load()).backupReminder).toBeNull();
+    await env.handle.db.delete(auditLog).where(eq(auditLog.action, "backup.downloaded"));
   });
 });
 

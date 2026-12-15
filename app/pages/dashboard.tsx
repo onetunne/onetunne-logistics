@@ -40,6 +40,8 @@ import {
   type AttentionTile,
 } from "~/modules/dashboard/attention.server";
 import { loadTrackingOutage, NO_TRACKING_OUTAGE } from "~/modules/monitoring/tracking-outage.server";
+import { canManageBackups } from "~/modules/backup/access.server";
+import { loadBackupStatus } from "~/modules/backup/status.server";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
 import type { RequestContext } from "~/server/types";
@@ -109,6 +111,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
   // Етап 8: фактичний стан бота (один запит; без адреси вебхука, імені бота й кодів помилок — їх бачить лише власник на
   // сторінці «Telegram»).
   const telegram = await telegramStatus(ctx);
+  // Нагадування про резервну копію бази — лише власнику (той, хто може її завантажити): один запит за індексом журналу.
+  const backup = canManageBackups(ctx.actor) ? await loadBackupStatus(ctx.db, { now }) : null;
 
   return {
     mode: ctx.mode,
@@ -116,6 +120,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
     now: now.toISOString(),
     finance,
     telegram: { tokenConfigured: telegram.tokenConfigured, connected: telegram.connected },
+    /** Лише власнику: копії бази не було або вона старша за remindAfterDays днів. */
+    backupReminder: backup?.stale ? { lastDownloadAt: backup.lastDownloadAt, days: backup.daysSince, remindAfterDays: backup.remindAfterDays } : null,
     attention: buildAttentionTiles({
       orderCounts: counts && canViewOrders ? counts : null,
       problemOrders: problemCounts ? problemCounts.orders : null,
@@ -589,6 +595,26 @@ function TrackingOutageNotice({ outage }: { outage: LoaderData["trackingOutages"
   );
 }
 
+/** Нагадування власнику про резервну копію бази: копії не було або вона старша за тиждень. */
+function BackupReminder({ reminder }: { reminder: NonNullable<LoaderData["backupReminder"]> }) {
+  const t = useT();
+  const locale = useLocale();
+  const href = useHref();
+  return (
+    <div data-testid="home-backup-reminder">
+      <Banner
+        tone="warning"
+        title={t("dashboard.backupReminder.title")}
+        action={<Link to={href("settings?tab=backup")}>{t("dashboard.backupReminder.link")}</Link>}
+      >
+        {reminder.lastDownloadAt
+          ? t("dashboard.backupReminder.body", { date: formatDateTime(reminder.lastDownloadAt, locale), days: reminder.days ?? reminder.remindAfterDays })
+          : t("dashboard.backupReminder.never")}
+      </Banner>
+    </div>
+  );
+}
+
 /** Один пункт смуги «Синхронізація»: посилання на сторінку налаштувань/синхронізації, якщо вона доступна. */
 function SyncItem({ to, name, badge, meta, testId }: { to: string | null; name: string; badge: ReactNode; meta: ReactNode; testId: string }) {
   const body = (
@@ -772,6 +798,8 @@ export default function DashboardPage() {
         {data.trackingOutages.map((outage) => (
           <TrackingOutageNotice key={outage.code} outage={outage} />
         ))}
+
+        {data.backupReminder ? <BackupReminder reminder={data.backupReminder} /> : null}
 
         {data.attention.length > 0 ? (
           <section data-testid="home-attention">
