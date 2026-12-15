@@ -17,6 +17,7 @@ import {
   carrierInvoiceLines,
   carrierInvoices,
   collections,
+  appLeases,
   countryRules,
   countryRulesHistory,
   financeChangeLog,
@@ -495,9 +496,10 @@ export const DEMO_RESET_TABLES = [
 /**
  * Не очищаються скиданням демо (свідомо): довідник країн та його історія (seedReferenceData не перезаписує правки),
  * працівники, сесії й встановлення Shopify (у демо порожні), магазин 'default' і стан фінансів (resetStoresForDemo
- * повертає їх до значень міграції — на 'default' посилаються всі фінансові таблиці).
+ * повертає їх до значень міграції — на 'default' посилаються всі фінансові таблиці), оренда обробника черги app_leases
+ * (стан процесу, не демо-дані; у демо обробника черги немає).
  */
-export const DEMO_RESET_KEPT_TABLES = [countryRules, countryRulesHistory, staffMembers, shopifySessions, shopInstallations, stores, financeState] as const;
+export const DEMO_RESET_KEPT_TABLES = [countryRules, countryRulesHistory, staffMembers, shopifySessions, shopInstallations, stores, financeState, appLeases] as const;
 
 /** Повне скидання демо-даних (лише демо-режим, лише власник — перевіряється у маршруті). */
 export async function resetDemoData(ctx: ServiceContext): Promise<void> {

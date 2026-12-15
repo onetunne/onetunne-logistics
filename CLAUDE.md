@@ -373,7 +373,8 @@ tests/            unit + інтеграційні тести (PGlite)
   лише власник (`canManageBackups`: роль owner + `settings.manage`); gzip JSONL (`row_to_json`, порядок ключа, SHA-256 на
   таблицю), без `shopify_sessions` і `app_leases`; НІКОЛИ не надсилати копію в Telegram, пошту чи ШІ (тест імпортів).
   Відновлення — лише в порожню базу тієї самої міграції, слово ВІДНОВИТИ, одна транзакція з перевіркою кожної таблиці;
-  нова таблиця → явне правило в `backup/restore-rules.ts` (тест `tests/backup/catalog.test.ts`); фінансовий журнал
+  нова таблиця → явне правило в `backup/restore-rules.ts` (тест `tests/backup/catalog.test.ts`), а також
+  `STORE_DATA_TABLES`/`STORE_KEPT_TABLES` і `DEMO_RESET_TABLES`/`DEMO_RESET_KEPT_TABLES` (тести store-switch, demo-reset); фінансовий журнал
   копіюється напряму (виняток із F2 — точність доведено контрольними сумами). Після перевірки — `after-restore.server.ts`:
   черга повідомлень → skipped, курсори → «зараз», підтвердження бота й масові операції закрито, завдання з наслідками
   поза застосунком (`RESTORE_STALE_JOB_TYPES`) — failed. Нагадування на головній — `loadBackupStatus` (7 днів).
