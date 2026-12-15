@@ -120,11 +120,16 @@ describe("backup → restore into a new database", () => {
     expect(outcome).toMatchObject({ ok: true });
   });
 
-  it("every table is identical (rows and ordered row checksums); audit_log = source + one backup.restored row", async () => {
+  it("every table is identical (rows and ordered row checksums); audit_log = source + one backup.restored row; the pending Telegram message is not resent", async () => {
     const restored = await snapshotTables(target.db);
     expect([...restored.keys()].sort()).toEqual([...sourceSnapshot.keys()].sort());
     const differing = [...sourceSnapshot.keys()].filter((t) => t !== "audit_log" && JSON.stringify(sourceSnapshot.get(t)) !== JSON.stringify(restored.get(t)));
-    expect(differing).toEqual([]);
+    // Контрольні суми всіх таблиць перевірено в транзакції ДО кроку «робота на момент копії вдруге не виконується»
+    // (after-restore.server.ts): єдиний рядок черги джерела (pending) після відновлення — skipped, кількість та сама.
+    expect(differing).toEqual(["messenger_outbox"]);
+    expect(restored.get("messenger_outbox")!.rows).toBe(sourceSnapshot.get("messenger_outbox")!.rows);
+    const outboxRows = rowsOf(await target.db.execute(sql`select status, error_code as e from messenger_outbox where dedupe_key = 'backup-test:1'`));
+    expect(outboxRows).toEqual([{ status: "skipped", e: "backup.restored" }]);
     expect(restored.get("audit_log")!.rows).toBe(sourceSnapshot.get("audit_log")!.rows + 1);
     const [same] = rowsOf(
       await target.db.execute(sql`select count(*)::int as n from audit_log where action = 'backup.restored' and actor_type = 'user' and actor_id = ${OWNER.id}`),

@@ -362,7 +362,18 @@ function RestoreSection({ state, onRestored }: { state: BackupPageState; onResto
             <Banner tone="success">
               <Stack gap={1}>
                 <Text>{t("backup.restore.done", { tables: outcome.tables, rows: formatCount(outcome.rows, locale), date: formatDateTime(outcome.createdAt, locale) })}</Text>
+                {outcome.settled && outcome.settled.outbox + outcome.settled.confirmations + outcome.settled.bulkOperations + outcome.settled.jobs > 0 ? (
+                  <Text>
+                    {t("backup.restore.settled", {
+                      outbox: formatCount(outcome.settled.outbox, locale),
+                      confirmations: formatCount(outcome.settled.confirmations, locale),
+                      bulk: formatCount(outcome.settled.bulkOperations, locale),
+                      jobs: formatCount(outcome.settled.jobs, locale),
+                    })}
+                  </Text>
+                ) : null}
                 <Text>{t("backup.restore.afterSync")}</Text>
+                <Text>{t("backup.restore.checkWaybills")}</Text>
               </Stack>
             </Banner>
           ) : null}

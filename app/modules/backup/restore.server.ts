@@ -9,7 +9,9 @@
  *    `json_populate_record(NULL::таблиця, рядок)` — значення перетворює PostgreSQL (не числа JavaScript); таблиці з
  *    посиланням на себе — через тимчасову таблицю й ОДНУ вставку (зовнішній ключ перевіряється в кінці запиту) →
  *    послідовності (setval) → перевірка кожної таблиці: кількість і SHA-256 канонічних рядків бази = підсумок файлу →
- *    audit `backup.restored` → COMMIT. Будь-яка розбіжність чи помилка — ROLLBACK: база лишається як була.
+ *    робота «на момент копії» не виконується вдруге (after-restore.server.ts: черга повідомлень, курсори сповіщень,
+ *    дії бота, масові операції, завдання з наслідками поза застосунком) → audit `backup.restored` → COMMIT.
+ *    Будь-яка розбіжність чи помилка — ROLLBACK: база лишається як була.
  * Файл читається з диска двічі (перевірка, вставка) потоком — без буферизації в пам'яті.
  */
 import fs from "node:fs";
@@ -33,6 +35,7 @@ import {
 import { BACKUP_JSON_NULL_KEY, isRestoreConfirmation, type BackupDataGroup, type BackupHeader, type BackupProblem, type RestoreRefusal } from "./format";
 import { readTableLines, useCanonicalSession } from "./lines.server";
 import { migrationRelation, readBackupStream, schemaMatches, shopCollector, type BackupCompatibility, type BackupReadLimits, DEFAULT_READ_LIMITS } from "./reader.server";
+import { settleStaleWorkAfterRestore, type StaleWorkSettled } from "./after-restore.server";
 import { restoreRuleFor } from "./restore-rules";
 
 /** Межа підрахунку рядків для пояснення (більше — «понад 1000»). */
@@ -122,6 +125,8 @@ export interface RestoreSuccess {
   /** Які дані нової бази замінено (див. RestoreBlockers.replaceable). */
   replaced: TableCount[];
   createdAt: string;
+  /** Робота «на момент копії», яку не буде виконано вдруге (after-restore.server.ts). */
+  settled: StaleWorkSettled;
 }
 
 export type RestoreFailure =
@@ -296,12 +301,20 @@ export async function restoreBackupFromFile(
         if (!want || want.rows !== rows || want.sha256 !== hash.digest("hex")) throw new RestoreAbort({ ok: false, refusal: "mismatch", table: t.name });
       }
 
+      // Робота «на момент копії» вдруге не виконується (черга повідомлень, курсори, дії бота, масові операції, завдання
+      // з наслідками поза застосунком) — ПІСЛЯ перевірки, у тій самій транзакції (after-restore.server.ts).
+      const settled = await settleStaleWorkAfterRestore(tx, ctx.now());
+
       await writeAudit(tx, ctx.actor, "backup.restored", { type: "backup" }, {
         tables: footer.tables.length,
         rows: footer.rows,
         migrationIdx: header.migration.idx,
         migrationTag: header.migration.tag,
         replacedTables: blockers.replaceable.length,
+        staleOutbox: settled.outbox,
+        staleConfirmations: settled.confirmations,
+        staleBulkOperations: settled.bulkOperations,
+        staleJobs: settled.jobs,
       });
       return {
         ok: true as const,
@@ -310,6 +323,7 @@ export async function restoreBackupFromFile(
         migration: header.migration,
         replaced: blockers.replaceable,
         createdAt: header.createdAt,
+        settled,
       };
     });
   } catch (e) {

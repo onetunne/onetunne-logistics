@@ -84,6 +84,10 @@ const messages: MessageModule = {
       "Усі дані цієї бази буде замінено даними з файлу. Відновлення може тривати кілька хвилин — не закривайте сторінку.",
     "backup.restore.wait": "Відновлення триває — не закривайте сторінку…",
     "backup.restore.done": "Базу відновлено: таблиць {tables}, рядків {rows} (копія від {date}).",
+    "backup.restore.settled":
+      "Те, що на момент копії ще чекало, вдруге не виконується: повідомлень у Telegram {outbox}, дій у боті {confirmations}, масових операцій {bulk}, завдань {jobs}. Якщо щось із цього ще потрібне — повторіть вручну.",
+    "backup.restore.checkWaybills":
+      "Накладні, створені після дати копії, у відновленій базі невідомі: перевірте їх у кабінеті Nova Post і не створюйте для цих замовлень накладні вдруге. Сповіщення про події між копією й відновленням не надсилаються — дивіться їх у застосунку.",
     "backup.restore.failed": "Відновлення не виконано — база не змінилася.",
     "backup.refusal.not_empty": "У базі вже є робочі дані — відновлення можливе лише в порожню базу.",
     "backup.refusal.migration": "Версія бази у файлі не збігається з цією версією застосунку.",
@@ -189,6 +193,10 @@ const messages: MessageModule = {
     "backup.restore.confirmMessage": "All data of this database will be replaced with the data from the file. Restore can take a few minutes — do not close the page.",
     "backup.restore.wait": "Restoring — do not close the page…",
     "backup.restore.done": "The database is restored: {tables} tables, {rows} rows (backup of {date}).",
+    "backup.restore.settled":
+      "Work that was still waiting at the backup moment is not run a second time: Telegram messages {outbox}, bot actions {confirmations}, bulk operations {bulk}, jobs {jobs}. If any of it is still needed, repeat it by hand.",
+    "backup.restore.checkWaybills":
+      "Waybills created after the backup date are unknown to the restored database: check them in the Nova Post account and do not create waybills for those orders again. Notifications about events between the backup and the restore are not sent — see them in the app.",
     "backup.restore.failed": "The restore was not done — the database has not changed.",
     "backup.refusal.not_empty": "The database already has working data — restore is possible only into an empty database.",
     "backup.refusal.migration": "The database version in the file does not match this app version.",
