@@ -14,8 +14,14 @@
  *  - MONITOR_NOT_HANDED_OVER — активна накладна (created) без фактичної передачі довше порогу від створення накладної.
  *  - Далі — лише відправлення перевізників, що вміють відстеження (capabilities.tracking), замовлення в дорозі
  *    (handed_to_carrier / in_transit / customs / delivery_problem), ще не доставлені:
- *    PARCEL_LOST — статус відстеження `lost` (втрату підтвердив перевізник); DELIVERY_REFUSED / PARCEL_RETURNING — код
- *    статусу перевізника з CARRIER_REFUSAL_CODES / CARRIER_RETURN_CODES (codes.ts). Інакше:
+ *    PARCEL_LOST — статус відстеження `lost` (втрату підтвердив перевізник); DELIVERY_REFUSED / PARCEL_RETURNING —
+ *    зі збережених ознак повернення (modules/tracking: shipments.return_reason / return_detected_at, статус
+ *    `returning`): відмова одержувача (return_reason refused) → DELIVERY_REFUSED, інші ознаки повернення → PARCEL_RETURNING;
+ *    поточний код перевізника змінюється, поки посилка їде назад, тож він — лише запасний шлях для відправлень без
+ *    збережених ознак (CARRIER_REFUSAL_CODES / CARRIER_RETURN_CODES, codes.ts). Початок умови — return_detected_at.
+ *    Посилка повернулась (статус `returned`, замовлення «Повернено») — умова зникає й проблема закривається
+ *    автоматично (далі — PARCEL_RETURNED сервісу відстеження). Зміна маршруту (переадресація, утилізація) — не
+ *    повернення: для неї діють звичайні умови нижче. Інакше:
  *    MONITOR_CUSTOMS_STUCK — статус `customs` довше порогу (від першої митної події відстеження після останньої
  *    немитної; немає подій — від carrier_status_at, далі — від передачі);
  *    MONITOR_TRACKING_STALE — статус (крім митниці) не змінювався довше порогу: від carrier_status_at («час останньої
@@ -55,6 +61,7 @@ import { PACKING_QUEUE_STATUSES } from "~/modules/packing/constants";
 import { getSetting } from "~/modules/settings/settings.server";
 import type { MonitoringSettings } from "~/modules/settings/schema";
 import { TRACKING_POLL_ENTITY, TRACKING_POLL_FAILED, trackingOutageStarts } from "~/modules/tracking/poll-health.server";
+import { isTrackingReturnReason } from "~/integrations/carriers/types";
 import type { ServiceContext } from "~/server/types";
 import {
   CARRIER_REFUSAL_CODES,
@@ -306,6 +313,13 @@ async function collectTracking(
   const lastNonCustoms = sql`(select max(e2.occurred_at) from shipment_tracking_events e2 where e2.shipment_id = ${shipments.id} and e2.status <> 'customs')`;
   const customsSince = sql`(select min(e.occurred_at) from shipment_tracking_events e where e.shipment_id = ${shipments.id} and e.status = 'customs'
     and e.occurred_at > coalesce(${lastNonCustoms}, '-infinity'::timestamptz))`;
+  // Код першої події відмови / повернення в історії (для тексту проблеми: поточний код уже може бути іншим).
+  const markerCode =
+    statusCodes.length > 0
+      ? sql<string | null>`(select e.code from shipment_tracking_events e where e.shipment_id = ${shipments.id} and e.code in ${list(statusCodes)}
+          order by e.occurred_at asc limit 1)`
+      : sql<string | null>`null::text`;
+  const persistentReturn = sql`(${shipments.returnDetectedAt} is not null or ${shipments.trackingStatus} = 'returning')`;
   const rows = await tx
     .select({
       orderId: orders.id,
@@ -314,6 +328,9 @@ async function collectTracking(
       country: orders.shipCountryCode,
       trackingStatus: shipments.trackingStatus,
       carrierStatusCode: shipments.carrierStatusCode,
+      returnReason: shipments.returnReason,
+      returnDetectedMs: epochMsOrNull(sql`${shipments.returnDetectedAt}`),
+      markerCode: sql<string | null>`case when ${persistentReturn} then ${markerCode} end`,
       statusAtMs: epochMsOrNull(sql`${shipments.carrierStatusAt}`),
       handedOverMs: epochMsOrNull(sql`${shipments.handedOverAt}`),
       customsSinceMs: epochMsOrNull(sql`case when ${shipments.trackingStatus} = 'customs' then ${customsSince} end`),
@@ -327,7 +344,7 @@ async function collectTracking(
         inArray(orders.status, [...IN_TRANSIT_ORDER_STATUSES]),
         sql`${shipments.deliveredAt} is null`,
         sql`coalesce(${shipments.trackingStatus}, '') not in ('delivered', 'returned', 'cancelled')`,
-        sql`(${shipments.trackingStatus} in ('customs', 'lost')
+        sql`(${shipments.trackingStatus} in ('customs', 'lost') or ${persistentReturn}
           ${statusCodes.length > 0 ? sql`or ${shipments.carrierStatusCode} in ${list(statusCodes)}` : sql``}
           or coalesce(${shipments.carrierStatusAt}, ${shipments.handedOverAt}) <= ${before(Math.min(minStale, minCustoms))}
           ${minDelivery !== null ? sql`or ${shipments.handedOverAt} <= ${before(minDelivery)}` : sql``})`,
@@ -347,11 +364,24 @@ async function collectTracking(
       out.candidates.push(statusCandidate("PARCEL_LOST", r.orderId, r.shipmentId, statusSince ?? nowMs, r.carrier, carrierStatus || null));
       continue;
     }
-    if (carrierStatus && (CARRIER_REFUSAL_CODES[r.carrier] ?? []).includes(carrierStatus)) {
+    const refusalCodes = CARRIER_REFUSAL_CODES[r.carrier] ?? [];
+    const returnCodes = CARRIER_RETURN_CODES[r.carrier] ?? [];
+    // Код для тексту: перша подія відмови / повернення в історії, інакше поточний — лише якщо він того ж виду.
+    const codeOf = (codes: readonly string[]) => [r.markerCode?.trim(), carrierStatus].find((c) => c && codes.includes(c)) ?? null;
+    // Збережені ознаки повернення (сервіс відстеження) — головне джерело: поточний код змінюється дорогою назад.
+    const returnReason = isTrackingReturnReason(r.returnReason) ? r.returnReason : null;
+    if (returnReason || r.trackingStatus === "returning") {
+      const since = r.returnDetectedMs ?? statusSince ?? nowMs;
+      if (returnReason === "refused") out.candidates.push(statusCandidate("DELIVERY_REFUSED", r.orderId, r.shipmentId, since, r.carrier, codeOf(refusalCodes)));
+      else out.candidates.push(statusCandidate("PARCEL_RETURNING", r.orderId, r.shipmentId, since, r.carrier, codeOf(returnCodes) ?? codeOf(refusalCodes)));
+      continue;
+    }
+    // Запасний шлях: відправлення без збережених ознак (напр. ще не опитане після оновлення) — за поточним кодом.
+    if (carrierStatus && refusalCodes.includes(carrierStatus)) {
       out.candidates.push(statusCandidate("DELIVERY_REFUSED", r.orderId, r.shipmentId, statusSince ?? nowMs, r.carrier, carrierStatus));
       continue;
     }
-    if (carrierStatus && (CARRIER_RETURN_CODES[r.carrier] ?? []).includes(carrierStatus)) {
+    if (carrierStatus && returnCodes.includes(carrierStatus)) {
       out.candidates.push(statusCandidate("PARCEL_RETURNING", r.orderId, r.shipmentId, statusSince ?? nowMs, r.carrier, carrierStatus));
       continue;
     }

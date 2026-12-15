@@ -317,6 +317,37 @@ export type TrackingStatus =
   | "cancelled"
   | "unknown";
 
+/**
+ * Ознаки повернення відправнику (carrier-neutral): адаптер позначає подію / поточний статус (TrackingEvent.marker,
+ * TrackingSnapshot.marker), модуль відстеження зберігає першу ознаку в shipments.return_reason і показує статус
+ * «returning». refused — відмова одержувача; return_ordered — відправник замовив повернення; auto_return —
+ * автоматичне повернення відправнику (зазвичай — одержувач не забрав посилку за строк зберігання); uncleared —
+ * повернення нерозмитненого вантажу; preparing — підготовка до повернення; return_shipment — перевізник створив
+ * зворотне відправлення (без точнішої причини).
+ */
+export const TRACKING_RETURN_REASONS = ["refused", "return_ordered", "auto_return", "uncleared", "preparing", "return_shipment"] as const;
+export type TrackingReturnReason = (typeof TRACKING_RETURN_REASONS)[number];
+
+/**
+ * Ознаки зміни маршруту — НЕ повернення (статус лишається за кодом перевізника), але подальше «закриття» відправлення
+ * перевізником вже не доводить доставку одержувачу (посилку могли переадресувати, утилізувати, передати іншому
+ * відправленню): таке закриття підтверджує людина. redirect — переадресація; utilization — утилізація; redelivery —
+ * повторна доставка окремим відправленням; transfer_point — повернення в пункт передачі (не відправнику).
+ */
+export const TRACKING_DIVERSION_REASONS = ["redirect", "utilization", "redelivery", "transfer_point"] as const;
+export type TrackingDiversionReason = (typeof TRACKING_DIVERSION_REASONS)[number];
+
+/** Ознака повернення або зміни маршруту (shipments.return_reason). */
+export type TrackingMarker = TrackingReturnReason | TrackingDiversionReason;
+
+export function isTrackingReturnReason(value: unknown): value is TrackingReturnReason {
+  return typeof value === "string" && (TRACKING_RETURN_REASONS as readonly string[]).includes(value);
+}
+
+export function isTrackingMarker(value: unknown): value is TrackingMarker {
+  return isTrackingReturnReason(value) || (typeof value === "string" && (TRACKING_DIVERSION_REASONS as readonly string[]).includes(value));
+}
+
 export interface TrackingEvent {
   status: TrackingStatus;
   /** Код статусу перевізника (стабільний, на ньому будується логіка адаптера). */
@@ -329,6 +360,14 @@ export interface TrackingEvent {
    * "OrderCargoReturn", "ArrivalSenderWarehouse"). Доповнює код: кілька подій можуть мати один код. null — немає.
    */
   eventType?: string | null;
+  /**
+   * Подія доводить, що перевізник ФІЗИЧНО отримав посилку (прийняв у відділенні / забрав кур'єр / посилка рухається
+   * мережею). Визначає адаптер за документованими кодами й назвами подій. undefined — адаптер цього не визначає:
+   * модуль відстеження вирішує за статусом події (accepted і далі в дорозі, доставка, повернення).
+   */
+  confirmsHandover?: boolean;
+  /** Ознака повернення / зміни маршруту в цій події (адаптер); null / undefined — немає. */
+  marker?: TrackingMarker | null;
 }
 
 /** Відправлення, створене перевізником на основі цього (Nova Post FullTracking `createdOnTheBasis`). */
@@ -354,6 +393,13 @@ export interface TrackingSnapshot {
   statusAt: Date | null;
   /** Події в хронологічному порядку (найстаріша перша). */
   events: TrackingEvent[];
+  /**
+   * Поточний статус доводить фізичне отримання посилки перевізником (див. TrackingEvent.confirmsHandover).
+   * undefined — адаптер цього не визначає (модуль відстеження вирішує за статусом).
+   */
+  confirmsHandover?: boolean;
+  /** Ознака повернення / зміни маршруту в поточному статусі (адаптер); null / undefined — немає. */
+  marker?: TrackingMarker | null;
   /**
    * Пов'язані відправлення (повернення, переадресація, утилізація, повторна доставка) — лише з детального запиту одного
    * номера (CarrierAdapter.getTrackingDetails); undefined — не запитувалися.

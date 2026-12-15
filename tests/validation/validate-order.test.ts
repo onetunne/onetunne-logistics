@@ -1,4 +1,5 @@
 import { isMonitoringCode } from "~/modules/monitoring/codes";
+import { TRACKING_CODES } from "~/modules/problems/categories";
 import { describe, expect, it } from "vitest";
 import {
   applyAutoFixes,
@@ -218,7 +219,7 @@ describe("validateOrder — issues", () => {
       (c) =>
         !c.startsWith("CARRIER_") &&
         !c.startsWith("SHOPIFY_") &&
-        c !== "DELIVERY_PROBLEM" && // відстеження, не валідатор
+        !TRACKING_CODES.includes(c) && // сервіс відстеження (DELIVERY_PROBLEM, DELIVERY_UNCONFIRMED, PARCEL_RETURNED…), не валідатор
         issueCategory(c) !== "warehouse" && // попередження пакування (модуль пакування), не валідатор
         !isMonitoringCode(c), // детектор контролю доставки й інтеграцій (modules/monitoring), не валідатор
     );

@@ -8,7 +8,8 @@
  *   і НЕ є авторитетним: «не знайдено» не гарантує відсутність);
  * - DELETE /shipments/{id} — видалення (для України — Ref ID або 14-значний номер експрес-накладної);
  * - GET /shipments/print — PDF (marking — етикетка, invoice — комерційний інвойс, international — митна декларація);
- * - GET /shipments/tracking — FullTracking;
+ * - GET /shipments/tracking — FullTracking (пакетом номерів; деталі одного номера — з withCreatedOnTheBasis і
+ *   withUndeliveryReason: пов'язані відправлення й причини недоставки не мають номера батьківського відправлення);
  * - POST /shipments/calculations — розрахунок вартості (нічого не створює).
  *
  * Безпека: справжні накладні створюються ЛИШЕ коли allowShipmentCreation = true (власник вмикає
@@ -43,6 +44,7 @@ import {
   NOVA_POST_DIVISION_NUMBER_PATTERN,
   buildCreateShipmentBody,
   buildPrintQuery,
+  buildTrackingDetails,
   buildTrackingSnapshots,
   clientOrderMatches,
   convertMoney,
@@ -331,6 +333,24 @@ export class NovaPostAdapter implements CarrierAdapter {
       out.push(...(await this.trackChunk(numbers.slice(i, i + NOVA_POST_TRACKING_BATCH), opts)));
     }
     return out;
+  }
+
+  /**
+   * Деталі ОДНОГО номера: FullTracking з withCreatedOnTheBasis=true (пов'язані відправлення — повернення, переадресація,
+   * утилізація, повторна доставка) і withUndeliveryReason=true (причини недоставки). Ці блоки не мають номера
+   * батьківського відправлення, тому номер — один на запит. Невідомий номер (404 / 422) → null; інші помилки —
+   * та сама класифікація, що й у пакетному відстеженні (readError).
+   */
+  async getTrackingDetails(waybillNumber: string, opts?: CarrierCallOptions): Promise<TrackingSnapshot | null> {
+    const number = waybillNumber.trim();
+    if (!number) return null;
+    const res = await this.client.request<NovaPostFullTracking>("GET", "/shipments/tracking", undefined, {
+      query: { "numbers[]": [number], withCreatedOnTheBasis: true, withUndeliveryReason: true },
+      signal: opts?.signal,
+    });
+    if (res.status === 200) return buildTrackingDetails(res.body, number);
+    if (res.status === 404 || res.status === 422) return null;
+    throw readError("tracking", res);
   }
 
   private async trackChunk(numbers: string[], opts?: CarrierCallOptions): Promise<TrackingSnapshot[]> {

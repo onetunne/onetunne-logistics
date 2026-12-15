@@ -4,7 +4,8 @@
  * - CreateShipmentRequest → тіло POST /shipments (міжнародне відправлення з України);
  * - тіло помилки перевізника → CarrierErrorDetail[] з полями нашої моделі (FieldPath);
  * - відповіді розрахунку (POST /shipments/calculations) → RateQuote[];
- * - відповідь FullTracking (GET /shipments/tracking) → TrackingSnapshot[];
+ * - відповідь FullTracking (GET /shipments/tracking) → TrackingSnapshot[] (і деталі одного номера: пов'язані
+ *   відправлення createdOnTheBasis, причини недоставки undeliveryReasons);
  * - параметри друку (GET /shipments/print).
  *
  * Джерело фактів: https://api-portal.novapost.com/methods/methods/shipments/create-shipments/cross-border-shipments-from-ukraine.md
@@ -15,7 +16,7 @@
  * з полем нашої моделі, щоб менеджер виправив дані. Тексти помилок не містять самих значень.
  */
 import { fromMinor, isDecimalString, toMinor } from "~/lib/money";
-import { mapNovaPostTrackingCode } from "./tracking-codes";
+import { mapNovaPostTrackingCode, novaPostConfirmsHandover, novaPostMarker } from "./tracking-codes";
 import {
   CarrierError,
   type CarrierAddress,
@@ -32,7 +33,9 @@ import {
   type Money,
   type RateQuote,
   type TrackingEvent,
+  type TrackingRelatedShipment,
   type TrackingSnapshot,
+  type TrackingUndeliveryReason,
 } from "../types";
 
 export const NOVA_POST_CODE = "nova_post";
@@ -239,9 +242,30 @@ export interface NovaPostCurrentStatus {
   statusDate?: string | null;
 }
 
+/** Причина недоставки (FullTracking з withUndeliveryReason=true). */
+export interface NovaPostUndeliveryReason {
+  reasonName?: string | null;
+  reasonDate?: string | null;
+  reasonId?: string | null;
+  subtypeOfReasonId?: string | null;
+  subtypeOfReasonName?: string | null;
+}
+
+/** Відправлення, створене на основі цього (FullTracking з withCreatedOnTheBasis=true); номера батьківського немає. */
+export interface NovaPostCreatedOnTheBasis {
+  number?: string | null;
+  type?: string | null;
+  createdDate?: string | null;
+}
+
 export interface NovaPostFullTracking {
   currentStatus?: NovaPostCurrentStatus[] | null;
+  /** Усі записи руху (зокрема пов'язаних відправлень — зі своїм `number`), з Passed / Now / Future. */
+  detailsTracking?: NovaPostTrackRecord[] | null;
+  /** Похідний від detailsTracking: без Future, з послідовних записів з однаковим кодом лишається перший. */
   historyOnlineTracking?: NovaPostTrackRecord[] | null;
+  undeliveryReasons?: NovaPostUndeliveryReason[] | null;
+  createdOnTheBasis?: NovaPostCreatedOnTheBasis[] | null;
 }
 
 // --- Допоміжне ---
@@ -950,37 +974,86 @@ export function mapCalculationToQuotes(result: NovaPostCalculationResult | null,
 
 const normNumber = (n: string) => n.replace(/\s+/g, "");
 
+/** Назва події перевізника — лише ідентифікатор (латиниця, цифри, «_»; ≤ 100 символів): жодного вільного тексту. */
+export const NOVA_POST_EVENT_TYPE_MAX = 100;
+/** Текст причини недоставки — щонайбільше стільки символів. */
+export const NOVA_POST_UNDELIVERY_REASON_MAX = 200;
+const EVENT_TYPE_RE = new RegExp(`^[A-Za-z][A-Za-z0-9_]{0,${NOVA_POST_EVENT_TYPE_MAX - 1}}$`);
+/** Номер пов'язаного відправлення (його потім запитуємо як numbers[]): лише безпечні символи. */
+const RELATED_NUMBER_RE = /^[A-Za-z0-9-]{1,40}$/;
+const RELATED_TYPES: ReadonlySet<string> = new Set(["Return", "Redirecting", "Utilization", "Redelivery"]);
+
+function trimmed(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function eventTypeOf(r: NovaPostTrackRecord): string | null {
+  const name = trimmed(r.event);
+  return EVENT_TYPE_RE.test(name) ? name : null;
+}
+
+function recordCode(r: NovaPostTrackRecord): string | null {
+  return r.code === null || r.code === undefined || String(r.code).trim() === "" ? null : String(r.code).trim();
+}
+
+/**
+ * Записи руху одного номера: historyOnlineTracking ∪ detailsTracking (лише Passed / Now — Future відкидаються).
+ * detailsTracking (якщо перевізник його повернув) містить і проміжні записи, які historyOnlineTracking згортає
+ * (послідовні записи з однаковим кодом), — так не губляться назви подій (відмова, повернення) з тим самим кодом.
+ * Дублікати (та сама дата, код і подія) — один запис.
+ */
+function recordsOf(response: NovaPostFullTracking | null, key: string): NovaPostTrackRecord[] {
+  const out: NovaPostTrackRecord[] = [];
+  const seen = new Set<string>();
+  for (const block of [response?.historyOnlineTracking, response?.detailsTracking]) {
+    if (!Array.isArray(block)) continue;
+    for (const r of block) {
+      if (!isObject(r)) continue;
+      const rec = r as NovaPostTrackRecord;
+      if (typeof rec.number !== "string" || normNumber(rec.number) !== key) continue;
+      if (rec.eventStatus && rec.eventStatus !== "Passed" && rec.eventStatus !== "Now") continue;
+      const at = parseDate(rec.date);
+      const dedupe = `${at?.getTime() ?? "-"}|${recordCode(rec) ?? ""}|${eventTypeOf(rec) ?? ""}`;
+      if (seen.has(dedupe)) continue;
+      seen.add(dedupe);
+      out.push(rec);
+    }
+  }
+  return out;
+}
+
 /**
  * Відповідь FullTracking (один об'єкт для всіх номерів, кожен запис має `number`) → знімки для запитаних номерів.
- * Статус — з currentStatus[].statusCode (числовий код, не назва). Події — historyOnlineTracking зі статусом
- * Passed/Now (Future відкидаються), за зростанням дати; записи без дати пропускаються.
+ * Статус — з currentStatus[].statusCode (числовий код, не назва). Події — записи Passed/Now (Future відкидаються)
+ * historyOnlineTracking і detailsTracking, за зростанням дати; записи без дати пропускаються.
+ * Кожна подія й знімок мають confirmsHandover (код / назва події доводить фізичне отримання посилки — tracking-codes.ts)
+ * і marker (ознака повернення / зміни маршруту). eventType — назва події лише як ідентифікатор.
  * Номер без поточного статусу й без подій пропускається (невідомий перевізнику).
  */
 export function buildTrackingSnapshots(response: NovaPostFullTracking | null, numbers: readonly string[]): TrackingSnapshot[] {
   const current = Array.isArray(response?.currentStatus) ? response.currentStatus.filter((c): c is NovaPostCurrentStatus => isObject(c)) : [];
-  const history = Array.isArray(response?.historyOnlineTracking)
-    ? response.historyOnlineTracking.filter((r): r is NovaPostTrackRecord => isObject(r))
-    : [];
   const out: TrackingSnapshot[] = [];
   for (const requested of numbers) {
     const key = normNumber(requested);
-    const records = history.filter((r) => typeof r.number === "string" && normNumber(r.number) === key);
     const events: TrackingEvent[] = [];
-    for (const r of records) {
-      if (r.eventStatus && r.eventStatus !== "Passed" && r.eventStatus !== "Now") continue;
+    for (const r of recordsOf(response, key)) {
       const occurredAt = parseDate(r.date);
       if (!occurredAt) continue;
-      const code = r.code === null || r.code === undefined || String(r.code).trim() === "" ? null : String(r.code).trim();
+      const code = recordCode(r);
+      const eventType = eventTypeOf(r);
       // Місце події — settlementName («населений пункт, де відбувається подія») і divisionName («склад події»).
       // countryCode запису НЕ використовується: документація описує його як країну ВІДПРАВНИКА, а не країну події.
-      const settlement = typeof r.settlementName === "string" ? r.settlementName.trim() : "";
-      const division = typeof r.divisionName === "string" ? r.divisionName.trim() : "";
+      const settlement = trimmed(r.settlementName);
+      const division = trimmed(r.divisionName);
       events.push({
         status: mapNovaPostTrackingCode(code),
         code,
         occurredAt,
         location: [settlement, division].filter(Boolean).join(", ") || null,
-        description: (typeof r.eventName === "string" && r.eventName.trim()) || (typeof r.event === "string" && r.event.trim()) || null,
+        description: trimmed(r.eventName) || trimmed(r.event) || null,
+        eventType,
+        confirmsHandover: novaPostConfirmsHandover(code, eventType),
+        marker: novaPostMarker(code, eventType),
       });
     }
     events.sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
@@ -992,10 +1065,61 @@ export function buildTrackingSnapshots(response: NovaPostFullTracking | null, nu
       waybillNumber: requested,
       status: now ? mapNovaPostTrackingCode(statusCode) : last!.status,
       carrierStatusCode: now ? statusCode : last!.code,
-      carrierStatusText: now ? (typeof now.status === "string" && now.status.trim()) || null : last!.description,
+      carrierStatusText: now ? trimmed(now.status) || null : last!.description,
       statusAt: (now ? parseDate(now.statusDate) : null) ?? last?.occurredAt ?? null,
       events,
+      confirmsHandover: now ? novaPostConfirmsHandover(statusCode) : last!.confirmsHandover === true,
+      marker: now ? novaPostMarker(statusCode) : (last!.marker ?? null),
     });
   }
   return out;
+}
+
+/** createdOnTheBasis → пов'язані відправлення (невідомий тип, порожній / небезпечний номер, сам номер — пропускаються). */
+export function mapRelatedShipments(value: unknown, ownNumber: string): TrackingRelatedShipment[] {
+  if (!Array.isArray(value)) return [];
+  const own = normNumber(ownNumber);
+  const out: TrackingRelatedShipment[] = [];
+  for (const raw of value) {
+    if (!isObject(raw)) continue;
+    const r = raw as NovaPostCreatedOnTheBasis;
+    const number = trimmed(r.number);
+    const type = trimmed(r.type);
+    if (!RELATED_NUMBER_RE.test(number) || number === own || !RELATED_TYPES.has(type)) continue;
+    if (out.some((o) => o.number === number && o.type === type)) continue;
+    out.push({ number, type: type as TrackingRelatedShipment["type"], createdAt: parseDate(r.createdDate) });
+  }
+  return out.sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0));
+}
+
+/** undeliveryReasons → причини недоставки: назва причини (+ підпричина), ≤ 200 символів, і дата. */
+export function mapUndeliveryReasons(value: unknown): TrackingUndeliveryReason[] {
+  if (!Array.isArray(value)) return [];
+  const out: TrackingUndeliveryReason[] = [];
+  for (const raw of value) {
+    if (!isObject(raw)) continue;
+    const r = raw as NovaPostUndeliveryReason;
+    const name = trimmed(r.reasonName);
+    const sub = trimmed(r.subtypeOfReasonName);
+    const text = (name && sub && sub !== name ? `${name} — ${sub}` : name || sub).replace(/\s+/g, " ");
+    const at = parseDate(r.reasonDate);
+    if (!text && !at) continue;
+    out.push({ reason: text ? text.slice(0, NOVA_POST_UNDELIVERY_REASON_MAX) : null, at });
+  }
+  return out.sort((a, b) => (a.at?.getTime() ?? 0) - (b.at?.getTime() ?? 0));
+}
+
+/**
+ * Відповідь FullTracking для ОДНОГО номера з withCreatedOnTheBasis / withUndeliveryReason → знімок із пов'язаними
+ * відправленнями й причинами недоставки (ці блоки не мають номера батьківського відправлення — тому лише один номер на
+ * запит). Номер невідомий перевізнику → null.
+ */
+export function buildTrackingDetails(response: NovaPostFullTracking | null, number: string): TrackingSnapshot | null {
+  const [snapshot] = buildTrackingSnapshots(response, [number]);
+  if (!snapshot) return null;
+  return {
+    ...snapshot,
+    related: mapRelatedShipments(response?.createdOnTheBasis, number),
+    undeliveryReasons: mapUndeliveryReasons(response?.undeliveryReasons),
+  };
 }

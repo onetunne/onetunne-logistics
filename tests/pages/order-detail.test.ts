@@ -774,6 +774,103 @@ describe("order detail: tracking and handover (stage 3)", () => {
     });
   });
 
+  it("refusal → carrier closure: return info, «delivery not confirmed» with confirmed buttons for the owner; staff refused; «returned» confirmed once", async () => {
+    const carrier = new FakeTrackingCarrier("fake_ret", "Fake returns carrier");
+    await withCarrier(carrier, async () => {
+      const { id, shipmentId, number } = await withWaybill();
+      const ev = (status: TrackingSnapshot["status"], code: string, at: string, extra: Partial<TrackingSnapshot["events"][number]> = {}) => ({
+        status,
+        code,
+        occurredAt: new Date(at),
+        location: null,
+        description: null,
+        ...extra,
+      });
+      // Відмова одержувача (ознаки адаптера: доведена передача, refused).
+      const refused: TrackingSnapshot = {
+        waybillNumber: number,
+        status: "exception",
+        carrierStatusCode: "103",
+        carrierStatusText: "Refusal of shipment",
+        statusAt: new Date("2026-11-24T10:00:00Z"),
+        confirmsHandover: true,
+        marker: "refused",
+        events: [
+          ev("accepted", "4", "2026-11-20T09:00:00Z", { confirmsHandover: true }),
+          ev("exception", "103", "2026-11-24T10:00:00Z", { confirmsHandover: true, marker: "refused", eventType: "UndeliveryReasonsClient" }),
+        ],
+      };
+      carrier.snapshots.set(number, refused);
+      expect(await act(id, { intent: "refreshTracking", shipmentId })).toMatchObject({ ok: true, message: "tracking.result.updated" });
+      let data = await load(id);
+      expect(data.order.status).toBe("delivery_problem");
+      expect(data.shipments[0]).toMatchObject({
+        trackingStatus: "returning",
+        returnReason: "refused",
+        returnKind: "return",
+        returnWaybillNumber: null,
+        returnedAt: null,
+        deliveryOutcomePending: false,
+      });
+      let html = await render(id);
+      expect(html).toContain("Причина повернення");
+      expect(html).toContain("Одержувач відмовився від посилки");
+      expect(html).toContain("Перевізник ще не створив");
+      expect(html).toContain("Товар на склад автоматично не повертається");
+      expect(html).not.toContain("Доставку не підтверджено");
+
+      // Перевізник «закрив» відправлення (9) після відмови — доставкою не зараховано.
+      carrier.snapshots.set(number, {
+        ...refused,
+        status: "delivered",
+        carrierStatusCode: "9",
+        carrierStatusText: "Closed",
+        statusAt: new Date("2026-11-26T10:00:00Z"),
+        marker: null,
+        events: [...refused.events, ev("delivered", "9", "2026-11-26T10:00:00Z", { confirmsHandover: true })],
+      });
+      expect(await act(id, { intent: "refreshTracking", shipmentId })).toMatchObject({ ok: true });
+      data = await load(id);
+      expect(data.order.status).toBe("delivery_problem");
+      expect(data.shipments[0]).toMatchObject({ trackingStatus: "returning", deliveredAt: null, deliveryOutcomePending: true });
+      html = await render(id);
+      expect(html).toContain("Доставку не підтверджено");
+      expect(html).toContain("Fake returns carrier закрив відправлення (код 9)");
+      expect(html).toContain("Клієнт отримав посилку?");
+      expect(html).toContain("Посилка повернулась до вас?");
+      const staffHtml = await render(id, { role: "staff" });
+      expect(staffHtml).toContain("Доставку не підтверджено");
+      expect(staffHtml).toContain("Підтвердити результат може власник або менеджер із правом керувати накладними.");
+      expect(staffHtml).not.toContain("Посилка повернулась до вас?");
+
+      expect(await act(id, { intent: "confirmDeliveryOutcome", shipmentId, outcome: "returned" }, "staff")).toEqual({ ok: false, error: "error.forbidden" });
+      expect(await act(id, { intent: "confirmDeliveryOutcome", shipmentId, outcome: "lost" })).toEqual({ ok: false, error: "tracking.confirm.invalid" });
+      expect((await load(id)).shipments[0]).toMatchObject({ deliveryOutcomePending: true });
+      expect(await act(id, { intent: "confirmDeliveryOutcome", shipmentId, outcome: "returned" })).toEqual({
+        ok: true,
+        message: "tracking.result.returnConfirmed",
+        tone: "success",
+      });
+      // Подвійне надсилання / друга вкладка — без змін.
+      expect(await act(id, { intent: "confirmDeliveryOutcome", shipmentId, outcome: "delivered" })).toEqual({
+        ok: false,
+        error: "tracking.confirm.notNeeded",
+        params: {},
+      });
+      data = await load(id);
+      expect(data.order.status).toBe("returned");
+      expect(data.shipments[0]).toMatchObject({ trackingStatus: "returned", deliveryOutcomePending: false, deliveredAt: null });
+      expect(data.shipments[0]?.returnedAt).toBeInstanceOf(Date);
+      expect(data.history.events.find((e) => e.type === "returned")).toMatchObject({ message: "manual" });
+      html = await render(id);
+      expect(html).toContain("Повернулась відправнику");
+      // Рішення зафіксовано: кнопок підтвердження більше немає, в історії — хто закрив проблему.
+      expect(html).not.toContain("Клієнт отримав посилку?");
+      expect(html).toContain("Проблему вирішено: Доставку не підтверджено");
+      expect(html).toContain("Менеджер підтвердив повернення посилки");
+    });
+  });
+
   it("explains that real Nova Post waybills are disabled until the owner enables them", async () => {
     const id = await cleanOrder();
     expect(await act(id, { intent: "validate" })).toMatchObject({ ok: true });

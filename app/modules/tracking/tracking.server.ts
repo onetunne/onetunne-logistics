@@ -1,17 +1,31 @@
 /**
- * Відстеження посилок (етап 3).
+ * Відстеження посилок (етап 3; стабілізація перед запуском — фактична передача, повернення, непідтверджена доставка).
  *
  * - Періодичне опитування перевізників (фонове завдання tracking.poll) і ручне оновлення з картки замовлення.
  * - Події зберігаються без персональних даних (shipment_tracking_events), дедуплікація за (час, код).
  * - Статус замовлення змінюється лише дозволеними переходами (domain/order-status). «Передано перевізнику» —
- *   лише за фактом (статус перевізника «прийнято»/далі або підтвердження менеджера), не після створення накладної.
+ *   лише за фактом: подія / статус, що ДОВОДИТЬ фізичне отримання посилки перевізником (адаптер: confirmsHandover;
+ *   Nova Post — tracking-codes.ts; адаптер без ознаки — статуси HANDOVER_FALLBACK_STATUSES), або підтвердження менеджера.
+ *   До такого доказу (напр. митна попередня обробка декларації) статус ЗАМОВЛЕННЯ не змінюється — ні списання товару,
+ *   ні передачі трек-номера в Shopify; дані відстеження накладної й проблема доставки фіксуються.
  * - Після фактичної передачі трек-номер передається в Shopify (через ShopifyGateway → черга), якщо увімкнено.
+ * - Повернення: перша ознака повернення (код / подія / зворотне відправлення перевізника — TrackingMarker) →
+ *   shipments.return_detected_at / return_reason, статус «returning», замовлення «Проблема доставки». Зворотне
+ *   відправлення (return_waybill_number) відстежується в тому самому опитуванні (return_* стовпці); коли його видано
+ *   відправнику — returned_at, статус «returned», замовлення «Повернено», проблема PARCEL_RETURNED. Товар назад на склад
+ *   НЕ повертається автоматично: його приймає людина (розділ «Повернення»); списання при передачі — один раз.
+ * - Неоднозначне закриття: перевізник «закрив» / «видав» відправлення (статус delivered) ПІСЛЯ ознаки повернення або
+ *   зміни маршруту — доставку НЕ зараховано: delivery_unconfirmed_at, проблема DELIVERY_UNCONFIRMED, опитування триває
+ *   (видане зворотне відправлення закриває її як повернення); інакше вирішує людина (confirmDeliveryOutcome).
+ * - Деталі одного номера (пов'язані відправлення, причини недоставки — getTrackingDetails) запитуються лише для
+ *   посилок з ознаками повернення / проблемними статусами (needsTrackingDetails), не більше TRACKING_DETAILS_LIMIT за
+ *   опитування й лише до POLL_DEADLINE_MS — пакетне відстеження лишається дешевим.
  * - Проблеми доставки → розділ «Проблеми» (DELIVERY_PROBLEM); видалення накладної у перевізника → CARRIER_SHIPMENT_DELETED.
  * - Збій перевізника не зупиняє опитування (завдання вдале), але кожне опитування зі збоєм і перше вдале після нього
  *   пишуться в журнал (poll-health.server.ts): INTEGRATION_ERROR перевізника й «збій API, а не застрягла посилка».
  */
-import { and, asc, eq, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
-import type { DbOrTx } from "~/db/client.server";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
+import type { DbOrTx, Tx } from "~/db/client.server";
 import { issues, jobs, orders, shipmentEvents, shipments, shipmentTrackingEvents } from "~/db/schema";
 import { canTransition, isShipped, type OrderStatus } from "~/domain/order-status";
 import { requirePermission } from "~/domain/permissions";
@@ -26,7 +40,17 @@ import { JOB } from "~/modules/shopify-sync/sync.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import { recordPackingGapAtCarrierHandover, settlePackingForManualHandover } from "~/modules/packing/lifecycle.server";
 import { FULFILL_DEDUPE_PREFIX } from "~/integrations/shopify/queueing-gateway.server";
-import { CarrierError, type CarrierAdapter, type TrackingSnapshot, type TrackingStatus } from "~/integrations/carriers/types";
+import {
+  CarrierError,
+  isTrackingMarker,
+  isTrackingReturnReason,
+  type CarrierAdapter,
+  type TrackingEvent,
+  type TrackingMarker,
+  type TrackingRelatedShipment,
+  type TrackingSnapshot,
+  type TrackingStatus,
+} from "~/integrations/carriers/types";
 import { recordTrackingPollOutcome, type TrackingPollOutcome } from "./poll-health.server";
 import type { ServiceContext } from "~/server/types";
 
@@ -42,25 +66,32 @@ export const POLL_BATCH_LIMIT = 200;
 export const TRACKING_CHUNK_SIZE = 20;
 /** Після цього часу опитування не починає нових частин (решта — у наступному опитуванні; задовго до STALE_LOCK_MS). */
 export const POLL_DEADLINE_MS = 4 * 60 * 1000;
+/** Детальних запитів одного номера (getTrackingDetails) щонайбільше за одне опитування. */
+export const TRACKING_DETAILS_LIMIT = 20;
 
 /** Статуси, з яких відправлення більше не опитується. */
 export const FINAL_TRACKING_STATUSES: readonly TrackingStatus[] = ["delivered", "returned", "cancelled"];
 
-/** Статуси, що означають: посилка фізично у перевізника (передачу виконано). */
-export const HANDOVER_TRACKING_STATUSES: readonly TrackingStatus[] = [
+/**
+ * Адаптер без ознаки confirmsHandover (демо / тестові перевізники): фізичне отримання доводять лише ці статуси —
+ * прийнято, рух мережею, доставка, невдала спроба, повернення. Митниця, «проблема», «втрачено» самі по собі — ні.
+ */
+export const HANDOVER_FALLBACK_STATUSES: readonly TrackingStatus[] = [
   "accepted",
   "in_transit",
-  "customs",
   "out_for_delivery",
   "delivered",
   "failed_attempt",
+  "returning",
   "returned",
-  "lost",
-  "exception",
 ];
 
 const PRE_HANDOVER_ORDER_STATUSES: readonly OrderStatus[] = ["waybill_created", "awaiting_picking", "packed"];
-const PROBLEM_TRACKING_STATUSES: readonly TrackingStatus[] = ["failed_attempt", "lost", "exception"];
+const PROBLEM_TRACKING_STATUSES: readonly TrackingStatus[] = ["failed_attempt", "lost", "exception", "returning"];
+/** Статуси, за яких пакетний знімок доповнюється деталями одного номера (пов'язані відправлення, причини недоставки). */
+const DETAIL_TRACKING_STATUSES: readonly TrackingStatus[] = ["exception", "returning", "failed_attempt"];
+/** Проблеми, які створює й закриває сервіс відстеження (fingerprint `<замовлення>:<код>:`). */
+type TrackingIssueCode = "DELIVERY_PROBLEM" | "CARRIER_SHIPMENT_DELETED" | "DELIVERY_UNCONFIRMED" | "PARCEL_RETURNED";
 
 /** Цільовий статус замовлення для статусу відстеження (null — статус замовлення не змінюється). */
 export function orderStatusForTracking(status: TrackingStatus): OrderStatus | null {
@@ -102,19 +133,81 @@ export function planOrderTransitions(current: OrderStatus, target: OrderStatus |
   return canTransition(current, target) ? [target] : [];
 }
 
-function firstHandoverTime(snapshot: TrackingSnapshot): Date | null {
-  const ev = snapshot.events.find((e) => HANDOVER_TRACKING_STATUSES.includes(e.status));
-  if (ev) return ev.occurredAt;
-  return HANDOVER_TRACKING_STATUSES.includes(snapshot.status) ? snapshot.statusAt : null;
+/** Подія доводить фізичне отримання посилки: ознака адаптера, а без неї — статус (HANDOVER_FALLBACK_STATUSES). */
+export function eventConfirmsHandover(event: Pick<TrackingEvent, "status" | "confirmsHandover">): boolean {
+  return event.confirmsHandover ?? HANDOVER_FALLBACK_STATUSES.includes(event.status);
 }
 
-async function openTrackingIssue(
-  tx: DbOrTx,
-  orderId: string,
-  shipmentId: string,
-  code: "DELIVERY_PROBLEM" | "CARRIER_SHIPMENT_DELETED",
-  params: Record<string, string | number>,
-) {
+/** Поточний статус знімка доводить фізичне отримання посилки (те саме правило, що й для подій). */
+export function snapshotConfirmsHandover(snapshot: Pick<TrackingSnapshot, "status" | "confirmsHandover">): boolean {
+  return snapshot.confirmsHandover ?? HANDOVER_FALLBACK_STATUSES.includes(snapshot.status);
+}
+
+/**
+ * Час фактичної передачі за знімком: найраніша подія, що її доводить; немає такої — час поточного статусу, якщо він
+ * доводить (statusAt, інакше now). null — фізичне отримання не доведено.
+ */
+export function confirmedHandoverTime(snapshot: TrackingSnapshot, now: Date): Date | null {
+  let first: Date | null = null;
+  for (const e of snapshot.events) {
+    if (eventConfirmsHandover(e) && (!first || e.occurredAt < first)) first = e.occurredAt;
+  }
+  if (first) return first;
+  return snapshotConfirmsHandover(snapshot) ? (snapshot.statusAt ?? now) : null;
+}
+
+const RELATED_MARKERS: Readonly<Record<TrackingRelatedShipment["type"], TrackingMarker>> = {
+  Return: "return_shipment",
+  Redirecting: "redirect",
+  Utilization: "utilization",
+  Redelivery: "redelivery",
+};
+
+interface MarkerHit {
+  marker: TrackingMarker;
+  at: Date | null;
+}
+
+/** Усі ознаки повернення / зміни маршруту знімка: події, поточний статус, пов'язані відправлення. */
+export function trackingMarkers(snapshot: TrackingSnapshot): MarkerHit[] {
+  const hits: MarkerHit[] = [];
+  for (const e of snapshot.events) if (isTrackingMarker(e.marker)) hits.push({ marker: e.marker, at: e.occurredAt });
+  if (isTrackingMarker(snapshot.marker)) hits.push({ marker: snapshot.marker, at: snapshot.statusAt });
+  for (const r of snapshot.related ?? []) hits.push({ marker: RELATED_MARKERS[r.type], at: r.createdAt });
+  return hits;
+}
+
+/** Найраніша ознака потрібного виду (без часу — після тих, що мають час). */
+function earliest(hits: MarkerHit[], kind: "return" | "diversion"): TrackingMarker | null {
+  const ofKind = hits.filter((h) => isTrackingReturnReason(h.marker) === (kind === "return"));
+  ofKind.sort((a, b) => (a.at?.getTime() ?? Number.POSITIVE_INFINITY) - (b.at?.getTime() ?? Number.POSITIVE_INFINITY));
+  return ofKind[0]?.marker ?? null;
+}
+
+/** Зворотне відправлення перевізника (пов'язане типу Return; кілька — найновіше). */
+export function returnShipmentNumber(snapshot: TrackingSnapshot): string | null {
+  const returns = (snapshot.related ?? []).filter((r) => r.type === "Return");
+  if (returns.length === 0) return null;
+  returns.sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0));
+  return returns[returns.length - 1]!.number;
+}
+
+/**
+ * Чи доповнювати пакетний знімок деталями одного номера (CarrierAdapter.getTrackingDetails): є ознаки повернення /
+ * зміни маршруту (зараз або раніше) чи проблемний статус, а зворотної накладної ще не знайдено (знайдену відстежуємо
+ * напряму — деталі вже не потрібні).
+ */
+export function needsTrackingDetails(
+  shipment: Pick<ShipmentRow, "returnWaybillNumber" | "returnDetectedAt" | "returnReason">,
+  snapshot: TrackingSnapshot,
+): boolean {
+  if (shipment.returnWaybillNumber) return false;
+  if (shipment.returnDetectedAt || shipment.returnReason) return true;
+  if (isTrackingMarker(snapshot.marker) || snapshot.events.some((e) => isTrackingMarker(e.marker))) return true;
+  return DETAIL_TRACKING_STATUSES.includes(snapshot.status);
+}
+
+async function openTrackingIssue(tx: DbOrTx, orderId: string, shipmentId: string, code: TrackingIssueCode, params: Record<string, string | number>) {
   const fingerprint = `${orderId}:${code}:`;
   const [existing] = await tx
     .select({ id: issues.id })
@@ -128,7 +221,8 @@ async function openTrackingIssue(
     orderId,
     shipmentId,
     code,
-    severity: code === "DELIVERY_PROBLEM" ? "warning" : "error",
+    // DELIVERY_UNCONFIRMED — помилка: закривається лише рішенням «Доставлено» / «Посилка повернулась» (не «Приховати»).
+    severity: code === "DELIVERY_PROBLEM" || code === "PARCEL_RETURNED" ? "warning" : "error",
     field: null,
     params,
     fingerprint,
@@ -153,15 +247,70 @@ async function applyOrderSteps(tx: DbOrTx, ctx: ServiceContext, order: OrderRow,
   }
 }
 
+/**
+ * Перехід замовлення після фактичної передачі (target — цільовий статус); у тій самій транзакції — списання товару
+ * (syncOrderReservations: один раз на позицію) і фінанси замовлення. Порядок блокувань: замовлення → пакування → баланси.
+ */
+async function moveOrderAfterHandover(
+  tx: Tx,
+  ctx: ServiceContext,
+  order: OrderRow,
+  target: OrderStatus | null,
+  shipmentId: string,
+  source: string,
+): Promise<OrderStatus> {
+  if (order.status === "cancelled") return order.status;
+  const steps = planOrderTransitions(order.status, target);
+  // Етап 5: перевізник прийняв посилку без «Запаковано» — факт перевізника не блокуємо, але пакування закриваємо
+  // й фіксуємо розрив контролю комплектації (подія; розпочата й не завершена комплектація → попередження).
+  if (steps.includes("handed_to_carrier")) {
+    await recordPackingGapAtCarrierHandover(tx, ctx.actor, order, order.status, shipmentId, ctx.now());
+  }
+  await applyOrderSteps(tx, ctx, order, steps, source);
+  // Етап 5: фактична передача → списання зарезервованого товару (один раз на позицію) у цій транзакції.
+  if (steps.length > 0) await syncOrderReservations(tx, order.id, ctx.actor);
+  return steps.at(-1) ?? order.status;
+}
+
+/** Посилка повернулась відправнику: подія, журнал, замовлення «Повернено» (лише після передачі), PARCEL_RETURNED. */
+async function recordParcelReturned(
+  tx: Tx,
+  ctx: ServiceContext,
+  shipment: ShipmentRow,
+  carrierName: string,
+  source: "tracking" | "manual",
+): Promise<OrderStatus> {
+  await tx.insert(shipmentEvents).values({ shipmentId: shipment.id, type: "returned", message: source, data: {} });
+  await writeAudit(tx, ctx.actor, "shipment.returned", { type: "shipment", id: shipment.id }, { orderId: shipment.orderId, source });
+  const order = await loadOrderRow(tx, shipment.orderId, { forUpdate: true });
+  // Без доведеної передачі товар не списувався — замовлення не переводимо (рішення — за людиною в «Проблемах»).
+  const orderStatus = shipment.handedOverAt ? await moveOrderAfterHandover(tx, ctx, order, "returned", shipment.id, source) : order.status;
+  await openTrackingIssue(tx, order.id, shipment.id, "PARCEL_RETURNED", {
+    carrier: carrierName,
+    waybill: shipment.returnWaybillNumber ?? shipment.waybillNumber ?? "—",
+  });
+  await resolveIssues(tx, order.id, ["DELIVERY_PROBLEM", "DELIVERY_UNCONFIRMED"], ctx.actor.id, source === "manual" ? "return_confirmed" : "parcel_returned");
+  return orderStatus;
+}
+
 export interface ApplyTrackingResult {
   changed: boolean;
   newlyHandedOver: boolean;
   orderStatus: OrderStatus;
 }
 
+/** Остання причина недоставки знімка (деталі одного номера) — текст перевізника без персональних даних, ≤ 200. */
+function latestUndeliveryReason(snapshot: TrackingSnapshot): string | null {
+  const reasons = (snapshot.undeliveryReasons ?? []).filter((r) => r.reason);
+  if (reasons.length === 0) return null;
+  const sorted = [...reasons].sort((a, b) => (a.at?.getTime() ?? 0) - (b.at?.getTime() ?? 0));
+  return sorted[sorted.length - 1]!.reason!.slice(0, 200);
+}
+
 /**
  * Застосовує знімок відстеження до відправлення (одна транзакція, compare-and-set за станом created).
  * Повертає, чи відбулася фактична передача вперше (тоді викликається передача трек-номера в Shopify).
+ * Відправлення з уже зафіксованою доставкою або поверненням (у т. ч. рішенням людини) відстеження не змінює.
  */
 export async function applyTrackingSnapshot(
   ctx: ServiceContext,
@@ -174,6 +323,7 @@ export async function applyTrackingSnapshot(
     if (!shipment) throw new NotFoundError("shipment");
     if (shipment.status !== "created") return null;
     const now = ctx.now();
+    const active = and(eq(shipments.id, shipmentId), eq(shipments.status, "created"));
 
     if (snapshot.events.length > 0) {
       await tx
@@ -190,60 +340,118 @@ export async function applyTrackingSnapshot(
         )
         .onConflictDoNothing();
     }
+    if (shipment.deliveredAt || shipment.returnedAt) {
+      await tx.update(shipments).set({ lastTrackedAt: now }).where(active);
+      return null;
+    }
 
-    const handover = shipment.handedOverAt ?? (HANDOVER_TRACKING_STATUSES.includes(snapshot.status) || snapshot.events.some((e) => HANDOVER_TRACKING_STATUSES.includes(e.status))
-      ? (firstHandoverTime(snapshot) ?? now)
-      : null);
-    const deliveredAt = shipment.deliveredAt ?? (snapshot.status === "delivered" ? (snapshot.statusAt ?? now) : null);
-    const changed = shipment.carrierStatusCode !== snapshot.carrierStatusCode || shipment.trackingStatus !== snapshot.status;
+    // --- Ознаки повернення / зміни маршруту (перша ознака повернення важливіша за зміну маршруту) ---
+    const hits = trackingMarkers(snapshot);
+    const prevReason = isTrackingMarker(shipment.returnReason) ? shipment.returnReason : null;
+    let reason: TrackingMarker | null = prevReason;
+    let detectedAt = prevReason ? (shipment.returnDetectedAt ?? now) : null;
+    const returnHit = earliest(hits, "return");
+    const diversionHit = earliest(hits, "diversion");
+    if (returnHit && !isTrackingReturnReason(prevReason)) {
+      reason = returnHit;
+      detectedAt = now;
+    } else if (diversionHit && !prevReason) {
+      reason = diversionHit;
+      detectedAt = now;
+    }
+    const newMarker = reason !== prevReason ? reason : null;
+    const returnWaybill = shipment.returnWaybillNumber ?? returnShipmentNumber(snapshot);
+    const returning = isTrackingReturnReason(reason);
+
+    // --- Фактична передача: лише доказ фізичного отримання посилки (або вже зафіксована раніше) ---
+    const handover = shipment.handedOverAt ?? confirmedHandoverTime(snapshot, now);
+
+    // --- Статус відстеження з урахуванням ознак ---
+    let status: TrackingStatus = snapshot.status;
+    const ambiguous = snapshot.status === "delivered" && reason !== null;
+    if (ambiguous) status = returning ? "returning" : "exception";
+    else if (returning && !["returned", "lost", "cancelled"].includes(snapshot.status)) status = "returning";
+    const deliveredAt = status === "delivered" ? (snapshot.statusAt ?? now) : null;
+    const returnedAt = status === "returned" ? (snapshot.statusAt ?? now) : null;
+    const newlyUnconfirmed = ambiguous && !shipment.deliveryUnconfirmedAt;
+    const changed = shipment.carrierStatusCode !== snapshot.carrierStatusCode || shipment.trackingStatus !== status;
 
     await tx
       .update(shipments)
       .set({
-        trackingStatus: snapshot.status,
+        trackingStatus: status,
         carrierStatusCode: snapshot.carrierStatusCode,
         carrierStatusText: snapshot.carrierStatusText ? snapshot.carrierStatusText.slice(0, 200) : null,
         carrierStatusAt: snapshot.statusAt,
         lastTrackedAt: now,
         handedOverAt: handover,
         deliveredAt,
+        returnedAt,
+        returnDetectedAt: detectedAt,
+        returnReason: reason,
+        returnWaybillNumber: returnWaybill,
+        // Повернення зняло сумнів (null — «немає сумніву»); інакше — перше неоднозначне закриття.
+        deliveryUnconfirmedAt: returnedAt ? null : (shipment.deliveryUnconfirmedAt ?? (ambiguous ? now : null)),
         updatedAt: now,
       })
-      .where(and(eq(shipments.id, shipmentId), eq(shipments.status, "created")));
+      .where(active);
     if (changed) {
       await tx.insert(shipmentEvents).values({
         shipmentId,
         type: "tracking_status",
         message: null,
-        data: { status: snapshot.status, code: snapshot.carrierStatusCode },
+        data: { status, code: snapshot.carrierStatusCode },
       });
+    }
+    if (newMarker) {
+      await tx.insert(shipmentEvents).values({ shipmentId, type: "return_detected", message: newMarker, data: { reason: newMarker } });
+      await writeAudit(tx, ctx.actor, "shipment.return_detected", { type: "shipment", id: shipmentId }, { orderId: shipment.orderId, reason: newMarker });
+    }
+    if (returnWaybill && !shipment.returnWaybillNumber) {
+      await tx.insert(shipmentEvents).values({ shipmentId, type: "return_waybill", message: returnWaybill, data: {} });
+    }
+    if (newlyUnconfirmed) {
+      await tx.insert(shipmentEvents).values({
+        shipmentId,
+        type: "delivery_unconfirmed",
+        message: snapshot.carrierStatusCode,
+        data: { code: snapshot.carrierStatusCode, reason },
+      });
+      await writeAudit(tx, ctx.actor, "shipment.delivery_unconfirmed", { type: "shipment", id: shipmentId }, { orderId: shipment.orderId, reason });
+    }
+    const undelivery = latestUndeliveryReason(snapshot);
+    if (undelivery) {
+      const [last] = await tx
+        .select({ message: shipmentEvents.message })
+        .from(shipmentEvents)
+        .where(and(eq(shipmentEvents.shipmentId, shipmentId), eq(shipmentEvents.type, "undelivery_reason")))
+        .orderBy(desc(shipmentEvents.createdAt))
+        .limit(1);
+      if (last?.message !== undelivery) {
+        await tx.insert(shipmentEvents).values({ shipmentId, type: "undelivery_reason", message: undelivery, data: {} });
+      }
     }
 
     const order = await loadOrderRow(tx, shipment.orderId, { forUpdate: true });
     let orderStatus = order.status;
-    if (order.status !== "cancelled") {
-      // Якщо перевізник фактично прийняв посилку — фіксуємо передачу навіть при статусі «створено» зараз.
-      const target = orderStatusForTracking(snapshot.status) ?? (handover && !isShipped(order.status) ? "handed_to_carrier" : null);
-      const steps = planOrderTransitions(order.status, target);
-      // Етап 5: перевізник прийняв посилку без «Запаковано» — факт перевізника не блокуємо, але пакування закриваємо
-      // й фіксуємо розрив контролю комплектації (подія; розпочата й не завершена комплектація → попередження).
-      // Порядок блокувань: замовлення → пакування → баланси (резерв нижче).
-      if (steps.includes("handed_to_carrier")) {
-        await recordPackingGapAtCarrierHandover(tx, ctx.actor, order, order.status, shipmentId, now);
-      }
-      await applyOrderSteps(tx, ctx, order, steps, "tracking");
-      orderStatus = steps.at(-1) ?? order.status;
-      // Етап 5: фактична передача → списання зарезервованого товару (один раз на позицію) у цій транзакції.
-      if (steps.length > 0) await syncOrderReservations(tx, order.id, ctx.actor);
+    // Статус ЗАМОВЛЕННЯ (і з ним списання товару та трек-номер у Shopify) — лише після доведеної передачі.
+    if (handover && status !== "returned") {
+      const target = orderStatusForTracking(status) ?? (!isShipped(order.status) ? "handed_to_carrier" : null);
+      orderStatus = await moveOrderAfterHandover(tx, ctx, order, target, shipmentId, "tracking");
     }
 
-    if (PROBLEM_TRACKING_STATUSES.includes(snapshot.status)) {
+    if (ambiguous) {
+      await openTrackingIssue(tx, order.id, shipmentId, "DELIVERY_UNCONFIRMED", {
+        carrier: carrierName,
+        code: snapshot.carrierStatusCode ?? "—",
+      });
+    } else if (PROBLEM_TRACKING_STATUSES.includes(status)) {
       await openTrackingIssue(tx, order.id, shipmentId, "DELIVERY_PROBLEM", {
         carrier: carrierName,
         code: snapshot.carrierStatusCode ?? "—",
-        status: snapshot.carrierStatusText ?? snapshot.status,
+        status: snapshot.carrierStatusText ?? status,
       });
-    } else if (["in_transit", "customs", "out_for_delivery", "delivered"].includes(snapshot.status)) {
+    } else if (["in_transit", "customs", "out_for_delivery", "delivered"].includes(status)) {
       await resolveIssues(tx, order.id, ["DELIVERY_PROBLEM"], ctx.actor.id, "tracking_recovered");
     }
     if (snapshot.status === "cancelled" && !handover) {
@@ -258,7 +466,114 @@ export async function applyTrackingSnapshot(
       await tx.insert(shipmentEvents).values({ shipmentId, type: "handed_over", message: "tracking", data: { code: snapshot.carrierStatusCode } });
       await writeAudit(tx, ctx.actor, "shipment.handed_over", { type: "shipment", id: shipmentId }, { orderId: order.id, source: "tracking" });
     }
+    // Перевізник сам повідомив «повернуто» (без окремого зворотного відправлення).
+    if (status === "returned") {
+      orderStatus = await recordParcelReturned(tx, ctx, { ...shipment, handedOverAt: handover, returnWaybillNumber: returnWaybill }, carrierName, "tracking");
+    }
     return { changed, newlyHandedOver, orderStatus };
+  });
+}
+
+export interface ApplyReturnTrackingResult {
+  changed: boolean;
+  /** Зворотне відправлення видано відправнику — посилка повернулась. */
+  returned: boolean;
+}
+
+/**
+ * Знімок ЗВОРОТНОГО відправлення (shipments.return_waybill_number) → стовпці return_*. Видано відправнику
+ * (статус delivered: 9 / 10 / 11 / 106) → returned_at, статус «returned», замовлення «Повернено» (лише після
+ * фактичної передачі), PARCEL_RETURNED, закриття DELIVERY_PROBLEM і DELIVERY_UNCONFIRMED; далі відправлення не
+ * опитується. Події зворотного відправлення в стрічку основного не пишуться (лише статус і код).
+ */
+export async function applyReturnTrackingSnapshot(
+  ctx: ServiceContext,
+  shipmentId: string,
+  snapshot: TrackingSnapshot,
+  carrierName: string,
+): Promise<ApplyReturnTrackingResult | null> {
+  return ctx.db.transaction(async (tx) => {
+    const [shipment] = await tx.select().from(shipments).where(eq(shipments.id, shipmentId)).for("update");
+    if (!shipment) throw new NotFoundError("shipment");
+    if (shipment.status !== "created" || shipment.deliveredAt || shipment.returnedAt || !shipment.returnWaybillNumber) return null;
+    if (shipment.returnWaybillNumber.replace(/\s+/g, "") !== snapshot.waybillNumber.replace(/\s+/g, "")) return null;
+    const now = ctx.now();
+    const returned = snapshot.status === "delivered";
+    const changed = shipment.returnCarrierStatusCode !== snapshot.carrierStatusCode || shipment.returnTrackingStatus !== snapshot.status;
+    await tx
+      .update(shipments)
+      .set({
+        returnTrackingStatus: snapshot.status,
+        returnCarrierStatusCode: snapshot.carrierStatusCode,
+        returnStatusAt: snapshot.statusAt,
+        returnLastTrackedAt: now,
+        ...(returned ? { returnedAt: snapshot.statusAt ?? now, trackingStatus: "returned", deliveryUnconfirmedAt: null } : {}),
+        updatedAt: now,
+      })
+      .where(and(eq(shipments.id, shipmentId), eq(shipments.status, "created"), isNull(shipments.returnedAt), isNull(shipments.deliveredAt)));
+    if (changed) {
+      await tx.insert(shipmentEvents).values({
+        shipmentId,
+        type: "return_tracking_status",
+        message: null,
+        data: { status: snapshot.status, code: snapshot.carrierStatusCode },
+      });
+    }
+    if (returned) await recordParcelReturned(tx, ctx, shipment, carrierName, "tracking");
+    return { changed, returned };
+  });
+}
+
+export const DELIVERY_OUTCOMES = ["delivered", "returned"] as const;
+export type DeliveryOutcome = (typeof DELIVERY_OUTCOMES)[number];
+
+export function isDeliveryOutcome(value: unknown): value is DeliveryOutcome {
+  return typeof value === "string" && (DELIVERY_OUTCOMES as readonly string[]).includes(value);
+}
+
+/**
+ * Рішення людини щодо неоднозначного закриття (DELIVERY_UNCONFIRMED): «Доставлено» або «Посилка повернулась».
+ * Право waybills.manage — першим; compare-and-set за станом (delivery_unconfirmed_at є, доставку / повернення ще не
+ * зафіксовано). delivered → delivered_at (час закриття перевізником), статус «delivered», замовлення «Доставлено»;
+ * returned → returned_at, статус «returned», замовлення «Повернено», PARCEL_RETURNED. Обидва закривають
+ * DELIVERY_UNCONFIRMED і DELIVERY_PROBLEM; подія накладної й журнал. Склад: повторного списання немає (уже списано при
+ * передачі), автоматичного повернення товару теж (приймання — розділ «Повернення»).
+ */
+export async function confirmDeliveryOutcome(ctx: ServiceContext, shipmentId: string, outcome: DeliveryOutcome): Promise<{ orderStatus: OrderStatus }> {
+  requirePermission(ctx.actor, "waybills.manage");
+  if (!isDeliveryOutcome(outcome)) throw new DomainError("tracking.confirm.invalid", 400);
+  return ctx.db.transaction(async (tx) => {
+    const [shipment] = await tx.select().from(shipments).where(eq(shipments.id, shipmentId)).for("update");
+    if (!shipment) throw new NotFoundError("shipment");
+    if (shipment.status !== "created") throw new DomainError("waybill.notActive", 409);
+    if (!shipment.deliveryUnconfirmedAt || shipment.deliveredAt || shipment.returnedAt) throw new DomainError("tracking.confirm.notNeeded", 409);
+    const now = ctx.now();
+    const [row] = await tx
+      .update(shipments)
+      .set(
+        outcome === "delivered"
+          ? { deliveredAt: shipment.carrierStatusAt ?? now, trackingStatus: "delivered", deliveryUnconfirmedAt: null, updatedAt: now }
+          : { returnedAt: now, trackingStatus: "returned", deliveryUnconfirmedAt: null, updatedAt: now },
+      )
+      .where(
+        and(
+          eq(shipments.id, shipmentId),
+          eq(shipments.status, "created"),
+          isNotNull(shipments.deliveryUnconfirmedAt),
+          isNull(shipments.deliveredAt),
+          isNull(shipments.returnedAt),
+        ),
+      )
+      .returning({ id: shipments.id });
+    if (!row) throw new DomainError("tracking.confirm.notNeeded", 409);
+    await writeAudit(tx, ctx.actor, "shipment.delivery_outcome_confirmed", { type: "shipment", id: shipmentId }, { orderId: shipment.orderId, outcome });
+    const carrierName = ctx.carriers.get(shipment.carrierCode)?.displayName ?? shipment.carrierCode;
+    if (outcome === "returned") return { orderStatus: await recordParcelReturned(tx, ctx, shipment, carrierName, "manual") };
+    await tx.insert(shipmentEvents).values({ shipmentId, type: "delivery_confirmed", message: "manual", data: {} });
+    const order = await loadOrderRow(tx, shipment.orderId, { forUpdate: true });
+    const orderStatus = shipment.handedOverAt ? await moveOrderAfterHandover(tx, ctx, order, "delivered", shipmentId, "manual") : order.status;
+    await resolveIssues(tx, order.id, ["DELIVERY_PROBLEM", "DELIVERY_UNCONFIRMED"], ctx.actor.id, "delivery_confirmed");
+    return { orderStatus };
   });
 }
 
@@ -353,6 +668,10 @@ export interface PollSummary {
   failedCarriers: string[];
   /** Відправлення, чию частину перевізник не повернув (збій/тайм-аут) — спробуємо в наступному опитуванні. */
   failed: number;
+  /** Детальних запитів одного номера (getTrackingDetails) у цьому опитуванні. */
+  details: number;
+  /** Посилок, чиє зворотне відправлення в цьому опитуванні видано відправнику (посилка повернулась). */
+  returned: number;
 }
 
 interface TrackOptions {
@@ -361,7 +680,7 @@ interface TrackOptions {
    * почало з інших (інакше та сама «погана» партія вибиралася б першою щоразу).
    */
   rotateFailed?: boolean;
-  /** Мітка часу (Date.now()), після якої нові частини не починаються. */
+  /** Мітка часу (Date.now()), після якої нові частини (і детальні запити) не починаються. */
   deadlineAt?: number;
 }
 
@@ -373,24 +692,36 @@ async function touchTracked(ctx: ServiceContext, ids: string[]) {
     .where(and(inArray(shipments.id, ids), eq(shipments.status, "created")));
 }
 
+interface TrackTarget {
+  shipment: ShipmentRow;
+  /** original — накладна відправлення; return — його зворотне відправлення (return_waybill_number). */
+  role: "original" | "return";
+}
+
 async function trackShipments(ctx: ServiceContext, rows: ShipmentRow[], opts: TrackOptions = {}): Promise<PollSummary> {
-  const summary: PollSummary = { checked: 0, updated: 0, handedOver: 0, failedCarriers: [], failed: 0 };
+  const summary: PollSummary = { checked: 0, updated: 0, handedOver: 0, failedCarriers: [], failed: 0, details: 0, returned: 0 };
   const byCarrier = new Map<string, ShipmentRow[]>();
   for (const r of rows) byCarrier.set(r.carrierCode, [...(byCarrier.get(r.carrierCode) ?? []), r]);
+  const pastDeadline = () => opts.deadlineAt !== undefined && Date.now() > opts.deadlineAt;
+  let detailBudget = TRACKING_DETAILS_LIMIT;
   for (const [code, list] of byCarrier) {
     const adapter = ctx.carriers.get(code);
     if (!trackable(adapter)) continue;
-    const byNumber = new Map<string, ShipmentRow[]>();
-    for (const s of list) if (s.waybillNumber) byNumber.set(s.waybillNumber, [...(byNumber.get(s.waybillNumber) ?? []), s]);
-    const numbers = [...byNumber.keys()];
+    // Спершу накладні відправлень, потім зворотні (повернення застосовується після свого відправлення).
+    const targets = new Map<string, TrackTarget[]>();
+    const add = (number: string, target: TrackTarget) => targets.set(number, [...(targets.get(number) ?? []), target]);
+    for (const s of list) if (s.waybillNumber) add(s.waybillNumber, { shipment: s, role: "original" });
+    for (const s of list) if (s.returnWaybillNumber && !s.returnedAt && !s.deliveredAt) add(s.returnWaybillNumber, { shipment: s, role: "return" });
+    const numbers = [...targets.keys()];
     const outcome: TrackingPollOutcome = { chunks: 0, failedChunks: 0, failedShipments: 0, errorKinds: [] };
     for (let i = 0; i < numbers.length; i += TRACKING_CHUNK_SIZE) {
-      if (opts.deadlineAt !== undefined && Date.now() > opts.deadlineAt) {
+      if (pastDeadline()) {
         logger.warn("tracking.poll_deadline", { carrier: code, remaining: numbers.length - i });
         break;
       }
       const chunk = numbers.slice(i, i + TRACKING_CHUNK_SIZE);
-      const chunkShipments = chunk.flatMap((n) => byNumber.get(n) ?? []);
+      const chunkTargets = chunk.flatMap((n) => targets.get(n) ?? []);
+      const chunkShipments = [...new Map(chunkTargets.map((t) => [t.shipment.id, t.shipment])).values()];
       outcome.chunks++;
       let snapshots: TrackingSnapshot[];
       try {
@@ -406,12 +737,33 @@ async function trackShipments(ctx: ServiceContext, rows: ShipmentRow[], opts: Tr
         continue;
       }
       const snapshotByNumber = new Map(snapshots.map((s) => [s.waybillNumber, s]));
-      for (const shipment of chunkShipments) {
+      for (const target of chunkTargets) {
+        const { shipment } = target;
+        if (target.role === "return") {
+          const snapshot = shipment.returnWaybillNumber ? snapshotByNumber.get(shipment.returnWaybillNumber) : undefined;
+          if (!snapshot) continue;
+          const result = await applyReturnTrackingSnapshot(ctx, shipment.id, snapshot, adapter.displayName);
+          if (result?.changed) summary.updated++;
+          if (result?.returned) summary.returned++;
+          continue;
+        }
         summary.checked++;
-        const snapshot = shipment.waybillNumber ? snapshotByNumber.get(shipment.waybillNumber) : undefined;
+        let snapshot = shipment.waybillNumber ? snapshotByNumber.get(shipment.waybillNumber) : undefined;
         if (!snapshot) {
           await touchTracked(ctx, [shipment.id]);
           continue;
+        }
+        // Ознаки повернення / проблемний статус → деталі одного номера (зворотне відправлення, причини недоставки).
+        // Збій деталей не скасовує пакетного знімка — застосовується він (спробуємо в наступному опитуванні).
+        if (adapter.getTrackingDetails && detailBudget > 0 && !pastDeadline() && needsTrackingDetails(shipment, snapshot)) {
+          detailBudget--;
+          summary.details++;
+          try {
+            const detailed = await adapter.getTrackingDetails(snapshot.waybillNumber, { signal: AbortSignal.timeout(TRACKING_TIMEOUT_MS) });
+            if (detailed) snapshot = detailed;
+          } catch (e) {
+            logger.warn("tracking.details_failed", { carrier: code, error: e });
+          }
         }
         const result = await applyTrackingSnapshot(ctx, shipment.id, snapshot, adapter.displayName);
         if (result?.changed) summary.updated++;

@@ -48,7 +48,10 @@ describe("validation i18n messages", () => {
         // Проблеми синхронізації Shopify створює сервіс синхронізації з власними параметрами.
         const extra = key.startsWith("issue.SHOPIFY_")
           ? ["fields", "message", "reason", "shipsTo"]
-          : key.startsWith("issue.DELIVERY_PROBLEM") || key.startsWith("issue.CARRIER_SHIPMENT_DELETED")
+          : key.startsWith("issue.DELIVERY_PROBLEM") ||
+              key.startsWith("issue.CARRIER_SHIPMENT_DELETED") ||
+              key.startsWith("issue.DELIVERY_UNCONFIRMED") ||
+              key.startsWith("issue.PARCEL_RETURNED")
             ? ["carrier", "code", "status", "waybill"] // створюються сервісом відстеження, не валідатором
             : key.startsWith("issue.CARRIER_CANCEL_")
               ? ["carrier", "waybill"] // створюються сервісом накладних під час скасування

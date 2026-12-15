@@ -4,6 +4,8 @@
  * (вона ці коди НЕ закриває — orders/workflow.server.ts) і бот.
  */
 import type { IssueCode } from "~/modules/validation/types";
+import { NOVA_POST_MARKER_CODES } from "~/integrations/carriers/nova-post/tracking-codes";
+import { isTrackingReturnReason, type TrackingMarker } from "~/integrations/carriers/types";
 
 /** Умови контролю доставки, прив'язані до замовлення (fingerprint — `monitor:<код>:<замовлення>`). */
 export const DELIVERY_MONITOR_CODES = [
@@ -79,20 +81,38 @@ export function integrationOfJobType(type: string): MonitoredIntegration | null 
   return null;
 }
 
+/** Коди Nova Post з ознакою потрібного виду (одне джерело — NOVA_POST_MARKER_CODES, tracking-codes.ts). */
+function novaPostMarkerCodes(pick: (marker: TrackingMarker) => boolean): readonly string[] {
+  return Object.entries(NOVA_POST_MARKER_CODES)
+    .filter(([, marker]) => pick(marker))
+    .map(([code]) => code);
+}
+
 /**
  * Коди статусів перевізника, що означають відмову одержувача / повернення відправнику (лише перевізники з
- * документованими кодами; nova_post — integrations/carriers/nova-post/tracking-codes.ts: 103 «Refusal of shipment»;
- * 102 «Returns», 131 «Return of uncleared cargo», 132 «Preparing for return»). Втрата — статус відстеження `lost`
- * (підтверджена перевізником; для nova_post — код 117).
+ * документованими кодами; nova_post — ознаки повернення integrations/carriers/nova-post/tracking-codes.ts: 103 «Refusal
+ * of shipment»; 102 «Returns», 131 «Return of uncleared cargo», 132 «Preparing for return»). Детектор бере відмову /
+ * повернення передусім зі збережених ознак відстеження (shipments.return_reason): ці коди — запасний шлях і код для
+ * тексту проблеми. Втрата — статус відстеження `lost` (підтверджена перевізником; для nova_post — код 117).
  */
-export const CARRIER_REFUSAL_CODES: Readonly<Record<string, readonly string[]>> = { nova_post: ["103"] };
-export const CARRIER_RETURN_CODES: Readonly<Record<string, readonly string[]>> = { nova_post: ["102", "131", "132"] };
+export const CARRIER_REFUSAL_CODES: Readonly<Record<string, readonly string[]>> = {
+  nova_post: novaPostMarkerCodes((m) => m === "refused"),
+};
+export const CARRIER_RETURN_CODES: Readonly<Record<string, readonly string[]>> = {
+  nova_post: novaPostMarkerCodes((m) => isTrackingReturnReason(m) && m !== "refused"),
+};
 
 /** Проблеми комплектації (повідомлення працівника) — у центрі проблем мають щонайменше «Високий» пріоритет. */
 export const PICKING_ALERT_CODES = ["PICKING_ITEM_MISSING", "PICKING_PROBLEM"] as const satisfies readonly IssueCode[];
 
-/** Коди, які центр проблем дозволяє закрити кнопкою «Вирішено» (детектор і повідомлення комплектації). */
-export const RESOLVABLE_ISSUE_CODES: readonly IssueCode[] = [...MONITORING_ISSUE_CODES, ...PICKING_ALERT_CODES];
+/**
+ * Посилка повернулась відправнику (сервіс відстеження): людина забирає її, перевіряє й приймає товар на склад, тоді
+ * закриває проблему «Вирішено».
+ */
+export const RETURN_ALERT_CODES = ["PARCEL_RETURNED"] as const satisfies readonly IssueCode[];
+
+/** Коди, які центр проблем дозволяє закрити кнопкою «Вирішено» (детектор, повідомлення комплектації, повернення). */
+export const RESOLVABLE_ISSUE_CODES: readonly IssueCode[] = [...MONITORING_ISSUE_CODES, ...PICKING_ALERT_CODES, ...RETURN_ALERT_CODES];
 
 export function isResolvableCode(code: string): boolean {
   return (RESOLVABLE_ISSUE_CODES as readonly string[]).includes(code);

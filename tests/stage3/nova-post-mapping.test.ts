@@ -4,6 +4,7 @@ import {
   amountToMinor,
   buildCreateShipmentBody,
   buildPrintQuery,
+  buildTrackingDetails,
   buildTrackingSnapshots,
   clientOrderMatches,
   convertMoney,
@@ -11,6 +12,10 @@ import {
   looksLikePdf,
   mapCalculationToQuotes,
   mapNovaPostErrorField,
+  mapRelatedShipments,
+  mapUndeliveryReasons,
+  NOVA_POST_EVENT_TYPE_MAX,
+  NOVA_POST_UNDELIVERY_REASON_MAX,
   parseNovaPostErrors,
   reportedCostFromCreated,
   type NovaPostShipmentSettings,
@@ -18,9 +23,22 @@ import {
 import {
   mapNovaPostTrackingCode,
   NOVA_POST_DOCUMENTED_TRACKING_CODES,
+  NOVA_POST_HANDOVER_CODES,
+  NOVA_POST_HANDOVER_EVENTS,
+  NOVA_POST_MARKER_CODES,
+  NOVA_POST_MARKER_EVENTS,
+  NOVA_POST_NON_HANDOVER_CODES,
   NOVA_POST_TRACKING_CODES,
+  novaPostConfirmsHandover,
+  novaPostMarker,
 } from "~/integrations/carriers/nova-post/tracking-codes";
-import { CarrierError, type CreateShipmentRequest, type TrackingStatus } from "~/integrations/carriers/types";
+import {
+  CarrierError,
+  isTrackingMarker,
+  isTrackingReturnReason,
+  type CreateShipmentRequest,
+  type TrackingStatus,
+} from "~/integrations/carriers/types";
 
 // Лише вигадані тестові дані (без реальних персональних даних).
 function sampleRequest(overrides: Partial<CreateShipmentRequest> = {}): CreateShipmentRequest {
@@ -756,6 +774,243 @@ describe("documented FullTracking payloads", () => {
     );
     expect(s).toMatchObject({ status: "unknown", carrierStatusCode: "70" });
     expect(s!.events.map((e) => e.status)).toEqual(["created", "unknown"]);
+    expect(s!.confirmsHandover).toBe(false);
+    expect(s!.events.some((e) => e.confirmsHandover)).toBe(false);
+  });
+
+  it("customs pre-processing before acceptance proves no physical handover; acceptance (4) later does", () => {
+    // Попередня митна обробка декларації може прийти раніше за приймання посилки (назви подій — з документованого переліку).
+    const pre: Rec[] = [
+      ["1", "CreateID", "Shipment ID created", "2026-11-20T08:00:00Z", "Passed", "Kyiv"],
+      ["199", "DeclarationRequireCustomsClearance", "Customs clearance required", "2026-11-20T08:30:00Z", "Passed", "Kyiv"],
+      ["127", "DeclarationInvalidCustomerData", "Verifying declaration data", "2026-11-20T09:00:00Z", "Passed", "Kyiv"],
+      ["197", "DeclarationAwaitingCustomsRelease", "Processing customs documents", "2026-11-20T09:30:00Z", "Now", "Kyiv"],
+    ];
+    const [early] = buildTrackingSnapshots(payload(N, { statusCode: "197", status: "Processing customs documents", statusDate: "2026-11-20T09:30:00Z" }, pre), [N]);
+    expect(early).toMatchObject({ status: "customs", carrierStatusCode: "197", confirmsHandover: false, marker: null });
+    expect(early!.events.map((e) => [e.code, e.eventType, e.confirmsHandover])).toEqual([
+      ["1", "CreateID", false],
+      ["199", "DeclarationRequireCustomsClearance", false],
+      ["127", "DeclarationInvalidCustomerData", false],
+      ["197", "DeclarationAwaitingCustomsRelease", false],
+    ]);
+
+    const [accepted] = buildTrackingSnapshots(
+      payload(N, { statusCode: "4", status: "Accepted for sending", statusDate: "2026-11-21T07:00:00Z" }, [
+        ...pre.map((r): Rec => [r[0], r[1], r[2], r[3], "Passed", r[5]]),
+        ["4", "ArrivalSenderWarehouse", "Arrival at sender's warehouse", "2026-11-21T07:00:00Z", "Now", "Kyiv"],
+      ]),
+      [N],
+    );
+    expect(accepted).toMatchObject({ status: "accepted", confirmsHandover: true });
+    expect(accepted!.events.filter((e) => e.confirmsHandover).map((e) => [e.code, e.occurredAt.toISOString()])).toEqual([["4", "2026-11-21T07:00:00.000Z"]]);
+  });
+
+  it("handover events prove possession even with a non-proving code; planned (Future) and pick-up requests do not", () => {
+    const [s] = buildTrackingSnapshots(
+      payload(N, { statusCode: "1", status: "Ready to send", statusDate: "2026-11-20T08:00:00Z" }, [
+        ["1", "CreateID", "Shipment ID created", "2026-11-20T08:00:00Z", "Passed", "Kyiv"],
+        ["1", "PickUpCreated", "Pick-up created", "2026-11-20T08:10:00Z", "Passed", "Kyiv"],
+        ["1", "PickUpReceivedByCourier", "Shipment received by courier", "2026-11-20T12:00:00Z", "Now", "Kyiv"],
+        ["4", "ArrivalSenderWarehouse", "Arrival at sender's warehouse", "2026-11-21T07:00:00Z", "Future", "Kyiv"],
+      ]),
+      [N],
+    );
+    expect(s!.confirmsHandover).toBe(false); // поточний код 1 сам по собі — ні
+    expect(s!.events.map((e) => [e.eventType, e.confirmsHandover])).toEqual([
+      ["CreateID", false],
+      ["PickUpCreated", false],
+      ["PickUpReceivedByCourier", true],
+    ]);
+  });
+
+  it("eventType is the raw event identifier only (trimmed, ≤ 100 characters); free text is never stored there", () => {
+    const long = `A${"b".repeat(NOVA_POST_EVENT_TYPE_MAX)}`;
+    const [s] = buildTrackingSnapshots(
+      {
+        currentStatus: [{ number: N, statusCode: "5", status: "Sent", statusDate: "2026-11-21T06:00:00Z" }],
+        historyOnlineTracking: [
+          { number: N, date: "2026-11-20T08:00:00Z", code: "1", event: "  CreateID  ", eventStatus: "Passed" },
+          { number: N, date: "2026-11-20T09:00:00Z", code: "4", event: "Arrival at warehouse, Kyiv", eventStatus: "Passed" },
+          { number: N, date: "2026-11-20T10:00:00Z", code: "4", event: long, eventStatus: "Passed" },
+          { number: N, date: "2026-11-21T06:00:00Z", code: "5", event: null, eventName: "Dispatched", eventStatus: "Now" },
+        ],
+      },
+      [N],
+    );
+    expect(s!.events.map((e) => e.eventType)).toEqual(["CreateID", null, null, null]);
+    expect(`A${"b".repeat(NOVA_POST_EVENT_TYPE_MAX - 1)}`.length).toBe(NOVA_POST_EVENT_TYPE_MAX);
+    const [ok] = buildTrackingSnapshots(
+      { historyOnlineTracking: [{ number: N, date: "2026-11-20T08:00:00Z", code: "4", event: `A${"b".repeat(NOVA_POST_EVENT_TYPE_MAX - 1)}`, eventStatus: "Now" }] },
+      [N],
+    );
+    expect(ok!.events[0]!.eventType).toHaveLength(NOVA_POST_EVENT_TYPE_MAX);
+  });
+
+  it("refusal → return: markers from codes and events; detailsTracking keeps records collapsed in historyOnlineTracking", () => {
+    const R = "20450000000177";
+    const response = {
+      ...payload(N, { statusCode: "103", status: "Refusal of shipment", statusDate: "2026-11-26T10:00:00Z" }, [
+        ...ACCEPTED,
+        ["103", "UndeliveryReasonsClient", "Not delivered (recipient refused the shipment)", "2026-11-26T10:00:00Z", "Now", "Berlin"],
+      ]),
+      // Той самий код 103 двічі поспіль: historyOnlineTracking лишає перший, detailsTracking — обидва.
+      detailsTracking: [
+        { number: N, date: "2026-11-26T10:00:00Z", event: "UndeliveryReasonsClient", eventName: "Not delivered (recipient refused the shipment)", eventStatus: "Passed", code: "103", settlementName: "Berlin" },
+        { number: N, date: "2026-11-26T12:00:00Z", event: "OrderCargoReturn", eventName: "Return requested", eventStatus: "Now", code: "103", settlementName: "Berlin" },
+        // Рух зворотного відправлення (свій номер) — не подія цього номера.
+        { number: R, date: "2026-11-27T09:00:00Z", event: "CreateID", eventName: "Shipment ID created", eventStatus: "Passed", code: "1", settlementName: "Berlin" },
+        { number: N, date: "2026-11-30T09:00:00Z", event: "ReceivedWarehouseFuture", eventStatus: "Future", code: "9" },
+      ],
+      undeliveryReasons: [
+        { reasonName: "Refusal", reasonDate: "2026-11-26T10:00:00Z", reasonId: "r-1", subtypeOfReasonId: "s-1", subtypeOfReasonName: "Did not order" },
+      ],
+      createdOnTheBasis: [{ number: R, type: "Return", createdDate: "2026-11-27T09:00:00Z" }],
+    };
+    const [batch] = buildTrackingSnapshots(response, [N]);
+    expect(batch).toMatchObject({ status: "exception", carrierStatusCode: "103", confirmsHandover: true, marker: "refused" });
+    expect(batch!.events.map((e) => [e.code, e.eventType, e.marker])).toEqual([
+      ["1", "CreateID", null],
+      ["4", "ArrivalSenderWarehouse", null],
+      ["5", "DepartureSenderWarehouse", null],
+      ["103", "UndeliveryReasonsClient", "refused"],
+      // Назва події уточнює код того самого виду (повернення): «Return requested».
+      ["103", "OrderCargoReturn", "return_ordered"],
+    ]);
+    // Пакетний знімок пов'язаних відправлень і причин не має (ці блоки — лише в деталях одного номера).
+    expect(batch!.related).toBeUndefined();
+    const details = buildTrackingDetails(response, N)!;
+    expect(details.related).toEqual([{ number: R, type: "Return", createdAt: new Date("2026-11-27T09:00:00Z") }]);
+    expect(details.undeliveryReasons).toEqual([{ reason: "Refusal — Did not order", at: new Date("2026-11-26T10:00:00Z") }]);
+    expect(buildTrackingDetails(response, "20450000000999")).toBeNull();
+  });
+});
+
+describe("handover proof and return markers (tracking-codes.ts)", () => {
+  const N = "20450000000101";
+  it("every documented code is classified exactly once: proves physical possession or not", () => {
+    const all = [...NOVA_POST_HANDOVER_CODES, ...NOVA_POST_NON_HANDOVER_CODES];
+    expect(new Set(all).size).toBe(all.length);
+    expect([...all].sort()).toEqual([...NOVA_POST_DOCUMENTED_TRACKING_CODES].sort());
+    for (const code of NOVA_POST_HANDOVER_CODES) expect(novaPostConfirmsHandover(code), code).toBe(true);
+    for (const code of NOVA_POST_NON_HANDOVER_CODES) expect(novaPostConfirmsHandover(code), code).toBe(false);
+  });
+
+  it("customs / document processing, manifest, creation and redirect codes never prove a handover on their own", () => {
+    for (const code of ["1", "2", "70", "104", "114", "116", "118", "119", "120", "122", "123", "125", "126", "127", "128", "130", "132", "133", "134", "138", "197", "199", "999"]) {
+      expect(novaPostConfirmsHandover(code), code).toBe(false);
+    }
+    for (const code of ["4", "5", "6", "7", "8", "9", "10", "11", "30", "31", "101", "102", "103", "106", "107", "111", "112", "113", "115", "121", "131", "141", "144", "198"]) {
+      expect(novaPostConfirmsHandover(code), code).toBe(true);
+    }
+    // Незалежно від статусу таблиці: «customs» може бути і доказом (30, 115, 198), і ні (114, 119, …).
+    expect(NOVA_POST_TRACKING_CODES["30"]).toBe("customs");
+    expect(NOVA_POST_TRACKING_CODES["114"]).toBe("customs");
+    expect(novaPostConfirmsHandover(null)).toBe(false);
+    expect(novaPostConfirmsHandover("", "")).toBe(false);
+    expect(novaPostConfirmsHandover(4)).toBe(true);
+  });
+
+  it("handover events: the six documented sender-side events; pick-up requests and failed pick-ups do not count", () => {
+    expect([...NOVA_POST_HANDOVER_EVENTS].sort()).toEqual(
+      ["ArrivalSenderDoors", "ArrivalSenderPostomat", "ArrivalSenderWarehouse", "DepartureSenderWarehouse", "PickUpDone", "PickUpReceivedByCourier"].sort(),
+    );
+    for (const e of NOVA_POST_HANDOVER_EVENTS) expect(novaPostConfirmsHandover("1", e), e).toBe(true);
+    for (const e of ["CreateID", "PickUpCreated", "PickUpAppointedCourier", "PickUpInProgress", "PickUpNotPacked", "PickUpNotCompleted", "DepartureSenderWarehouseFullfilment", "ArrivalSenderWarehouseFuture"]) {
+      expect(novaPostConfirmsHandover("1", e), e).toBe(false);
+    }
+  });
+
+  it("return markers (102, 103, 131, 132 and return events) and diversion markers (104, 105, 155, redirect / disposal events)", () => {
+    expect(NOVA_POST_MARKER_CODES).toEqual({
+      "102": "return_ordered",
+      "103": "refused",
+      "131": "uncleared",
+      "132": "preparing",
+      "104": "redirect",
+      "105": "utilization",
+      "155": "utilization",
+    });
+    for (const [code, marker] of Object.entries(NOVA_POST_MARKER_CODES)) {
+      expect(NOVA_POST_DOCUMENTED_TRACKING_CODES, code).toContain(code);
+      expect(novaPostMarker(code), code).toBe(marker);
+      expect(isTrackingMarker(marker)).toBe(true);
+      // Таблиця статусів для них — exception: «returning» / «returned» визначає модуль відстеження.
+      expect(NOVA_POST_TRACKING_CODES[code], code).toBe("exception");
+    }
+    expect(Object.entries(NOVA_POST_MARKER_CODES).filter(([, m]) => isTrackingReturnReason(m)).map(([c]) => c).sort()).toEqual(["102", "103", "131", "132"]);
+    expect(NOVA_POST_MARKER_EVENTS).toEqual({
+      UndeliveryReasonsClient: "refused",
+      OrderCargoReturn: "return_ordered",
+      EWCargoAutoReturnRecipient: "auto_return",
+      OrderRedirecting: "redirect",
+      Utilization: "utilization",
+      DeclarationUtilization: "utilization",
+      ReturnTransferPoint: "transfer_point",
+    });
+    // Подія уточнює код того самого виду; зміна маршруту не «перекриває» повернення за кодом.
+    expect(novaPostMarker("102", "EWCargoAutoReturnRecipient")).toBe("auto_return");
+    expect(novaPostMarker("103", "OrderRedirecting")).toBe("refused");
+    expect(novaPostMarker("104", "OrderCargoReturn")).toBe("return_ordered");
+    expect(novaPostMarker("7", "UndeliveryReasonsClient")).toBe("refused");
+    // Не ознаки: строк зберігання минув (113 / 141 / 144, переміщення до відділення), повторна доставка, немає зв'язку.
+    for (const [code, event] of [
+      ["113", "ShelfLifeHasExpiredReturn"],
+      ["141", "ShelfLifeHasExpired"],
+      ["144", null],
+      ["111", "UndeliveryReasonsNoConnection"],
+      ["7", "EWRedeliveryAddress"],
+      ["7", "EWRedeliveryDivision"],
+      ["9", "ReceivedWarehouse"],
+      [null, null],
+    ] as const) {
+      expect(novaPostMarker(code, event), `${code} ${event}`).toBeNull();
+    }
+    expect(novaPostMarker("__proto__", "toString")).toBeNull();
+  });
+
+  it("createdOnTheBasis → related shipments: documented types only, safe numbers, own number skipped, sorted", () => {
+    expect(
+      mapRelatedShipments(
+        [
+          { number: "20450000000300", type: "Utilization", createdDate: "2026-11-29T09:00:00Z" },
+          { number: "20450000000200", type: "Return", createdDate: "2026-11-27T09:00:00Z" },
+          { number: "20450000000200", type: "Return", createdDate: "2026-11-27T09:00:00Z" },
+          { number: "20450000000101", type: "Return", createdDate: "2026-11-26T09:00:00Z" },
+          { number: "20450000000400", type: "Exchange", createdDate: "2026-11-26T09:00:00Z" },
+          { number: "2045 0000 0005", type: "Redirecting", createdDate: "2026-11-26T09:00:00Z" },
+          { number: "", type: "Return" },
+          { number: "20450000000500", type: "Redelivery", createdDate: null },
+          "garbage",
+          null,
+        ],
+        "20450000000101",
+      ),
+    ).toEqual([
+      { number: "20450000000500", type: "Redelivery", createdAt: null },
+      { number: "20450000000200", type: "Return", createdAt: new Date("2026-11-27T09:00:00Z") },
+      { number: "20450000000300", type: "Utilization", createdAt: new Date("2026-11-29T09:00:00Z") },
+    ]);
+    expect(mapRelatedShipments(null, N)).toEqual([]);
+    expect(mapRelatedShipments({ number: "x" }, N)).toEqual([]);
+  });
+
+  it("undeliveryReasons → reason text (name — subtype, whitespace collapsed, ≤ 200) and date, sorted", () => {
+    const reasons = mapUndeliveryReasons([
+      { reasonName: "Storage period expired", reasonDate: "2026-11-28T10:00:00Z", reasonId: "r-2", subtypeOfReasonId: "", subtypeOfReasonName: "" },
+      { reasonName: "Refusal", reasonDate: "2026-11-26T10:00:00Z", reasonId: "r-1", subtypeOfReasonId: "s-1", subtypeOfReasonName: "Did   not\norder" },
+      { reasonName: "X".repeat(300), reasonDate: "2026-11-29T10:00:00Z" },
+      { reasonName: "", reasonDate: "" },
+      { reasonName: "Refusal", subtypeOfReasonName: "Refusal", reasonDate: "2026-11-30T10:00:00Z" },
+      42,
+    ]);
+    expect(reasons.map((r) => [r.reason, r.at?.toISOString() ?? null])).toEqual([
+      ["Refusal — Did not order", "2026-11-26T10:00:00.000Z"],
+      ["Storage period expired", "2026-11-28T10:00:00.000Z"],
+      ["X".repeat(NOVA_POST_UNDELIVERY_REASON_MAX), "2026-11-29T10:00:00.000Z"],
+      ["Refusal", "2026-11-30T10:00:00.000Z"],
+    ]);
+    expect(mapUndeliveryReasons(undefined)).toEqual([]);
   });
 });
 

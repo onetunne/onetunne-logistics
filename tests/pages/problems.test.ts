@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { ActionResult } from "~/components/action-banner";
-import { issues, orders } from "~/db/schema";
+import { issues, orders, shipments } from "~/db/schema";
 import { makeActor } from "~/domain/permissions";
 import { DICTIONARIES } from "~/i18n";
 import { resetEnvCache } from "~/lib/env.server";
 import { listOrderIdsByStatus, validateOrders } from "~/modules/orders/workflow.server";
 import { PROBLEM_CATEGORIES, PROBLEM_SOURCES } from "~/modules/problems/categories";
+import { applyTrackingSnapshot } from "~/modules/tracking/tracking.server";
 import { demoRoleCookie } from "~/server/cookies.server";
 import { demoServiceContext, getDemoRuntime } from "~/server/demo-runtime.server";
 
@@ -281,5 +282,62 @@ describe("problems actions", () => {
     expect(data.page).toBe(data.pages);
     expect(data.filters.page).toBe(data.pages);
     expect(data.groups.length).toBeGreaterThan(0);
+  });
+});
+
+describe("delivery not confirmed (DELIVERY_UNCONFIRMED) on the problem card", () => {
+  it("not closable by «Вирішено» / «Приховати»; staff without waybills.manage is refused; the owner confirms «delivered» once", async () => {
+    const runtime = await getDemoRuntime();
+    const ctx = demoServiceContext(runtime, OWNER);
+    const [order] = await (await db()).select({ id: orders.id }).from(orders).where(eq(orders.orderNumber, "#0998"));
+    const [shipment] = await (await db())
+      .select()
+      .from(shipments)
+      .where(and(eq(shipments.orderId, order!.id), eq(shipments.status, "created")));
+    const at = (h: number) => new Date(Date.UTC(2026, 10, 20, h));
+    const base = { waybillNumber: shipment!.waybillNumber!, carrierStatusText: null, confirmsHandover: true };
+    // Передано → відмова → перевізник «закрив» відправлення: доставкою не зараховано.
+    await applyTrackingSnapshot(
+      ctx,
+      shipment!.id,
+      {
+        ...base,
+        status: "exception",
+        carrierStatusCode: "103",
+        statusAt: at(10),
+        marker: "refused",
+        events: [
+          { status: "accepted", code: "4", occurredAt: at(1), location: null, description: null, confirmsHandover: true },
+          { status: "exception", code: "103", occurredAt: at(10), location: null, description: null, confirmsHandover: true, marker: "refused" },
+        ],
+      },
+      "Test carrier",
+    );
+    await applyTrackingSnapshot(ctx, shipment!.id, { ...base, status: "delivered", carrierStatusCode: "9", statusAt: at(20), marker: null, events: [] }, "Test carrier");
+
+    const issue = allIssues(await load("?category=delivery")).find((i) => i.code === "DELIVERY_UNCONFIRMED" && i.params.code === "9");
+    expect(issue).toMatchObject({ severity: "error", closable: false, resolvable: false });
+    if (!issue) return;
+    expect(await act({ intent: "resolveIssue", issueId: issue.id })).toMatchObject({ ok: false, error: "problems.error.notResolvable" });
+    expect(await act({ intent: "dismissIssue", issueId: issue.id })).toMatchObject({ ok: false });
+    expect(await act({ intent: "confirmDeliveryOutcome", issueId: issue.id, outcome: "delivered" }, { role: "staff" })).toEqual({
+      ok: false,
+      error: "error.forbidden",
+    });
+    expect(await act({ intent: "confirmDeliveryOutcome", issueId: issue.id, outcome: "maybe" })).toEqual({ ok: false, error: "tracking.confirm.invalid" });
+    expect(await issueStatus(issue.id)).toBe("open");
+
+    expect(await act({ intent: "confirmDeliveryOutcome", issueId: issue.id, outcome: "delivered" })).toEqual({
+      ok: true,
+      message: "tracking.result.deliveryConfirmed",
+      tone: "success",
+    });
+    expect(await issueStatus(issue.id)).toBe("resolved");
+    const [after] = await (await db()).select({ status: orders.status }).from(orders).where(eq(orders.id, order!.id));
+    expect(after!.status).toBe("delivered");
+    // Повторне натискання (проблему вже закрито) — зрозуміла відмова, без змін.
+    expect(await act({ intent: "confirmDeliveryOutcome", issueId: issue.id, outcome: "returned" })).toEqual({ ok: false, error: "problems.error.notFound" });
+    const resolved = allIssues(await load("?tab=resolved&category=delivery")).find((i) => i.id === issue.id);
+    expect(resolved).toMatchObject({ resolution: "delivery_confirmed" });
   });
 });

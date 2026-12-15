@@ -25,6 +25,7 @@ import { hasKey, makeT, useLocale, useT, type TFunction } from "~/i18n";
 import { localizeCode, localizeParams } from "~/i18n/localize";
 // Лише в loader (серверний код): у клієнтський бандл модуль зіставлення Nova Post не потрапляє.
 import { NOVA_POST_CODE } from "~/integrations/carriers/nova-post/mapping";
+import { isTrackingMarker, isTrackingReturnReason } from "~/integrations/carriers/types";
 import { DomainError, NotFoundError } from "~/lib/errors";
 import { countryName, formatDateTime, formatMoney, formatWeight } from "~/lib/format";
 import { isDecimalString, multiplyMoney } from "~/lib/money";
@@ -74,7 +75,7 @@ import { WaybillPreflightPanel } from "~/components/waybill-preflight";
 import { isReissuable, reissueWaybill, type ReissueResult } from "~/modules/shipments/reissue.server";
 import { requestShopifyResync, shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import { loadShopifyPushState, resendOrderToShopify } from "~/modules/shopify-sync/sync.server";
-import { markHandedOver, refreshShipmentTracking } from "~/modules/tracking/tracking.server";
+import { confirmDeliveryOutcome, isDeliveryOutcome, markHandedOver, refreshShipmentTracking } from "~/modules/tracking/tracking.server";
 // Етап 6 (WP4): блок «Фінанси замовлення» — лише власник (поле loader `finance = null` для працівника), один диспетчер дій.
 import { OrderFinanceCard } from "~/components/order-finance/finance-card";
 import { financeFieldOrNull } from "~/modules/finance/core/access.server";
@@ -402,6 +403,22 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         lastTrackedAt: s.lastTrackedAt,
         handedOverAt: s.handedOverAt,
         deliveredAt: s.deliveredAt,
+        // --- Повернення й неоднозначне закриття (стабілізація) ---
+        /** Перша ознака повернення (return) або зміни маршруту (diversion) за даними перевізника. */
+        returnReason: isTrackingMarker(s.returnReason) ? s.returnReason : null,
+        returnKind: isTrackingReturnReason(s.returnReason) ? ("return" as const) : isTrackingMarker(s.returnReason) ? ("diversion" as const) : null,
+        returnDetectedAt: s.returnDetectedAt,
+        returnWaybillNumber: s.returnWaybillNumber,
+        returnTrackingStatus:
+          s.returnTrackingStatus === null ? null : isTrackingStatus(s.returnTrackingStatus) ? s.returnTrackingStatus : ("unknown" as const),
+        returnCarrierStatusCode: s.returnCarrierStatusCode,
+        returnStatusAt: s.returnStatusAt,
+        returnedAt: s.returnedAt,
+        /** Перевізник закрив відправлення після ознак повернення: доставку не зараховано, рішення — за людиною. */
+        deliveryOutcomePending: s.status === "created" && Boolean(s.deliveryUnconfirmedAt) && !s.deliveredAt && !s.returnedAt,
+        /** Остання причина недоставки від перевізника (текст перевізника, без персональних даних). */
+        undeliveryReason:
+          history.events.find(({ event }) => event.shipmentId === s.id && event.type === "undelivery_reason")?.event.message ?? null,
         trackingSupported: Boolean(adapter?.capabilities.tracking && adapter.getTracking),
         /** Перевізник повідомив, що накладну видалено: передавати посилку з нею не можна (скасувати й створити нову). */
         deletedAtCarrier: deletedAtCarrier(s),
@@ -444,8 +461,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
           type: event.type,
           message: event.message,
           waybillNumber,
-          /** Для подій tracking_status — новий статус відстеження (без інших даних події). */
-          trackingStatus: event.type === "tracking_status" && isTrackingStatus(data.status) ? data.status : null,
+          /** Для подій tracking_status / return_tracking_status — новий статус відстеження (без інших даних події). */
+          trackingStatus:
+            (event.type === "tracking_status" || event.type === "return_tracking_status") && isTrackingStatus(data.status) ? data.status : null,
           createdAt: event.createdAt,
         };
       }),
@@ -833,6 +851,19 @@ export async function action({ request, params }: ActionFunctionArgs): Promise<A
           extra: shopifyOutcome === "queued" ? ["tracking.result.shopifyQueued"] : [],
           tone: "success",
         };
+      }
+
+      case "confirmDeliveryOutcome": {
+        // Неоднозначне закриття перевізником (DELIVERY_UNCONFIRMED): рішення людини. Право й стан перевіряє сервіс.
+        const shipment = await ownShipment();
+        if (!shipment) return { ok: false, error: "error.notFound" };
+        requirePermission(ctx.actor, "waybills.manage");
+        const outcome = formString(form, "outcome");
+        if (!isDeliveryOutcome(outcome)) return { ok: false, error: "tracking.confirm.invalid" };
+        await confirmDeliveryOutcome(ctx, shipment.id, outcome);
+        return outcome === "delivered"
+          ? { ok: true, message: "tracking.result.deliveryConfirmed", tone: "success" }
+          : { ok: true, message: "tracking.result.returnConfirmed", tone: "success" };
       }
 
       default:
@@ -1910,7 +1941,7 @@ function CreatedWaybill({
   );
 }
 
-/** Відстеження: статус перевізника, фактична передача, доставка, трек-номер у Shopify, події. */
+/** Відстеження: статус перевізника, фактична передача, доставка, повернення, трек-номер у Shopify, події. */
 function TrackingSection({ shipment: s, canHandOver }: { shipment: Shipment; canHandOver: boolean }) {
   const t = useT();
   const locale = useLocale();
@@ -1961,6 +1992,7 @@ function TrackingSection({ shipment: s, canHandOver }: { shipment: Shipment; can
       value: s.handedOverAt ? <TimeText value={s.handedOverAt} /> : t("tracking.notYet"),
     },
     ...(s.deliveredAt ? [{ key: "delivered", label: t("tracking.field.delivered"), value: <TimeText value={s.deliveredAt} /> }] : []),
+    ...returnInfoItems(s, t),
     { key: "shopify", label: t("tracking.shopify.label"), value: shopify },
   ];
 
@@ -1978,6 +2010,12 @@ function TrackingSection({ shipment: s, canHandOver }: { shipment: Shipment; can
         {t("tracking.section.title")}
       </Text>
       <KeyValueList items={kv} />
+      {s.returnKind === "return" && !s.returnedAt ? (
+        <Text variant="body-sm" tone="subdued">
+          {t("tracking.return.help")}
+        </Text>
+      ) : null}
+      {s.deliveryOutcomePending ? <DeliveryOutcomePanel shipment={s} /> : null}
       <Text variant="body-sm" tone="subdued">
         {s.trackingSupported ? t("tracking.refresh.help") : t("tracking.unsupported")}
         {/* Підказка про ручну передачу — лише коли кнопка «Передано перевізнику» є на екрані. */}
@@ -1998,6 +2036,98 @@ function TrackingSection({ shipment: s, canHandOver }: { shipment: Shipment; can
         </Stack>
       ) : null}
     </Stack>
+  );
+}
+
+/** Ознака повернення / зміни маршруту, зворотна накладна та її статус, повернення, причина недоставки перевізника. */
+function returnInfoItems(s: Shipment, t: TFunction): KeyValueItem[] {
+  const items: KeyValueItem[] = [];
+  if (s.returnReason) {
+    items.push({
+      key: "returnReason",
+      label: t(s.returnKind === "return" ? "tracking.field.returnReason" : "tracking.field.diversionReason"),
+      value: t(`tracking.return.reason.${s.returnReason}`),
+    });
+    if (s.returnDetectedAt) items.push({ key: "returnDetected", label: t("tracking.field.returnDetected"), value: <TimeText value={s.returnDetectedAt} /> });
+  }
+  if (s.returnKind === "return" || s.returnWaybillNumber) {
+    items.push({
+      key: "returnWaybill",
+      label: t("tracking.field.returnWaybill"),
+      value: s.returnWaybillNumber ? <InlineCode>{s.returnWaybillNumber}</InlineCode> : t("tracking.return.waybillPending"),
+    });
+  }
+  if (s.returnTrackingStatus) {
+    items.push({
+      key: "returnStatus",
+      label: t("tracking.field.returnStatus"),
+      value: (
+        <Stack direction="horizontal" gap={2} align="center">
+          <TrackingStatusBadge status={s.returnTrackingStatus} />
+          {s.returnCarrierStatusCode ? (
+            <Text as="span" variant="body-sm" tone="subdued">
+              {t("tracking.event.code", { code: s.returnCarrierStatusCode })}
+            </Text>
+          ) : null}
+        </Stack>
+      ),
+    });
+  }
+  if (s.returnedAt) items.push({ key: "returned", label: t("tracking.field.returned"), value: <TimeText value={s.returnedAt} /> });
+  if (s.undeliveryReason) items.push({ key: "undeliveryReason", label: t("tracking.field.undeliveryReason"), value: s.undeliveryReason });
+  return items;
+}
+
+/**
+ * Неоднозначне закриття (DELIVERY_UNCONFIRMED): перевізник закрив відправлення після ознак повернення — рішення людини
+ * «Доставлено» / «Посилка повернулась» (з підтвердженням; право waybills.manage перевіряє й сервер).
+ */
+function DeliveryOutcomePanel({ shipment: s }: { shipment: Shipment }) {
+  const t = useT();
+  const can = useCan();
+  const busy = useBusy();
+  const pending = busy("confirmDeliveryOutcome");
+  return (
+    <Banner tone="warning" title={t("tracking.unconfirmed.title")}>
+      <Stack gap={2}>
+        <Text>{t("tracking.unconfirmed.body", { carrier: s.carrierName, code: s.carrierStatusCode ?? "—" })}</Text>
+        {can("waybills.manage") ? (
+          <Form method="post">
+            <Hidden intent="confirmDeliveryOutcome" fields={{ shipmentId: s.id }} />
+            <Stack direction="horizontal" gap={2}>
+              <ConfirmSubmitButton
+                name="outcome"
+                value="delivered"
+                loading={busy("confirmDeliveryOutcome", ["outcome", "delivered"])}
+                disabled={pending}
+                title={t("tracking.confirm.delivered.title")}
+                message={<Text>{t("tracking.confirm.delivered.body")}</Text>}
+                confirmLabel={t("tracking.confirm.delivered.confirm")}
+                cancelLabel={t("common.cancel")}
+              >
+                {t("tracking.confirm.delivered.button")}
+              </ConfirmSubmitButton>
+              <ConfirmSubmitButton
+                name="outcome"
+                value="returned"
+                loading={busy("confirmDeliveryOutcome", ["outcome", "returned"])}
+                disabled={pending}
+                title={t("tracking.confirm.returned.title")}
+                message={<Text>{t("tracking.confirm.returned.body")}</Text>}
+                confirmLabel={t("tracking.confirm.returned.confirm")}
+                cancelLabel={t("common.cancel")}
+              >
+                {t("tracking.confirm.returned.button")}
+              </ConfirmSubmitButton>
+            </Stack>
+          </Form>
+        ) : (
+          <Text variant="body-sm" tone="subdued">
+            {t("tracking.unconfirmed.noPermission")}
+          </Text>
+        )}
+      </Stack>
+    </Banner>
   );
 }
 
@@ -2737,13 +2867,29 @@ const EVENT_TONE: Record<string, TimelineItem["tone"]> = {
   cancelled: "warning",
   handed_over: "success",
   shopify_fulfilled: "success",
+  return_detected: "warning",
+  delivery_unconfirmed: "warning",
+  returned: "warning",
+  delivery_confirmed: "success",
 };
 const EVENT_WITH_NUMBER = new Set(["created", "recovered", "manually_linked", "cancelled", "handed_over"]);
 
-/** Повідомлення події: джерело передачі, результат передачі в Shopify або службовий код накладної. */
+/**
+ * Повідомлення події: джерело передачі / рішення, результат передачі в Shopify, ознака повернення, зворотна накладна,
+ * код перевізника або службовий код накладної.
+ */
 function eventMessageText(type: string, message: string, t: TFunction): string {
+  if (type === "return_waybill") return t("tracking.return.waybillValue", { number: message });
+  if (type === "delivery_unconfirmed") return t("tracking.event.code", { code: message });
+  if (type === "undelivery_reason") return message;
   const key =
-    type === "handed_over" ? `tracking.handover.source.${message}` : type === "shopify_fulfilled" ? `tracking.shopify.outcome.${message}` : null;
+    type === "handed_over" || type === "returned" || type === "delivery_confirmed"
+      ? `tracking.handover.source.${message}`
+      : type === "shopify_fulfilled"
+        ? `tracking.shopify.outcome.${message}`
+        : type === "return_detected"
+          ? `tracking.return.reason.${message}`
+          : null;
   if (key) return hasKey(key) ? t(key) : message;
   return codeText(message, t);
 }

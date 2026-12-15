@@ -33,6 +33,7 @@ import { and, eq } from "drizzle-orm";
 import { issues } from "~/db/schema";
 import { countOpenIssues } from "~/modules/orders/repository.server";
 import { confirmShippedOutsideApp, loadShippedOutsideStates, type ShippedOutsideState } from "~/modules/orders/shipped-outside.server";
+import { confirmDeliveryOutcome, isDeliveryOutcome } from "~/modules/tracking/tracking.server";
 import { VALIDATABLE_STATUSES, acceptSuggestion, validateOrders } from "~/modules/orders/workflow.server";
 import {
   PROBLEM_CATEGORIES,
@@ -388,6 +389,7 @@ const INTENTS = new Set([
   "bulkRevalidate",
   "bulkDismissWarnings",
   "shippedOutside",
+  "confirmDeliveryOutcome",
 ]);
 
 export async function action({ request }: ActionFunctionArgs): Promise<ActionResult> {
@@ -488,6 +490,22 @@ export async function action({ request }: ActionFunctionArgs): Promise<ActionRes
         : { ok: true, message: "order.shippedOutside.result.done", tone: "success" };
     }
 
+    if (intent === "confirmDeliveryOutcome") {
+      // Неоднозначне закриття (DELIVERY_UNCONFIRMED): «Доставлено» / «Посилка повернулась» — як у картці замовлення.
+      requirePermission(ctx.actor, "waybills.manage");
+      const outcome = formString(form, "outcome");
+      if (!isDeliveryOutcome(outcome)) return { ok: false, error: "tracking.confirm.invalid" };
+      const [issue] = await ctx.db
+        .select({ shipmentId: issues.shipmentId })
+        .from(issues)
+        .where(and(eq(issues.id, issueId.toLowerCase()), eq(issues.status, "open"), eq(issues.code, "DELIVERY_UNCONFIRMED")));
+      if (!issue?.shipmentId) return { ok: false, error: "problems.error.notFound" };
+      await confirmDeliveryOutcome(ctx, issue.shipmentId, outcome);
+      return outcome === "delivered"
+        ? { ok: true, message: "tracking.result.deliveryConfirmed", tone: "success" }
+        : { ok: true, message: "tracking.result.returnConfirmed", tone: "success" };
+    }
+
     // Значення має бути одним зі збережених варіантів — перевіряє acceptSuggestion (issue.invalidCandidate).
     const candidate = formString(form, "candidate");
     if (!candidate || candidate.length > MAX_CANDIDATE_LENGTH) return { ok: false, error: "issue.invalidCandidate" };
@@ -536,6 +554,8 @@ interface PendingSubmit {
   intent: string | null;
   issueId: string | null;
   candidate: string | null;
+  /** «Доставлено» / «Посилка повернулась» (DELIVERY_UNCONFIRMED). */
+  outcome: string | null;
 }
 
 export default function ProblemsPage() {
@@ -562,7 +582,7 @@ export default function ProblemsPage() {
     const v = submitting ? navigation.formData?.get(name) : null;
     return typeof v === "string" ? v : null;
   };
-  const pending: PendingSubmit = { intent: field("intent"), issueId: field("issueId"), candidate: field("candidate") };
+  const pending: PendingSubmit = { intent: field("intent"), issueId: field("issueId"), candidate: field("candidate"), outcome: field("outcome") };
   const isFiltering =
     navigation.state === "loading" && navigation.formMethod?.toUpperCase() === "GET" && navigation.location.pathname === location.pathname;
 
@@ -1191,6 +1211,47 @@ function IssueItem({
             </Text>
           </Stack>
         </Form>
+      ) : null}
+
+      {isOpen && issue.code === "DELIVERY_UNCONFIRMED" ? (
+        canManageWaybills ? (
+          <Form method="post">
+            <input type="hidden" name="intent" value="confirmDeliveryOutcome" />
+            <input type="hidden" name="issueId" value={issue.id} />
+            <Stack direction="horizontal" gap={2}>
+              <ConfirmSubmitButton
+                size="sm"
+                name="outcome"
+                value="delivered"
+                loading={busy && pending.intent === "confirmDeliveryOutcome" && pending.outcome === "delivered"}
+                disabled={busy}
+                title={t("tracking.confirm.delivered.title")}
+                message={<Text>{t("tracking.confirm.delivered.body")}</Text>}
+                confirmLabel={t("tracking.confirm.delivered.confirm")}
+                cancelLabel={t("common.cancel")}
+              >
+                {t("tracking.confirm.delivered.button")}
+              </ConfirmSubmitButton>
+              <ConfirmSubmitButton
+                size="sm"
+                name="outcome"
+                value="returned"
+                loading={busy && pending.intent === "confirmDeliveryOutcome" && pending.outcome === "returned"}
+                disabled={busy}
+                title={t("tracking.confirm.returned.title")}
+                message={<Text>{t("tracking.confirm.returned.body")}</Text>}
+                confirmLabel={t("tracking.confirm.returned.confirm")}
+                cancelLabel={t("common.cancel")}
+              >
+                {t("tracking.confirm.returned.button")}
+              </ConfirmSubmitButton>
+            </Stack>
+          </Form>
+        ) : (
+          <Text variant="body-sm" tone="subdued">
+            {t("tracking.unconfirmed.noPermission")}
+          </Text>
+        )
       ) : null}
 
       {fixHintKey ? (

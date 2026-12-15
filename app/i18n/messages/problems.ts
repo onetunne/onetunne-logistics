@@ -63,6 +63,9 @@ const messages: MessageModule = {
     "problems.resolution.shopify_synced": "Зміни успішно передано в Shopify",
     "problems.resolution.shopify_applied": "Зміни з Shopify застосовано в застосунку",
     "problems.resolution.shipped_outside_app": "Підтверджено: відправлено поза застосунком",
+    "problems.resolution.parcel_returned": "Посилка повернулась за даними перевізника",
+    "problems.resolution.return_confirmed": "Менеджер підтвердив повернення посилки",
+    "problems.resolution.delivery_confirmed": "Менеджер підтвердив доставку",
     "problems.resolution.other": "Вирішено",
 
     // Порожні стани та обмеження
@@ -257,6 +260,9 @@ const messages: MessageModule = {
     "problems.resolution.shopify_synced": "Changes successfully sent to Shopify",
     "problems.resolution.shopify_applied": "Shopify changes applied in the app",
     "problems.resolution.shipped_outside_app": "Confirmed: shipped outside the app",
+    "problems.resolution.parcel_returned": "The parcel came back according to the carrier",
+    "problems.resolution.return_confirmed": "A manager confirmed that the parcel came back",
+    "problems.resolution.delivery_confirmed": "A manager confirmed the delivery",
     "problems.resolution.other": "Resolved",
 
     "problems.empty.open.title": "No problems",

@@ -541,11 +541,50 @@ describe("NovaPostAdapter.getTracking", () => {
       carrierStatusCode: "120",
       carrierStatusText: "Customs clearance completed",
       statusAt: new Date("2026-11-24T15:30:00Z"),
+      // Поточний 120 сам по собі не доводить фізичного отримання; доводить подія 5 (DepartureSenderWarehouse).
+      confirmsHandover: false,
+      marker: null,
       events: [
-        { status: "created", code: "1", occurredAt: new Date("2026-11-20T09:00:00Z"), location: "Kyiv", description: "Shipment ID created" },
-        { status: "in_transit", code: "5", occurredAt: new Date("2026-11-21T08:00:00Z"), location: "Kyiv", description: "Dispatched" },
-        { status: "customs", code: "119", occurredAt: new Date("2026-11-23T10:00:00Z"), location: "Leipzig", description: "Customs clearance in progress" },
-        { status: "in_transit", code: "120", occurredAt: new Date("2026-11-24T15:30:00Z"), location: "Leipzig", description: "Customs clearance completed" },
+        {
+          status: "created",
+          code: "1",
+          occurredAt: new Date("2026-11-20T09:00:00Z"),
+          location: "Kyiv",
+          description: "Shipment ID created",
+          eventType: "CreateID",
+          confirmsHandover: false,
+          marker: null,
+        },
+        {
+          status: "in_transit",
+          code: "5",
+          occurredAt: new Date("2026-11-21T08:00:00Z"),
+          location: "Kyiv",
+          description: "Dispatched",
+          eventType: "DepartureSenderWarehouse",
+          confirmsHandover: true,
+          marker: null,
+        },
+        {
+          status: "customs",
+          code: "119",
+          occurredAt: new Date("2026-11-23T10:00:00Z"),
+          location: "Leipzig",
+          description: "Customs clearance in progress",
+          eventType: "DeclarationCustomsClearanceInitiated",
+          confirmsHandover: false,
+          marker: null,
+        },
+        {
+          status: "in_transit",
+          code: "120",
+          occurredAt: new Date("2026-11-24T15:30:00Z"),
+          location: "Leipzig",
+          description: "Customs clearance completed",
+          eventType: "DeclarationCustomClearanceIsCompleted",
+          confirmsHandover: false,
+          marker: null,
+        },
       ],
     });
     expect(snaps[1]).toMatchObject({ waybillNumber: B, status: "delivered", carrierStatusCode: "9", events: [{ code: "1" }, { code: "9", location: "Warszawa, Test 1" }] });
@@ -572,6 +611,69 @@ describe("NovaPostAdapter.getTracking", () => {
   it("auth and availability errors are thrown", async () => {
     expect((await carrierError(setup(() => ({ status: 403 })).adapter.getTracking([A]))).kind).toBe("auth");
     expect((await carrierError(setup(() => ({ status: 500 })).adapter.getTracking([A]))).kind).toBe("unavailable");
+  });
+});
+
+describe("NovaPostAdapter.getTrackingDetails", () => {
+  const N = "20450000000003";
+  const RETURN_EN = "20450000000077";
+  // Форма відповіді — як у документації FullTracking (detailsTracking, undeliveryReasons, createdOnTheBasis).
+  const DETAILS = {
+    currentStatus: [{ number: N, createdDate: "2026-11-20T09:00:00Z", statusCode: "103", status: "Refusal", statusDate: "2026-11-26T10:00:00Z", deliveryCountry: "PL" }],
+    detailsTracking: [
+      { number: N, date: "2026-11-20T09:00:00Z", event: "CreateID", eventName: "Shipment ID created", eventStatus: "Passed", code: "1", settlementName: "Kyiv" },
+      { number: N, date: "2026-11-21T08:00:00Z", event: "ArrivalSenderWarehouse", eventName: "Accepted", eventStatus: "Passed", code: "4", settlementName: "Kyiv" },
+      { number: N, date: "2026-11-26T10:00:00Z", event: "UndeliveryReasonsClient", eventName: "Refusal", eventStatus: "Now", code: "103", settlementName: "Warszawa" },
+      // Рух зворотного відправлення — свій номер; у стрічку основного не потрапляє.
+      { number: RETURN_EN, date: "2026-11-27T09:00:00Z", event: "CreateID", eventName: "Shipment ID created", eventStatus: "Passed", code: "1" },
+      { number: N, date: "2026-11-30T10:00:00Z", event: "ArrivalRecipientWarehouseFuture", eventStatus: "Future", code: "7" },
+    ],
+    historyOnlineTracking: [],
+    undeliveryReasons: [{ reasonName: "Refusal", reasonDate: "2026-11-26T10:00:00Z", reasonId: "r-1", subtypeOfReasonId: "s-1", subtypeOfReasonName: "Did not order" }],
+    createdOnTheBasis: [{ number: RETURN_EN, type: "Return", createdDate: "2026-11-27T09:00:00Z" }],
+  };
+
+  it("one number per call with withCreatedOnTheBasis / withUndeliveryReason; maps related shipments and reasons", async () => {
+    const { adapter, api } = setup(() => ({ status: 200, json: DETAILS }));
+    const snap = await adapter.getTrackingDetails(` ${N} `);
+    const call = api.apiCalls()[0]!;
+    expect([call.method, call.path]).toEqual(["GET", "/shipments/tracking"]);
+    expect(call.query.getAll("numbers[]")).toEqual([N]);
+    expect(call.query.get("withCreatedOnTheBasis")).toBe("true");
+    expect(call.query.get("withUndeliveryReason")).toBe("true");
+    expect(snap).toMatchObject({
+      waybillNumber: N,
+      // 103 — відмова: статус «exception» (таблиця кодів), ознака refused, фізичне отримання доведено.
+      status: "exception",
+      carrierStatusCode: "103",
+      confirmsHandover: true,
+      marker: "refused",
+      related: [{ number: RETURN_EN, type: "Return", createdAt: new Date("2026-11-27T09:00:00Z") }],
+      undeliveryReasons: [{ reason: "Refusal — Did not order", at: new Date("2026-11-26T10:00:00Z") }],
+    });
+    expect(snap!.events.map((e) => [e.code, e.eventType, e.confirmsHandover, e.marker])).toEqual([
+      ["1", "CreateID", false, null],
+      ["4", "ArrivalSenderWarehouse", true, null],
+      ["103", "UndeliveryReasonsClient", true, "refused"],
+    ]);
+  });
+
+  it("empty number → no call; 404 / 422 → null; auth / availability errors are thrown without secrets", async () => {
+    const empty = setup(() => ({ status: 200, json: DETAILS }));
+    expect(await empty.adapter.getTrackingDetails("  ")).toBeNull();
+    expect(empty.api.apiCalls()).toHaveLength(0);
+    expect(await setup(() => ({ status: 404, json: { errors: { errorMessage: "not_found" } } })).adapter.getTrackingDetails(N)).toBeNull();
+    expect(await setup(() => ({ status: 422, json: { errors: { numbers: "invalid" } } })).adapter.getTrackingDetails(N)).toBeNull();
+    const auth = await carrierError(setup(() => ({ status: 403 })).adapter.getTrackingDetails(N));
+    expect(auth.kind).toBe("auth");
+    const down = await carrierError(setup(() => ({ status: 503 })).adapter.getTrackingDetails(N));
+    expect(down.kind).toBe("unavailable");
+    const network = await carrierError(setup(() => new TypeError("fetch failed")).adapter.getTrackingDetails(N));
+    expect(network.kind).toBe("unavailable");
+    for (const e of [auth, down, network]) {
+      expect(e.message).not.toContain(KEY);
+      expect(e.message).not.toContain(JWT);
+    }
   });
 });
 

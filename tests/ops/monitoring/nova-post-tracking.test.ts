@@ -202,7 +202,8 @@ describe("Nova Post statuses → order, waybills page, problems", () => {
     expect(await state(C)).toMatchObject({ trackingStatus: "delivered", code: "106", deliveredAt: new Date("2026-11-24T12:00:00Z"), orderStatus: "delivered", category: "delivered" });
     expect(await state(D)).toMatchObject({ trackingStatus: "out_for_delivery", code: "107", orderStatus: "in_transit", category: "awaiting" });
     expect(await state(E)).toMatchObject({ trackingStatus: "unknown", code: "70", handedOverAt: null, orderStatus: "packed", category: "created_not_sent" });
-    expect(await state(F)).toMatchObject({ trackingStatus: "exception", code: "103", orderStatus: "delivery_problem", category: "problem" });
+    // Відмова (103) — ознака повернення (стабілізація): «returning» (категорія «Повернення») до видачі зворотного відправлення.
+    expect(await state(F)).toMatchObject({ trackingStatus: "returning", code: "103", orderStatus: "delivery_problem", category: "returned" });
     expect(await state(G)).toMatchObject({ trackingStatus: "lost", code: "117", orderStatus: "delivery_problem", category: "problem" });
 
     await detect();

@@ -42,8 +42,8 @@ export function problemCategory(code: string): ProblemCategory {
  */
 export const MANUALLY_CLOSABLE_ISSUE_CODES: readonly string[] = ["CARRIER_REJECTED", "CARRIER_CANCEL_UNKNOWN", "CARRIER_CANCEL_CONFLICT"];
 
-/** Коди, що створює сервіс відстеження (мають префікс CARRIER_/DELIVERY_, але джерело — відстеження). */
-export const TRACKING_CODES: readonly string[] = ["DELIVERY_PROBLEM", "CARRIER_SHIPMENT_DELETED"];
+/** Коди, що створює сервіс відстеження (мають префікс CARRIER_/DELIVERY_/PARCEL_, але джерело — відстеження). */
+export const TRACKING_CODES: readonly string[] = ["DELIVERY_PROBLEM", "CARRIER_SHIPMENT_DELETED", "DELIVERY_UNCONFIRMED", "PARCEL_RETURNED"];
 
 /**
  * Коди складу (категорія warehouse): попередження пакування без спільного префікса (ORDER_CANCELLED_AFTER_PACKING,
