@@ -57,6 +57,15 @@ const port = Number(process.env.PORT || 3000);
 const server = app.listen(port, "0.0.0.0", () => {
   console.log(`ONE TUNNE Logistics: http://localhost:${port}`);
 });
+// Зупинка (Render: SIGTERM, через 30 с — SIGKILL): фоновий обробник перестає брати завдання, чекає поточне (≤ 20 с) і
+// звільняє оренду (production-runtime.server.ts) — не довше 25 с, далі як раніше.
+const stopWorker = () =>
+  Promise.race([
+    Promise.resolve()
+      .then(() => globalThis.__otShutdown?.(20000))
+      .catch(() => undefined),
+    new Promise((resolve) => setTimeout(resolve, 25000).unref()),
+  ]);
 for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.on(signal, () => server.close(() => process.exit(0)));
+  process.on(signal, () => void stopWorker().then(() => server.close(() => process.exit(0))));
 }

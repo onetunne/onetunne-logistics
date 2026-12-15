@@ -6,7 +6,9 @@
  * Мережевих запитів немає: база, Shopify і всі планувальники підмінено (етап 7 — також щоденне очищення журналу команд
  * `scheduleCommandsPurge`: без підміни справжній enqueueJob на фіктивній базі кидав TypeError і старт повторювався;
  * етап 8 — так само щоденне очищення таблиць бота `scheduleMessengerPurge` і ланцюжок сповіщень `scheduleMessengerNotify`;
- * контроль проблем — ланцюжок детектора `scheduleMonitoringDetect`).
+ * контроль проблем — ланцюжок детектора `scheduleMonitoringDetect`; завислі «Створюється» — `scheduleStuckCreatingCheck`).
+ * Стабілізація (оренда лідера, modules/jobs/lease.server.ts): ланцюжки планує не ensureJobWorker, а обробник, коли стає
+ * лідером (`onLeadership`); зупинка процесу — globalThis.__otShutdown (server.mjs, SIGTERM).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -19,7 +21,21 @@ const openPostgres = vi.fn(async () => {
   }
   return { db: {} as never, driver: "pg" as const, close };
 });
-const startJobWorker = vi.fn(() => ({ stop() {} }));
+const workerShutdown = vi.fn(async (_timeoutMs?: number) => ({ finished: true, released: true }));
+const startJobWorker = vi.fn((_db: unknown, _handlers: Record<string, unknown>, _opts?: { onLeadership?: () => Promise<void> }) => ({
+  workerId: "wl-test",
+  step: async () => 0,
+  start() {},
+  stop() {},
+  isLeader: () => false,
+  shutdown: workerShutdown,
+}));
+/** Обов'язки нового лідера, передані обробнику (саме вони планують ланцюжки). */
+const onLeadership = () => {
+  const fn = startJobWorker.mock.calls[0]?.[2]?.onLeadership;
+  if (!fn) throw new Error("worker not started with onLeadership");
+  return fn();
+};
 const enqueueWebhookSubscriptionCheck = vi.fn(async () => {
   if (h.enqueueFailures > 0) {
     h.enqueueFailures -= 1;
@@ -42,6 +58,8 @@ const schedules = {
   scheduleCatalogSyncCheck: vi.fn(async () => {}),
   // Контроль проблем: ланцюжок детектора (monitoring.detect).
   scheduleMonitoringDetect: vi.fn(async () => true),
+  // Завислі «Створюється»: звірка лише читанням (shipments.reconcile_stuck).
+  scheduleStuckCreatingCheck: vi.fn(async () => true),
 };
 
 vi.mock("~/db/client.server", async (importOriginal) => ({
@@ -107,8 +125,12 @@ vi.mock("~/modules/monitoring/jobs.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/modules/monitoring/jobs.server")>()),
   scheduleMonitoringDetect: schedules.scheduleMonitoringDetect,
 }));
+vi.mock("~/modules/shipments/stuck-creating.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/shipments/stuck-creating.server")>()),
+  scheduleStuckCreatingCheck: schedules.scheduleStuckCreatingCheck,
+}));
 
-const g = globalThis as unknown as { __otProdRuntimeInit?: unknown };
+const g = globalThis as unknown as { __otProdRuntimeInit?: unknown; __otShutdown?: (timeoutMs?: number) => Promise<void> };
 const T0 = new Date("2026-12-02T10:00:00Z").getTime();
 
 /** Дочекатися ланцюжків промісів після спрацювання таймера (setImmediate не підмінено). */
@@ -126,7 +148,8 @@ describe("ensureJobWorker: start-up failure", () => {
     g.__otProdRuntimeInit = undefined;
     h.openFailures = 0;
     h.enqueueFailures = 0;
-    for (const fn of [openPostgres, close, startJobWorker, enqueueWebhookSubscriptionCheck, ...Object.values(schedules)]) fn.mockClear();
+    g.__otShutdown = undefined;
+    for (const fn of [openPostgres, close, startJobWorker, workerShutdown, enqueueWebhookSubscriptionCheck, ...Object.values(schedules)]) fn.mockClear();
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     vi.setSystemTime(T0);
     lines = [];
@@ -139,6 +162,7 @@ describe("ensureJobWorker: start-up failure", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     g.__otProdRuntimeInit = undefined;
+    g.__otShutdown = undefined;
   });
 
   it("database down at boot: retries with backoff and starts the worker once the database is back", async () => {
@@ -160,6 +184,9 @@ describe("ensureJobWorker: start-up failure", () => {
     await settle();
     expect(openPostgres).toHaveBeenCalledTimes(3); // третя — ще через 10 с, база відновилася
     expect(startJobWorker).toHaveBeenCalledTimes(1);
+    // Ланцюжки планує лідер черги (оренда), а не кожен екземпляр під час старту.
+    for (const fn of Object.values(schedules)) expect(fn).not.toHaveBeenCalled();
+    await onLeadership();
     for (const fn of Object.values(schedules)) expect(fn).toHaveBeenCalledTimes(1);
 
     // Після успіху повторів немає.
@@ -175,19 +202,24 @@ describe("ensureJobWorker: start-up failure", () => {
     expect(lines.join("\n")).not.toContain("10.0.0.9");
   });
 
-  it("a later start-up step fails: retried, but the worker loop is started exactly once", async () => {
+  it("the new leader's scheduling fails: onLeadership rejects (the worker repeats it), the worker is started exactly once", async () => {
     h.enqueueFailures = 1;
     const { ensureJobWorker } = await import("~/server/production-runtime.server");
     await ensureJobWorker();
     expect(startJobWorker).toHaveBeenCalledTimes(1);
+    // Збій планування — помилка повертається обробнику (журнал job.leader_setup_failed без SQL, повтор із затримкою
+    // 5 с … 5 хв — tests/ops/worker-lease.test.ts), а не повторний запуск обробника.
+    await expect(onLeadership()).rejects.toThrow();
     expect(schedules.ensureFinanceSchedules).not.toHaveBeenCalled();
-
-    await vi.advanceTimersByTimeAsync(5_000);
-    await settle();
+    await onLeadership();
     expect(enqueueWebhookSubscriptionCheck).toHaveBeenCalledTimes(2);
     expect(schedules.ensureFinanceSchedules).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(600_000);
+    await settle();
     expect(startJobWorker).toHaveBeenCalledTimes(1);
     expect(openPostgres).toHaveBeenCalledTimes(1);
+    expect(logged("job.worker_start_failed")).toHaveLength(0);
     expect(lines.join("\n")).not.toContain("secret-ish");
   });
 
@@ -214,5 +246,56 @@ describe("ensureJobWorker: start-up failure", () => {
     await ensureJobWorker();
     expect(startJobWorker).toHaveBeenCalledTimes(1);
     expect(logged("job.worker_start_failed")).toHaveLength(0);
+  });
+
+  it("the worker gets every production handler, including the stuck «creating» check", async () => {
+    const { ensureJobWorker } = await import("~/server/production-runtime.server");
+    await ensureJobWorker();
+    const handlers = startJobWorker.mock.calls[0]?.[1] ?? {};
+    expect(Object.keys(handlers)).toContain("shipments.reconcile_stuck");
+  });
+
+  it("SIGTERM hook: __otShutdown stops the worker once (≤ 20 s for the running job), repeated calls share it", async () => {
+    const { ensureJobWorker, WORKER_SHUTDOWN_TIMEOUT_MS } = await import("~/server/production-runtime.server");
+    expect(WORKER_SHUTDOWN_TIMEOUT_MS).toBe(20_000);
+    await ensureJobWorker();
+    expect(typeof g.__otShutdown).toBe("function");
+    await Promise.all([g.__otShutdown?.(20_000), g.__otShutdown?.(20_000)]);
+    expect(workerShutdown).toHaveBeenCalledTimes(1);
+    expect(workerShutdown).toHaveBeenCalledWith(20_000);
+    // Після зупинки новий обробник не запускається.
+    await ensureJobWorker();
+    expect(startJobWorker).toHaveBeenCalledTimes(1);
+  });
+
+  it("SIGTERM while a start-up retry is pending: the retry is cancelled, no worker is started", async () => {
+    h.openFailures = 1;
+    const { ensureJobWorker } = await import("~/server/production-runtime.server");
+    await ensureJobWorker();
+    expect(openPostgres).toHaveBeenCalledTimes(1);
+    await g.__otShutdown?.(20_000);
+    await vi.advanceTimersByTimeAsync(600_000);
+    await settle();
+    expect(openPostgres).toHaveBeenCalledTimes(1);
+    expect(startJobWorker).not.toHaveBeenCalled();
+    expect(workerShutdown).not.toHaveBeenCalled();
+  });
+
+  it("SIGTERM while the runtime is still opening: the worker is not started afterwards", async () => {
+    let openDb!: () => void;
+    openPostgres.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          openDb = () => resolve({ db: {} as never, driver: "pg" as const, close });
+        }),
+    );
+    const { ensureJobWorker } = await import("~/server/production-runtime.server");
+    const starting = ensureJobWorker();
+    await settle();
+    await g.__otShutdown?.(20_000);
+    openDb();
+    await starting;
+    await settle();
+    expect(startJobWorker).not.toHaveBeenCalled();
   });
 });

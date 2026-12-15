@@ -16,8 +16,13 @@ import { getSettings } from "~/modules/settings/settings.server";
 import { getEnv } from "~/lib/env.server";
 import { logger } from "~/lib/logger.server";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
-import { startJobWorker } from "~/modules/jobs/worker.server";
+import { startJobWorker, type JobHandlers, type JobWorker } from "~/modules/jobs/worker.server";
 import { createSyncHandlers, defaultAdmin } from "~/modules/shopify-sync/handlers.server";
+import {
+  createShipmentJobHandlers,
+  scheduleStuckCreatingCheck,
+  STUCK_CREATING_FIRST_DELAY_MS,
+} from "~/modules/shipments/stuck-creating.server";
 import { currentShop } from "~/modules/shopify-sync/sync.server";
 import { SCHEDULED_CATALOG_SYNC_FIRST_DELAY_MS, scheduleCatalogSyncCheck } from "~/modules/shopify-sync/store-binding.server";
 import { QueueingShopifyGateway } from "~/integrations/shopify/queueing-gateway.server";
@@ -101,37 +106,74 @@ export function productionServiceContext(runtime: ProductionRuntime): ServiceCon
 }
 
 let workerStarted = false;
-let workerLoopStarted = false;
 let workerStartAttempts = 0;
 let workerRetryTimer: ReturnType<typeof setTimeout> | undefined;
+let worker: JobWorker | undefined;
+let shuttingDown = false;
+let shutdownPromise: Promise<void> | undefined;
+
+/** Скільки зупинка процесу (SIGTERM) чекає поточне фонове завдання (server.mjs обмежує все 25 с; SIGKILL Render — 30 с). */
+export const WORKER_SHUTDOWN_TIMEOUT_MS = 20_000;
+
+/** Усі обробники фонових завдань робочого середовища (типи, яких тут немає, обробник не бере — вони чекають у черзі). */
+function productionJobHandlers(runtime: ProductionRuntime): JobHandlers {
+  const serviceContext = () => productionServiceContext(runtime);
+  return {
+    ...createSyncHandlers({
+      db: runtime.handle.db,
+      serviceContext,
+      admin: defaultAdmin,
+      webhooks: {
+        configKey: webhookConfigKey(getEnv().SHOPIFY_APP_URL ?? ""),
+        register: async (shop) => (await import("~/shopify.server")).registerShopWebhooks(shop),
+      },
+    }),
+    // Завислі «Створюється» → звірка лише читанням (без створення накладних; stuck-creating.server.ts).
+    ...createShipmentJobHandlers({ db: runtime.handle.db, serviceContext }),
+  };
+}
+
+/**
+ * Зупинка процесу (server.mjs: SIGTERM / SIGINT → globalThis.__otShutdown): запланований повтор запуску скасовується,
+ * обробник перестає брати завдання, чекає поточне (≤ timeoutMs) і звільняє оренду — новий екземпляр бере роботу одразу.
+ * Повторний виклик повертає ту саму зупинку.
+ */
+export function shutdownJobWorker(timeoutMs = WORKER_SHUTDOWN_TIMEOUT_MS): Promise<void> {
+  shutdownPromise ??= (async () => {
+    shuttingDown = true;
+    if (workerRetryTimer) clearTimeout(workerRetryTimer);
+    workerRetryTimer = undefined;
+    if (worker) await worker.shutdown(timeoutMs);
+  })();
+  return shutdownPromise;
+}
+
+const shutdownHook = globalThis as unknown as { __otShutdown?: (timeoutMs?: number) => Promise<void> };
 
 /**
  * Запускає фоновий обробник черги (один на процес). Викликається під час старту сервера.
  * Збій (напр. база недоступна під час старту) — повтор із затримкою runtimeRetryDelayMs, інакше черга не працювала б
  * до перезапуску сервера, хоча запити (і /healthz) після відновлення бази вже успішні. Цикл обробника — лише один.
+ * Завдання бере й ланцюжки планує лише власник оренди job-worker (modules/jobs/lease.server.ts): під час розгортання
+ * Render старий і новий екземпляри працюють одночасно, але черга обробляється одним.
  */
 export async function ensureJobWorker(): Promise<void> {
-  if (workerStarted) return;
+  shutdownHook.__otShutdown = shutdownJobWorker;
+  if (workerStarted || shuttingDown) return;
   workerStarted = true;
   // Позачерговий виклик скасовує очікуваний повтор — ланцюжок повторів лише один.
   if (workerRetryTimer) clearTimeout(workerRetryTimer);
   workerRetryTimer = undefined;
   try {
     const runtime = await getProductionRuntime();
-    if (!workerLoopStarted) {
-      const handlers = createSyncHandlers({
-        db: runtime.handle.db,
-        serviceContext: () => productionServiceContext(runtime),
-        admin: defaultAdmin,
-        webhooks: {
-          configKey: webhookConfigKey(getEnv().SHOPIFY_APP_URL ?? ""),
-          register: async (shop) => (await import("~/shopify.server")).registerShopWebhooks(shop),
-        },
+    if (shuttingDown) return;
+    if (!worker) {
+      const db = runtime.handle.db;
+      worker = startJobWorker(db, productionJobHandlers(runtime), {
+        // Новий лідер (після старту, після іншого екземпляра) планує ланцюжки; збій — повтор із затримкою 5 с … 5 хв.
+        onLeadership: () => scheduleRecurringJobs(db),
       });
-      startJobWorker(runtime.handle.db, handlers);
-      workerLoopStarted = true;
     }
-    await scheduleRecurringJobs(runtime.handle.db);
     workerStartAttempts = 0;
   } catch (e) {
     workerStarted = false;
@@ -145,8 +187,10 @@ export async function ensureJobWorker(): Promise<void> {
 
 /** Після невдалого запуску — повтор не частіше, ніж дозволяє затримка (initRuntimeWithBackoff), журнал production.runtime_failed. */
 /**
- * Повторювані ланцюжки фонових завдань (кожен — одне очікуване завдання з dedupe). Викликається під час старту
- * обробника і після переходу на інший магазин (store-binding.server.ts очищає чергу).
+ * Повторювані ланцюжки фонових завдань (кожен — одне очікуване завдання з dedupe: частковий унікальний індекс
+ * jobs_queued_dedupe_uq, тож повторний чи паралельний виклик з іншого екземпляра другого ланцюжка не створює).
+ * Викликається новим лідером черги (ensureJobWorker → onLeadership) і після переходу на інший магазин
+ * (store-binding.server.ts очищає чергу).
  */
 export async function scheduleRecurringJobs(db: DatabaseHandle["db"]): Promise<void> {
   // Підписки на webhooks наявного встановлення: нові теми після оновлення (етап 5 — collections/*) без повторної
@@ -176,6 +220,8 @@ export async function scheduleRecurringJobs(db: DatabaseHandle["db"]): Promise<v
   await scheduleCatalogSyncCheck(db, { delayMs: SCHEDULED_CATALOG_SYNC_FIRST_DELAY_MS });
   // Контроль проблем: детектор кожні 10 хв (перший прохід — через 3 хв після старту).
   await scheduleMonitoringDetect(db, { delayMs: MONITORING_DETECT_FIRST_DELAY_MS });
+  // Завислі «Створюється» (процес загинув посеред запиту до перевізника): звірка кожні 5 хв, лише читання.
+  await scheduleStuckCreatingCheck(db, { delayMs: STUCK_CREATING_FIRST_DELAY_MS });
 }
 
 export function getProductionRuntime(): Promise<ProductionRuntime> {
