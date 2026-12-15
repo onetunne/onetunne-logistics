@@ -9,7 +9,8 @@
  * routeSystemEvents): збій інтеграції, який власник отримує зведенням проблем (INTEGRATION_ERROR), не дублюється
  * повідомленням system_error. Затримки (джерело delays) під час збою опитування перевізника оцінюються станом на початок
  * збою (loadTrackingScope — те саме правило, що в детекторі контролю доставки); затримка, що настала під час збою й
- * лишилася після відновлення, надсилається один раз після відновлення (sources.server.ts, scanDelays).
+ * лишилася після відновлення, надсилається один раз після відновлення (sources.server.ts, scanDelays). Повернення посилки
+ * за відстеженням (parcel_returned) власник зі зведенням проблем отримує лише як PARCEL_RETURNED (routeReturnEvents).
  */
 import { count, eq } from "drizzle-orm";
 import { runtimeErrorLogFields } from "~/db/client.server";
@@ -21,7 +22,7 @@ import type { ServiceContext } from "~/server/types";
 import { NOTIFICATION_SOURCES, type NotificationSource } from "../constants";
 import { runDailyReports } from "./daily-report.server";
 import { deliverableFor, enqueueEvents, loadRecipients, recipientsForKind, telegramDeliverable } from "./enqueue.server";
-import { markMonitoringNotified, routeSystemEvents } from "./source-monitoring.server";
+import { markMonitoringNotified, routeReturnEvents, routeSystemEvents } from "./source-monitoring.server";
 import { advanceCursor, fastForwardCursors, scanBulkResults, scanSource, SOURCE_BOUNDARY_LIMIT, SOURCE_SCAN_LIMIT } from "./sources.server";
 import { typeForSource } from "./types";
 
@@ -76,6 +77,13 @@ export async function runNotifyPass(opts: NotifyPassOptions): Promise<NotifyPass
         // Один маршрут на збій інтеграції: подія, яку покриває зведення проблем, — лише тим, хто зведення не отримує.
         let n = 0;
         for (const group of await routeSystemEvents(db, scan.events, forType, recipientsForKind("problem_alert", recipients), now)) {
+          if (group.events.length > 0 && group.recipients.length > 0) n += await enqueueEvents(db, group.events, group.recipients, now);
+        }
+        enqueued[source] = n;
+      } else if (source === "returns") {
+        // Повернення за відстеженням: власник зі зведенням отримує його як PARCEL_RETURNED (problem_alert), не двічі.
+        let n = 0;
+        for (const group of await routeReturnEvents(db, scan.events, forType, recipientsForKind("problem_alert", recipients))) {
           if (group.events.length > 0 && group.recipients.length > 0) n += await enqueueEvents(db, group.events, group.recipients, now);
         }
         enqueued[source] = n;

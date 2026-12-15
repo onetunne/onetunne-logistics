@@ -50,7 +50,7 @@
  * повідомлення «нова», подальші збої тієї ж інтеграції — у ньому (без system_error). Про накладну конкретного замовлення,
  * яку перевізник не створив, працівник і власник однаково отримують waybill_error (джерело shipments).
  */
-import { and, eq, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
 import { issues, orders } from "~/db/schema";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
@@ -412,6 +412,47 @@ export async function integrationAlertCoverage(db: DbOrTx, now: Date, since: Dat
       (spans.get(integration) ?? []).some((s) => atMs >= s.fromMs && (s.toMs === null || atMs <= s.toMs)) ||
       (predicted.has(integration) && atMs >= predictedFromMs),
   };
+}
+
+/** Проблема PARCEL_RETURNED «належить» події переходу в «Повернено», якщо відкрита в межах цього часу від неї. */
+export const PARCEL_RETURNED_COVER_MS = 60 * 60 * 1000;
+
+/**
+ * Повернення посилки за відстеженням (parcel_returned, source "tracking") → групи одержувачів за правилом «один
+ * маршрут»: модуль відстеження в тій самій транзакції, що й перехід замовлення в «Повернено», відкриває проблему
+ * PARCEL_RETURNED, а її власник зі зведенням проблем отримує як problem_alert (одразу й з повтором, поки товар не
+ * прийнято). Тож таку подію parcel_returned отримують лише одержувачі БЕЗ зведення (працівники; власник, що вимкнув
+ * зведення). Решта подій (ручний перехід у «Повернено» без проблеми, випадки повернення з розділу «Повернення») — усім,
+ * як раніше. Рішення — за НАЯВНІСТЮ проблеми (відкритої чи вже закритої), а не за її станом: перекриття вікна курсора
+ * перечитує ті самі події, і закрита тим часом проблема не перетворює подію на друге повідомлення власнику.
+ * Запит — лише коли є і подія відстеження, і одержувач зведення.
+ */
+export async function routeReturnEvents<R extends { linkId: string }>(
+  db: DbOrTx,
+  events: readonly NotificationEvent[],
+  returnRecipients: readonly R[],
+  alertRecipients: readonly R[],
+): Promise<Array<{ events: NotificationEvent[]; recipients: R[] }>> {
+  const alerted = new Set(alertRecipients.map((r) => r.linkId));
+  const orderOf = (e: NotificationEvent): string | null =>
+    e.kind === "parcel_returned" && e.payload.source === "tracking" && typeof e.payload.orderId === "string" ? e.payload.orderId : null;
+  const orderIds = [...new Set(events.map(orderOf).filter((id): id is string => id !== null))];
+  if (alerted.size === 0 || orderIds.length === 0) return [{ events: [...events], recipients: [...returnRecipients] }];
+  const rows = await db
+    .select({ orderId: issues.orderId, createdAt: issues.createdAt })
+    .from(issues)
+    .where(and(eq(issues.code, "PARCEL_RETURNED"), inArray(issues.orderId, orderIds)));
+  const covered = (e: NotificationEvent) => {
+    const orderId = orderOf(e);
+    return (
+      orderId !== null &&
+      rows.some((r) => r.orderId === orderId && Math.abs(r.createdAt.getTime() - e.at.getTime()) <= PARCEL_RETURNED_COVER_MS)
+    );
+  };
+  return [
+    { events: events.filter((e) => !covered(e)), recipients: [...returnRecipients] },
+    { events: events.filter(covered), recipients: returnRecipients.filter((r) => !alerted.has(r.linkId)) },
+  ];
 }
 
 /**

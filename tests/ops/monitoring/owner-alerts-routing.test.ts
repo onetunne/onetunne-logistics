@@ -183,6 +183,51 @@ describe("owner alerts: delivery problems and integration outages, one route per
     expect(await outbox(env, { linkId: staffLink })).toEqual([]);
   });
 
+  it("parcel returned by tracking: the owner with alerts gets it ONCE (PARCEL_RETURNED alert, no parcel_returned); staff get parcel_returned; a manual «returned» without the problem reaches both", async () => {
+    const RET = { sources: ["returns", "monitoring"] as const };
+    // Перший прохід із джерелом «returns» лише ставить його курсор.
+    await pass(env, "demo", at(T0, MIN), RET);
+    const statusChanged = (orderId: string, when: Date) =>
+      env.handle.db.insert(auditLog).values({
+        actorType: "system",
+        actorId: "system",
+        action: "order.status_changed",
+        entityType: "order",
+        entityId: orderId,
+        details: { from: "delivery_problem", to: "returned", source: "tracking" },
+        createdAt: when,
+      });
+    // a — повернення за відстеженням: перехід і PARCEL_RETURNED в одній транзакції (той самий момент).
+    const a = await addInTransit(env, { handedOverAt: at(T0, -5 * DAY), status: "returned", carrier: "nova_post", trackingStatus: "returned" });
+    await statusChanged(a.orderId, at(T0, 2 * MIN));
+    await trackingIssue(a.orderId, a.shipmentId, "PARCEL_RETURNED", "warning", at(T0, 2 * MIN));
+    // b — «Повернено» вручну, без проблеми PARCEL_RETURNED.
+    const b = await addInTransit(env, { handedOverAt: at(T0, -5 * DAY), status: "returned", carrier: "nova_post" });
+    await statusChanged(b.orderId, at(T0, 2 * MIN));
+
+    await pass(env, "demo", at(T0, 3 * MIN), RET);
+    const ownerReturned = (await ownerRows("parcel_returned")).map((r) => (r.payload as { orderId: string }).orderId);
+    const staffReturned = (await outbox(env, { linkId: staffLink, kind: "parcel_returned" })).map((r) => (r.payload as { orderId: string }).orderId);
+    expect(ownerReturned).toEqual([b.orderId]);
+    expect(staffReturned.sort()).toEqual([a.orderId, b.orderId].sort());
+    expect((await ownerRows("problem_alert")).map((r) => (r.payload as ProblemAlertPayload).orderId)).toEqual([a.orderId]);
+
+    // Проблему закрили (товар прийнято), а перекриття вікна курсора перечитує ту саму подію — власнику все одно не надсилається.
+    const [issue] = await env.handle.db.select({ id: issues.id }).from(issues).where(and(eq(issues.orderId, a.orderId), eq(issues.code, "PARCEL_RETURNED")));
+    await resolveProblem(owner(at(T0, 4 * MIN)), issue!.id);
+    await pass(env, "demo", at(T0, 5 * MIN), RET);
+    expect((await ownerRows("parcel_returned")).map((r) => (r.payload as { orderId: string }).orderId)).toEqual([b.orderId]);
+
+    // Власник вимкнув зведення проблем — тоді parcel_returned отримує й він (подія — поза перекриттям вікна курсора).
+    await pass(env, "demo", at(T0, 2 * HOUR), RET);
+    await env.handle.db.update(messengerLinks).set({ notificationPrefs: { problem_alert: false } }).where(eq(messengerLinks.id, ownerLink));
+    const c = await addInTransit(env, { handedOverAt: at(T0, -5 * DAY), status: "returned", carrier: "nova_post", trackingStatus: "returned" });
+    await statusChanged(c.orderId, at(T0, 2 * HOUR + MIN));
+    await trackingIssue(c.orderId, c.shipmentId, "PARCEL_RETURNED", "warning", at(T0, 2 * HOUR + MIN));
+    await pass(env, "demo", at(T0, 2 * HOUR + 2 * MIN), RET);
+    expect((await ownerRows("parcel_returned")).map((r) => (r.payload as { orderId: string }).orderId).sort()).toEqual([b.orderId, c.orderId].sort());
+  });
+
   it("tracking outage: poll failures → detector INTEGRATION_ERROR → one alert; more failures → «worse»; outage over → ONE «working again»; never a system_error for the same incident", async () => {
     // Збій опитування Nova Post + завдання відстеження, що остаточно не вдалося (той самий збій).
     for (const m of [1, 2, 3]) await pollFailed("nova_post", at(T0, m * MIN));
