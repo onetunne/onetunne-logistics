@@ -23,6 +23,7 @@ integrations/carriers/<carrier>/      ── адаптер: відображе�
 | `cancelShipment(number)` | `cancelShipment` | скасування до передачі |
 | `getDocument(ref, kind)` | `documents`, `documentKinds` | PDF: `label`, `invoice`, `customs_declaration` |
 | `getTracking(numbers[])` | `tracking` | пакетне відстеження → `TrackingSnapshot` |
+| `getTrackingDetails?(number)` | `tracking` | один номер: пов'язані відправлення (повернення, переадресація) і причини недоставки; лише для посилок з ознаками повернення / проблемними статусами, ≤ 20 за опитування |
 | `quoteRates(req)` | `rates` | вартість доставки (Checkout, попередній розрахунок) |
 | `trackingInfo(number)` | — | назва перевізника й посилання для Shopify |
 
@@ -31,8 +32,16 @@ integrations/carriers/<carrier>/      ── адаптер: відображе�
 `auth`, `not_configured`, `not_supported`. Від правильної класифікації залежить захист від дублікатів.
 
 Статуси відстеження нормалізовані (`TrackingStatus`: created, accepted, in_transit, customs, out_for_delivery,
-delivered, failed_attempt, returned, lost, exception, cancelled, unknown). Таблицю кодів конкретного перевізника
+delivered, failed_attempt, returning, returned, lost, exception, cancelled, unknown). Таблицю кодів конкретного перевізника
 тримає адаптер (напр. `nova-post/tracking-codes.ts`). Бізнес-логіка працює лише з нормалізованими статусами.
+
+Події й знімок відстеження мають дві ознаки, які задає адаптер (стабілізація 2026-12):
+- `confirmsHandover` — подія / поточний статус ДОВОДИТЬ, що посилка фізично в перевізника. Від неї залежать списання
+  товару й трек-номер у Shopify, тож митна чи документальна обробка, створення, маніфест цією ознакою не є. Без ознаки
+  (демо, тестовий перевізник) — статуси `HANDOVER_FALLBACK_STATUSES` (`tracking.server.ts`).
+- `marker` (`TrackingMarker`) — ознака повернення (відмова, замовлене повернення, автоповернення, неоформлений вантаж,
+  підготовка повернення, зворотне відправлення) або зміни маршруту (переадресація, утилізація, пункт передачі). Після
+  ознаки «Видано / Закрито» перевізника НЕ зараховується як доставка: DELIVERY_UNCONFIRMED, вирішує людина.
 
 ## Як додати перевізника (напр. DHL Express)
 1. Отримати офіційну документацію й тестові ключі; записати перевірені факти в `docs/` (без вигаданих полів).

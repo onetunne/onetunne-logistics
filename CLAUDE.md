@@ -338,7 +338,48 @@ tests/            unit + інтеграційні тести (PGlite)
   очищаються в кінцевому стані підтвердження; `app/uninstalled` → `disableBotOnUninstall`; вебхук демо — `RENDER_EXTERNAL_URL`,
   демо з токеном без `DEMO_PASSWORD` — керування ботом 403.
 - Пам'ять (демо, `--max-old-space-size=192`): +≈ 15 МіБ на старті проти етапу 7; після E2E — як етап 7 (≈ 394–419 МіБ);
-  `server.mjs` і `render.yaml` не змінювались.
+  `render.yaml` не змінювався; `server.mjs` — лише акуратна зупинка (стабілізація, нижче).
+
+## Стабілізація перед запуском (2026-12-15) — пакети WP0, G, W, T, A, M, B; міграція 0017
+- Стан і наступний крок — `DEVELOPMENT_CHECKPOINT.md` §0; інструкція запуску власника — `docs/launch-guide.md`.
+  Нічого з цього не перевірено на справжніх Nova Post, Telegram, Render чи основному магазині (імітації й демо).
+- **Передача перевізнику — лише за доказом** (`tracking.server.ts`): `confirmsHandover` події / знімка (Nova Post —
+  `NOVA_POST_HANDOVER_CODES` / `_EVENTS` у `tracking-codes.ts`; інші адаптери — `HANDOVER_FALLBACK_STATUSES`). До доказу
+  статус ЗАМОВЛЕННЯ не змінюється: ні `consume_sale`, ні трек-номера в Shopify (митна обробка декларації — не доказ).
+- **Повернення:** ознаки (`TrackingMarker`) → `shipments.return_*`, статус `returning`; зворотна накладна
+  (`createdOnTheBasis` типу Return, `getTrackingDetails` — один номер, ≤ 20 за опитування) відстежується в тому самому
+  опитуванні; видано відправнику → `returned` + PARCEL_RETURNED (товар на склад — лише людина). «Закрито» після ознаки →
+  `delivery_unconfirmed_at` + DELIVERY_UNCONFIRMED; рішення — `confirmDeliveryOutcome` (`waybills.manage`).
+- **Сповіщення власнику одразу** (`notifications/source-monitoring.server.ts`): факти відстеження (`TRACKING_ALERT_CODES`)
+  — за будь-якого пріоритету й при вимкненому контролі; збій інтеграції — INTEGRATION_ERROR (нова → гірше / повтор → одне
+  «знову працює»); правило «один маршрут»: `routeSystemEvents` (system_error ↔ INTEGRATION_ERROR) і `routeReturnEvents`
+  (parcel_returned ↔ PARCEL_RETURNED). Затримки під час збою опитування — станом на початок збою
+  (`monitoring/tracking-outage.server.ts`, `dataNowMsFor`).
+- **Черга завдань** (`jobs/lease.server.ts`): обробник — лише власник оренди `job-worker` (`app_leases`, 30 с; після
+  чужого старту — 90 / 180 с очікування); добір лише відомих типів; серцебиття `locked_at` 10 с; завершення / збій — з
+  перевіркою власника; `reviveUnknownTypeJobs` повертає завдання, які стара версія позначила `job.unknownType`;
+  SIGTERM → `globalThis.__otShutdown(20000)` у `server.mjs`. Накладна в `creating` > 10 хв → `shipments.reconcile_stuck`
+  (`shipments/stuck-creating.server.ts`): лише звірка за reference, без створення.
+- **Telegram** (`notifications/sender.server.ts`): `inflight_at` перед запитом; невідомий результат — критичні види
+  (`OUTBOX_CRITICAL_KINDS`: picking_card, problem_alert, action_result) повторюються ОДИН раз із «🔁 Повторно», решта —
+  `uncertain` (пропуск); фото — альбом `sendMediaGroup`, PNG/JPEG з cdn.shopify.com — `format=pjpg`, відмова за URL →
+  завантаження файлу лише з cdn.shopify.com (`integrations/telegram/photo-download.server.ts`: ≤ 5 МБ, ≤ 10 с,
+  JPEG/PNG); заблокований чат → `messenger_links.blocked_at` (пропуск до нового вхідного повідомлення); вхідне —
+  `messenger_journal.finished_at`, незавершене > 60 с перебирається повторно (CAS), молодше — 503; картка
+  `picking_card` замінює `new_order` того самого замовлення (`superseded` + надгробок).
+- **Конфіденційні налаштування:** номер договору Nova Post і націнка Checkout — лише власнику (loader `settings.tsx`,
+  `hideNovaPostContract`); працівник із `settings.view` їх не отримує навіть у JSON.
+- **Резервна копія бази** (`modules/backup/`, сторінка «Налаштування → Імпорт і копія», `pages/settings-backup.tsx`):
+  лише власник (`canManageBackups`: роль owner + `settings.manage`); gzip JSONL (`row_to_json`, порядок ключа, SHA-256 на
+  таблицю), без `shopify_sessions` і `app_leases`; НІКОЛИ не надсилати копію в Telegram, пошту чи ШІ (тест імпортів).
+  Відновлення — лише в порожню базу тієї самої міграції, слово ВІДНОВИТИ, одна транзакція з перевіркою кожної таблиці;
+  нова таблиця → явне правило в `backup/restore-rules.ts` (тест `tests/backup/catalog.test.ts`); фінансовий журнал
+  копіюється напряму (виняток із F2 — точність доведено контрольними сумами). Після перевірки — `after-restore.server.ts`:
+  черга повідомлень → skipped, курсори → «зараз», підтвердження бота й масові операції закрито, завдання з наслідками
+  поза застосунком (`RESTORE_STALE_JOB_TYPES`) — failed. Нагадування на головній — `loadBackupStatus` (7 днів).
+- Тести: `tests/stage3/tracking-returns`, `tests/ops/{worker-lease,worker-stuck-creating,worker-shutdown-signal,migration-0017}`,
+  `tests/ops/monitoring/{owner-alerts-routing,tracking-outage-delays}`, `tests/stage8/{telegram/photos,notifications/delivery,core/reprocess}`,
+  `tests/backup/*`, `tests/pages/{settings-confidential,dashboard-tracking-outage}` (PGlite і PostgreSQL).
 - Нічого з етапу 8 не перевірено на справжньому Telegram, Render, Shopify, Nova Post чи основному магазині.
 
 ## Нотатки для наступних етапів

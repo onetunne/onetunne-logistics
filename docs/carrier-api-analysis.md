@@ -10,7 +10,7 @@
 | Міжнародні з України | так (IEW) | так — розділ «Cross-border shipments from Ukraine», ендпоінт для клієнтів з України `https://api.novaposhta.ua/v.1.0` |
 | Створення / скасування | `IEW/create` 2.0 (повтор `api_order` → 422 COR7), `IEW/cancel` 2.0 | `POST /shipments`, скасування, редагування |
 | Друк | `IEW/print` (PDF base64) | `GET /shipments/print` (етикетки, інвойс) |
-| Відстеження | `IEW/getTrackingHistory` (за номером / api_order) | `GET /shipments/tracking`, `/tracking/history` |
+| Відстеження | `IEW/getTrackingHistory` (за номером / api_order) | `GET /shipments/tracking`, `/tracking/history`; для одного номера — `withCreatedOnTheBasis=true` (пов'язані відправлення: Return / Redirecting / Utilization / Redelivery) і `withUndeliveryReason=true` (причини недоставки) |
 | Розрахунок вартості | у поточній версії **немає** | `POST /shipments/calculations` (вартість, строк, мито) |
 
 ## Сумісність ключа `NOVA_POSHTA_API_KEY`
