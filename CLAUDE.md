@@ -360,6 +360,9 @@ tests/            unit + інтеграційні тести (PGlite)
   перевіркою власника; `reviveUnknownTypeJobs` повертає завдання, які стара версія позначила `job.unknownType`;
   SIGTERM → `globalThis.__otShutdown(20000)` у `server.mjs`. Накладна в `creating` > 10 хв → `shipments.reconcile_stuck`
   (`shipments/stuck-creating.server.ts`): лише звірка за reference, без створення.
+- **Обрив з'єднання з PostgreSQL** (перезапуск, обслуговування чи зміна тарифу бази на Render) не зупиняє процес:
+  `guardConnectionErrors` (`db/client.server.ts`) — слухачі `error` на пулі й на кожному клієнті (`connect`); журнал
+  `db.connection_lost` — лише тип і код (тест `tests/ops/db-connection-lost`, частина — лише PostgreSQL).
 - **Telegram** (`notifications/sender.server.ts`): `inflight_at` перед запитом; невідомий результат — критичні види
   (`OUTBOX_CRITICAL_KINDS`: picking_card, problem_alert, action_result) повторюються ОДИН раз із «🔁 Повторно», решта —
   `uncertain` (пропуск); фото — альбом `sendMediaGroup`, PNG/JPEG з cdn.shopify.com — `format=pjpg`, відмова за URL →
