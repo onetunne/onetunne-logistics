@@ -180,6 +180,7 @@ const messages: MessageModule = {
     "order.preflight.customs": "Митний інвойс",
     "order.preflight.customsValue": "{incoterm} · {items} поз. · {total}",
     "order.preflight.missingHs": "без HS-коду: {count}",
+    "order.preflight.euNoSku": "без артикула (SKU): {count} — митниці ЄС передається номер варіанта Shopify",
     "order.waybill.create.test": "Створити тестову накладну",
     "order.waybill.create.live": "Створити накладну",
     "order.waybill.create.testHelp":
@@ -452,6 +453,7 @@ const messages: MessageModule = {
     "order.preflight.customs": "Customs invoice",
     "order.preflight.customsValue": "{incoterm} · {items} items · {total}",
     "order.preflight.missingHs": "without HS code: {count}",
+    "order.preflight.euNoSku": "no SKU: {count} — the Shopify variant number is sent to EU customs",
     "order.waybill.create.test": "Create test waybill",
     "order.waybill.create.live": "Create waybill",
     "order.waybill.create.testHelp":

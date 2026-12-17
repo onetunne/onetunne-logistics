@@ -112,7 +112,9 @@ export function WaybillPreflightPanel({ preflight, canOpenSettings }: { prefligh
                           incoterm: s.customs.incoterm,
                           items: s.customs.items,
                           total: formatMoney(s.customs.total.amount, s.customs.total.currency, locale),
-                        })}${s.customs.missingHs > 0 ? ` · ${t("order.preflight.missingHs", { count: s.customs.missingHs })}` : ""}`,
+                        })}${s.customs.missingHs > 0 ? ` · ${t("order.preflight.missingHs", { count: s.customs.missingHs })}` : ""}${
+                          s.customs.euNoSku > 0 ? ` · ${t("order.preflight.euNoSku", { count: s.customs.euNoSku })}` : ""
+                        }`,
                       },
                     ]
                   : []),

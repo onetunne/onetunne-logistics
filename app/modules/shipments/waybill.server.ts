@@ -94,14 +94,23 @@ export type CreateWaybillResult =
   | { kind: "unknown"; shipment: ShipmentRow };
 
 /**
- * Reference для перевізника (clientOrder у Nova Post, до 50 символів): OT-<номер замовлення>-<покоління>-<8 hex id запису>.
+ * Найбільша довжина reference: clientOrder у Nova Post — «Max 30 chars» (сторінка «Cross-border shipments from Ukraine»,
+ * OpenAPI `maxLength: 30`, перевірено 2026-12-17).
+ */
+export const CARRIER_REFERENCE_MAX_LENGTH = 30;
+
+/**
+ * Reference для перевізника (clientOrder у Nova Post, ≤ 30 символів): OT-<номер замовлення>-<покоління>-<8 hex id запису>.
  * Номер замовлення унікальний лише в межах однієї бази (тестова база після скидання, інша інсталяція з тим самим
  * ключем перевізника починають знову з #1001), тому reference містить фрагмент id запису відправлення —
  * звірка не прийме чуже/старе відправлення того самого номера за своє. Повтори того самого запису — той самий reference.
+ * Довгий номер замовлення скорочується (унікальність дає фрагмент id запису, а не номер).
  */
 export function referenceFor(order: Pick<OrderRow, "orderNumber">, generation: number, shipmentId: string): string {
-  const orderPart = order.orderNumber.replace(/[^A-Za-z0-9]/g, "").slice(0, 30);
-  return `OT-${orderPart}-${generation}-${shipmentId.replace(/-/g, "").slice(0, 8).toUpperCase()}`;
+  const tail = `-${generation}-${shipmentId.replace(/-/g, "").slice(0, 8).toUpperCase()}`;
+  const room = Math.max(0, CARRIER_REFERENCE_MAX_LENGTH - "OT-".length - tail.length);
+  const orderPart = order.orderNumber.replace(/[^A-Za-z0-9]/g, "").slice(0, room);
+  return `OT-${orderPart}${tail}`;
 }
 
 /**

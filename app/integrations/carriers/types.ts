@@ -107,6 +107,15 @@ export interface CustomsItem {
   materialLocal?: string | null;
   /** Виробник і модель (для техніки), якщо відомі. */
   producerAndModel?: string | null;
+  /**
+   * Ідентифікатори товару для митниці ЄС (з 01.11.2026, коди C127–C129). Номер товару в магазині (M-PID):
+   * SKU варіанта, а без SKU — номер варіанта Shopify (його теж призначає магазин). null — немає жодного.
+   */
+  merchantProductId?: string | null;
+  /** Номер товару виробника / постачальника (NS-PID). Товари ONE TUNNE виробляє сам — той самий номер, що M-PID. */
+  manufacturerProductId?: string | null;
+  /** GTIN / EAN (S-PID) — лише коректний штрихкод варіанта (8, 12, 13 або 14 цифр із правильною контрольною цифрою). */
+  gtin?: string | null;
 }
 
 /** Умови поставки: DAP — мита сплачує одержувач, DDP — відправник. */

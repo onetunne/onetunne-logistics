@@ -166,11 +166,15 @@ async function cloneReadyOrder(number: string): Promise<string> {
 describe("reconcile must not adopt a foreign/older shipment with the same reference", () => {
   const OLD = new Date("2026-01-10T10:00:00Z");
 
-  it("reference is unique per shipment row (order number + generation + row id), ≤ 50 chars", async () => {
+  it("reference is unique per shipment row (order number + generation + row id), ≤ 30 chars (Nova Post clientOrder)", async () => {
     const ref = referenceFor({ orderNumber: "#1001" }, 1, "0f3a9c2e-1111-4222-8333-444455556666");
     expect(ref).toBe("OT-1001-1-0F3A9C2E");
     expect(referenceFor({ orderNumber: "#1001" }, 1, "aa000000-0000-4000-8000-000000000000")).not.toBe(ref);
-    expect(referenceFor({ orderNumber: "X".repeat(80) }, 12345, "0f3a9c2e-1111").length).toBeLessThanOrEqual(50);
+    expect(referenceFor({ orderNumber: "X".repeat(80) }, 12345, "0f3a9c2e-1111").length).toBeLessThanOrEqual(30);
+    // Довгий номер замовлення (префікс магазину) скорочується, фрагмент id запису лишається повністю.
+    const long = referenceFor({ orderNumber: "#ONETUNNE-STORE-100234" }, 2, "0f3a9c2e-1111-4222-8333-444455556666");
+    expect(long).toBe("OT-ONETUNNESTORE100-2-0F3A9C2E");
+    expect(long.length).toBe(30);
     stub.createMode = "ok";
     const id = await cloneReadyOrder("#R-REF");
     const r = await createWaybill(ctx, id);

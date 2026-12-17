@@ -64,6 +64,10 @@ export interface InvoiceItemInput {
     customsDescription: string | null;
     customsDescriptionLocal?: string | null;
     material?: string | null;
+    /** Штрихкод варіанта Shopify (GTIN/EAN — лише якщо коректний, див. gtinOf). */
+    barcode?: string | null;
+    /** GID варіанта Shopify (gid://shopify/ProductVariant/<номер>) — номер товару в магазині, якщо немає SKU. */
+    shopifyVariantId?: string | null;
   } | null;
 }
 
@@ -96,6 +100,15 @@ export interface InvoiceLine {
   lineValue: string;
   unitWeightGrams: number | null;
   lineWeightGrams: number | null;
+  /**
+   * Номер товару в магазині для митниці ЄС (M-PID, з 01.11.2026): SKU, а без нього — номер варіанта Shopify.
+   * null — немає ні SKU, ні варіанта Shopify (накладну до ЄС перевізник не прийме).
+   */
+  productId: string | null;
+  /** Звідки productId: SKU або номер варіанта Shopify (показується в перевірці перед створенням). */
+  productIdSource: "sku" | "shopify_variant" | null;
+  /** GTIN / EAN зі штрихкоду варіанта — лише коректний (gtinOf), інакше null. */
+  gtin: string | null;
 }
 
 export type InvoiceMissingField = "hsCode" | "countryOfOrigin" | "customsDescription" | "weight";
@@ -173,6 +186,28 @@ const clean = (v: string | null | undefined): string | null => {
 const isUnitAmount = (v: string | null | undefined): v is string => typeof v === "string" && isDecimalString(v) && toMinor(v) >= 0n;
 
 /**
+ * Штрихкод → GTIN (S-PID для митниці ЄС), лише якщо це справжній GTIN: 8, 12, 13 або 14 цифр і правильна контрольна
+ * цифра GS1 (ваги 3/1 справа наліво без контрольної). Внутрішні коди складу, ISBN-10, текст — null (не передаються:
+ * S-PID надсилається лише «якщо такий ідентифікатор існує»).
+ */
+export function gtinOf(barcode: string | null | undefined): string | null {
+  const v = (barcode ?? "").trim();
+  if (!/^(?:\d{8}|\d{12}|\d{13}|\d{14})$/.test(v) || /^0+$/.test(v)) return null;
+  const digits = [...v].map(Number);
+  const check = digits.pop()!;
+  let sum = 0;
+  for (let i = digits.length - 1, weight = 3; i >= 0; i -= 1, weight = weight === 3 ? 1 : 3) sum += digits[i]! * weight;
+  return (10 - (sum % 10)) % 10 === check ? v : null;
+}
+
+/** GID варіанта Shopify → його номер (той, що в посиланні `?variant=<номер>` вітрини). Інший формат — null. */
+export function shopifyVariantNumber(gid: string | null | undefined): string | null {
+  const v = (gid ?? "").trim();
+  const m = /^(?:gid:\/\/shopify\/ProductVariant\/)?(\d{1,30})$/.exec(v);
+  return m ? m[1]! : null;
+}
+
+/**
  * Митна вартість одиниці кожної позиції.
  * - Усі позиції мають ціну після всіх знижок від Shopify (discountedUnitPrice, LineItem.
  *   discountedUnitPriceAfterAllDiscountsSet) — вона й є вартістю одиниці: знижка на одиницю з урахуванням знижок на
@@ -243,9 +278,14 @@ export function buildCommercialInvoice(input: {
     if (!origin) missing.push({ position, field: "countryOfOrigin" });
     if (!description) missing.push({ position, field: "customsDescription" });
     if (weight === null) missing.push({ position, field: "weight" });
+    const sku = clean(v?.sku) ?? clean(item.sku);
+    const variantNumber = shopifyVariantNumber(v?.shopifyVariantId);
     return {
       position,
-      sku: clean(v?.sku) ?? clean(item.sku),
+      sku,
+      productId: sku ?? variantNumber,
+      productIdSource: sku ? "sku" : variantNumber ? "shopify_variant" : null,
+      gtin: gtinOf(v?.barcode),
       title: item.title,
       description: description ?? item.title,
       descriptionLocal: clean(v?.customsDescriptionLocal) ?? (ownDescription ? null : defaults.descriptionLocal),
@@ -334,6 +374,10 @@ export function toCustomsItems(invoice: CommercialInvoice): CustomsItem[] {
     material: l.material,
     materialLocal: l.materialLocal ?? null,
     producerAndModel: null,
+    merchantProductId: l.productId,
+    // ONE TUNNE — виробник своїх товарів: номер виробника збігається з номером у магазині (як у прикладі Nova Post).
+    manufacturerProductId: l.productId,
+    gtin: l.gtin,
   }));
 }
 
@@ -372,9 +416,14 @@ export function withSentCustomsData(invoice: CommercialInvoice, sent: SentCustom
   const lines = invoice.lines.map((line, index): InvoiceLine => {
     const item = items[index]!;
     const weight = Number.isFinite(item.weightGrams) && item.weightGrams > 0 ? item.weightGrams : null;
+    // Знімки запитів, надісланих до цієї зміни, ідентифікаторів товару (ЄС) не мають — тоді поточні дані товару.
+    const sentProductId = clean(item.merchantProductId);
     return {
       ...line,
       sku: clean(item.sku) ?? line.sku,
+      productId: sentProductId ?? line.productId,
+      productIdSource: sentProductId ? (sentProductId === clean(item.sku) ? "sku" : "shopify_variant") : line.productIdSource,
+      gtin: "gtin" in item ? clean(item.gtin) : line.gtin,
       description: clean(item.description) ?? line.description,
       descriptionLocal: clean(item.descriptionLocal),
       material: clean(item.material),

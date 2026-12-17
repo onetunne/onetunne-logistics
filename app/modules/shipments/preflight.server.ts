@@ -10,7 +10,7 @@
 import { randomUUID } from "node:crypto";
 import { isOrderFulfilledInShopify } from "~/domain/order-status";
 import { requirePermission } from "~/domain/permissions";
-import { NOVA_POST_CODE, NOVA_POST_DIVISION_NUMBER_PATTERN } from "~/integrations/carriers/nova-post/mapping";
+import { EU_COUNTRY_CODES, NOVA_POST_CODE, NOVA_POST_DIVISION_NUMBER_PATTERN } from "~/integrations/carriers/nova-post/mapping";
 import type { CarrierErrorDetail } from "~/integrations/carriers/types";
 import { loadCountryRules, loadLineItems, loadOrderRow, toValidationInput } from "~/modules/orders/repository.server";
 import { validationOptions } from "~/modules/orders/workflow.server";
@@ -54,7 +54,18 @@ export interface PreflightSummary {
   chargeableWeightGrams: number;
   weightSource: "manual" | "computed";
   declaredValue: { amount: string; currency: string };
-  customs: { incoterm: string; invoiceType: string; total: { amount: string; currency: string }; items: number; missingHs: number } | null;
+  customs: {
+    incoterm: string;
+    invoiceType: string;
+    total: { amount: string; currency: string };
+    items: number;
+    missingHs: number;
+    /**
+     * Митниця ЄС (Nova Post, з 01.11.2026): позицій без SKU, для яких номером товару (M-PID) надсилається номер варіанта
+     * Shopify. 0 — усі з SKU або відправлення не до ЄС.
+     */
+    euNoSku: number;
+  } | null;
 }
 
 export interface WaybillPreflight {
@@ -141,6 +152,10 @@ export async function preflightWaybill(ctx: ServiceContext, orderId: string): Pr
           total: request.customs.totalValue,
           items: request.customsItems.length,
           missingHs: request.customsItems.filter((i) => !i.hsCode.trim()).length,
+          euNoSku:
+            adapter?.code === NOVA_POST_CODE && EU_COUNTRY_CODES.has(request.recipient.address.countryCode.toUpperCase())
+              ? request.customsItems.filter((i) => !i.sku?.trim() && Boolean(i.merchantProductId?.trim())).length
+              : 0,
         }
       : null,
   };

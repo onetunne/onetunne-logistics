@@ -100,7 +100,7 @@ function request(): CreateShipmentRequest {
     },
     parcels: [{ packageCode: "m", lengthCm: 35, widthCm: 25, heightCm: 8, actualWeightGrams: 473, volumetricWeightGrams: 1400, chargeableWeightGrams: 1400 }],
     customsItems: [
-      { sku: "SKU-1", description: "Cotton T-shirt", hsCode: "6109100010", countryOfOrigin: "UA", quantity: 2, unitValue: { amount: "24.90", currency: "EUR" }, weightGrams: 150 },
+      { sku: "SKU-1", description: "Cotton T-shirt", hsCode: "6109100010", countryOfOrigin: "UA", quantity: 2, unitValue: { amount: "24.90", currency: "EUR" }, weightGrams: 150, merchantProductId: "SKU-1", manufacturerProductId: "SKU-1" },
     ],
     declaredValue: { amount: "49.80", currency: "EUR" },
     customs: {

@@ -8,6 +8,7 @@ import {
   buildTrackingSnapshots,
   clientOrderMatches,
   convertMoney,
+  describeContents,
   documentFileName,
   looksLikePdf,
   mapCalculationToQuotes,
@@ -16,6 +17,7 @@ import {
   mapUndeliveryReasons,
   NOVA_POST_EVENT_TYPE_MAX,
   NOVA_POST_UNDELIVERY_REASON_MAX,
+  PARCEL_DESCRIPTION_MAX,
   parseNovaPostErrors,
   reportedCostFromCreated,
   type NovaPostShipmentSettings,
@@ -97,6 +99,9 @@ function sampleRequest(overrides: Partial<CreateShipmentRequest> = {}): CreateSh
         weightGrams: 150,
         material: "Cotton",
         materialLocal: "Бавовна",
+        merchantProductId: "SKU-1",
+        manufacturerProductId: "SKU-1",
+        gtin: "4006381333931",
       },
       {
         sku: null,
@@ -107,6 +112,10 @@ function sampleRequest(overrides: Partial<CreateShipmentRequest> = {}): CreateSh
         unitValue: { amount: "15.00", currency: "EUR" },
         weightGrams: 100,
         producerAndModel: null,
+        // Без SKU — номер варіанта Shopify (вигаданий).
+        merchantProductId: "44556677889900",
+        manufacturerProductId: "44556677889900",
+        gtin: null,
       },
     ],
     declaredValue: { amount: "64.80", currency: "EUR" },
@@ -196,6 +205,9 @@ describe("POST /shipments body mapping", () => {
             measurementCode: "pieces",
             amount: 2,
             cost: 24.9,
+            mPid: "SKU-1",
+            nsPid: "SKU-1",
+            sPid: "4006381333931",
           },
           {
             hsCode: "6505003000",
@@ -206,6 +218,8 @@ describe("POST /shipments body mapping", () => {
             measurementCode: "pieces",
             amount: 1,
             cost: 15,
+            mPid: "44556677889900",
+            nsPid: "44556677889900",
           },
         ],
       },
@@ -297,11 +311,19 @@ describe("POST /shipments body mapping", () => {
     expect(body.invoice!.items.reduce((s, i) => s + i.actualWeight, 0)).toBe(1500);
   });
 
-  it("parcel description is a generated summary trimmed to 255 characters", () => {
+  it("parcel description is a generated summary of whole item names within the documented 90 characters", () => {
     const req = sampleRequest();
     req.customsItems = Array.from({ length: 30 }, (_, i) => ({ ...req.customsItems[0]!, description: `Long product description number ${i}` }));
     const body = buildCreateShipmentBody(req, SETTINGS);
-    expect([...body.parcels[0]!.parcelDescription].length).toBe(255);
+    const description = body.parcels[0]!.parcelDescription;
+    expect([...description].length).toBeLessThanOrEqual(PARCEL_DESCRIPTION_MAX);
+    expect(PARCEL_DESCRIPTION_MAX).toBe(90);
+    expect(description).toBe("Long product description number 0, Long product description number 1, etc.");
+    // Вміщується повністю — без змін; одна задовга назва — обрізана до 90 символів.
+    expect(describeContents([{ ...req.customsItems[0]!, description: "Phone holder" }, { ...req.customsItems[0]!, description: "Grips" }])).toBe("Phone holder, Grips");
+    const single = describeContents([{ ...req.customsItems[0]!, description: "Д".repeat(120) }]);
+    expect([...single].length).toBe(90);
+    expect(describeContents([])).toBe("Goods");
   });
 });
 
@@ -477,7 +499,9 @@ describe("POST /shipments validation (never truncates personal data)", () => {
     expect(rejection(() => buildCreateShipmentBody(sampleRequest(), { ...SETTINGS, payerType: "ThirdPerson" })).details[0]!.field).toBe(
       "novaPost.payerContractNumber",
     );
-    expect(rejection(() => buildCreateShipmentBody(sampleRequest({ reference: "R".repeat(51) }), SETTINGS)).details[0]!.carrierCode).toBe("clientOrder");
+    // clientOrder: «Max 30 chars» (OpenAPI maxLength 30 на сторінці «Cross-border shipments from Ukraine»).
+    expect(rejection(() => buildCreateShipmentBody(sampleRequest({ reference: "R".repeat(31) }), SETTINGS)).details[0]!.carrierCode).toBe("clientOrder");
+    expect(buildCreateShipmentBody(sampleRequest({ reference: "R".repeat(30) }), SETTINGS).clientOrder).toHaveLength(30);
     const noPhone = sampleRequest();
     noPhone.recipient = { ...noPhone.recipient, phone: " " };
     expect(rejection(() => buildCreateShipmentBody(noPhone, SETTINGS)).details[0]!.field).toBe("shipping.phone");
@@ -495,6 +519,77 @@ describe("POST /shipments validation (never truncates personal data)", () => {
     req.customs = { ...req.customs!, invoiceDate: "26.11.2026" };
     const err = rejection(() => buildCreateShipmentBody(req, SETTINGS));
     expect(err.details.map((d) => d.carrierCode)).toEqual(["invoice.items.0.cost", "invoice.customerCreatedAt"]);
+  });
+});
+
+describe("EU customs product identifiers (Nova Post checklist, from 1 Nov 2026)", () => {
+  const usRecipient = (req: CreateShipmentRequest) => ({
+    ...req.recipient,
+    address: { countryCode: "US", city: "Austin", postalCode: "73301", province: "TX", address1: "1 Test Ave", address2: null, street: "Test Ave", building: "1" },
+    registrationAddress: null,
+  });
+
+  it("every EU country: mPid/nsPid on each item, sPid only for a real GTIN", () => {
+    for (const country of ["DE", "PL", "IT", "FR", "AT", "IE"]) {
+      const req = sampleRequest();
+      req.recipient = { ...req.recipient, address: { ...req.recipient.address, countryCode: country, province: country === "IE" ? "D" : null } };
+      const items = buildCreateShipmentBody(req, SETTINGS).invoice!.items;
+      expect(items.map((i) => [i.mPid, i.nsPid, i.sPid]), country).toEqual([
+        ["SKU-1", "SKU-1", "4006381333931"],
+        ["44556677889900", "44556677889900", undefined],
+      ]);
+      expect(items[1]).not.toHaveProperty("sPid");
+    }
+  });
+
+  it("missing identifier for a company sender (B2C) → rejected before any request, with a clear field and hint", () => {
+    const req = sampleRequest();
+    req.customsItems = [req.customsItems[0]!, { ...req.customsItems[1]!, merchantProductId: null, manufacturerProductId: "  " }];
+    const err = rejection(() => buildCreateShipmentBody(req, SETTINGS));
+    expect(err.details.map((d) => d.carrierCode)).toEqual(["invoice.items.1.mPid", "invoice.items.1.nsPid"]);
+    expect(err.details[0]!.message).toContain("SKU");
+    // Приватна особа (C2C) з причиною «Selling» — так само обов'язково.
+    const c2cSale = sampleRequest();
+    c2cSale.sender = { ...c2cSale.sender, company: null, taxId: null };
+    c2cSale.customsItems = [{ ...c2cSale.customsItems[0]!, merchantProductId: null, manufacturerProductId: null }];
+    expect(rejection(() => buildCreateShipmentBody(c2cSale, SETTINGS)).details.map((d) => d.carrierCode)).toEqual([
+      "invoice.items.0.mPid",
+      "invoice.items.0.nsPid",
+    ]);
+    // C2C з іншою причиною — поля необов'язкові: без них запит будується, порожні поля не надсилаються.
+    const c2cGift = sampleRequest();
+    c2cGift.sender = { ...c2cGift.sender, company: null, taxId: null };
+    c2cGift.customs = { ...c2cGift.customs!, exportReason: "personal" };
+    c2cGift.customsItems = [{ ...c2cGift.customsItems[0]!, merchantProductId: null, manufacturerProductId: null, gtin: null }];
+    const gift = buildCreateShipmentBody(c2cGift, SETTINGS).invoice!.items[0]!;
+    expect(gift).not.toHaveProperty("mPid");
+    expect(gift).not.toHaveProperty("nsPid");
+    expect(gift).not.toHaveProperty("sPid");
+  });
+
+  it("outside the EU (USA, UK) and EU → EU: identifiers are not sent and not required", () => {
+    for (const build of [
+      (r: CreateShipmentRequest) => ({ ...r, recipient: usRecipient(r) }),
+      (r: CreateShipmentRequest) => ({ ...r, recipient: { ...r.recipient, address: { ...r.recipient.address, countryCode: "GB" }, registrationAddress: null } }),
+      (r: CreateShipmentRequest) => ({ ...r, sender: { ...r.sender, address: { ...r.sender.address, countryCode: "PL" } } }),
+    ]) {
+      const req = build(sampleRequest());
+      req.customsItems = [req.customsItems[0]!, { ...req.customsItems[1]!, merchantProductId: null, manufacturerProductId: null }];
+      const items = buildCreateShipmentBody(req, SETTINGS).invoice!.items;
+      for (const item of items) {
+        expect(item).not.toHaveProperty("mPid");
+        expect(item).not.toHaveProperty("nsPid");
+        expect(item).not.toHaveProperty("sPid");
+      }
+    }
+  });
+
+  it("documented lengths: mPid/nsPid ≤ 50, sPid ≤ 30 → rejected (never truncated)", () => {
+    const req = sampleRequest();
+    req.customsItems = [{ ...req.customsItems[0]!, merchantProductId: "A".repeat(51), manufacturerProductId: "B".repeat(50), gtin: "1".repeat(31) }];
+    const err = rejection(() => buildCreateShipmentBody(req, SETTINGS));
+    expect(err.details.map((d) => d.carrierCode)).toEqual(["invoice.items.0.mPid", "invoice.items.0.sPid"]);
+    expect(err.details.map((d) => d.message).join(" ")).not.toContain("AAAA");
   });
 });
 

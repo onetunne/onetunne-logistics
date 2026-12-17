@@ -2,8 +2,10 @@
 import { describe, expect, it } from "vitest";
 import {
   buildCommercialInvoice,
+  gtinOf,
   invoiceNumberFor,
   kyivDate,
+  shopifyVariantNumber,
   toCustomsDeclaration,
   toCustomsItems,
   transactionUnitValues,
@@ -153,5 +155,69 @@ describe("commercial invoice", () => {
     expect(withSentCustomsData(current, null)).toBe(current);
     expect(withSentCustomsData(current, { customs: null })).toBe(current);
   });
-});
 
+  it("EU customs product identifiers (from 1 Nov 2026): SKU → Shopify variant number → none; GTIN only when valid", () => {
+    const base = { quantity: 1, unitPrice: "10.00", currency: "EUR" };
+    const variant = { weightGrams: 100, hsCode: "61091000", countryOfOrigin: "UA", customsDescription: "T-shirt" };
+    const inv = buildCommercialInvoice({
+      order,
+      settings,
+      issuedAt: new Date("2026-12-17T10:00:00Z"),
+      items: [
+        // SKU варіанта має пріоритет; коректний EAN-13 → GTIN.
+        { ...base, title: "A", sku: "LINE-A", variant: { ...variant, sku: "VAR-A", barcode: " 4006381333931 ", shopifyVariantId: "gid://shopify/ProductVariant/111" } },
+        // Без SKU варіанта — SKU позиції; штрихкод із неправильною контрольною цифрою → без GTIN.
+        { ...base, title: "B", sku: "LINE-B", variant: { ...variant, sku: null, barcode: "4006381333932", shopifyVariantId: "gid://shopify/ProductVariant/222" } },
+        // Без SKU взагалі — номер варіанта Shopify (його теж призначає магазин); внутрішній код складу — не GTIN.
+        { ...base, title: "C", sku: null, variant: { ...variant, sku: "  ", barcode: "BOX-17", shopifyVariantId: "gid://shopify/ProductVariant/44556677889900" } },
+        // Нічого немає (позиція без варіанта) — null, перевізник для ЄС відмовить до запиту.
+        { ...base, title: "D", sku: null, variant: null },
+      ],
+    });
+    expect(inv.lines.map((l) => [l.productId, l.productIdSource, l.gtin])).toEqual([
+      ["VAR-A", "sku", "4006381333931"],
+      ["LINE-B", "sku", null],
+      ["44556677889900", "shopify_variant", null],
+      [null, null, null],
+    ]);
+    expect(toCustomsItems(inv).map((i) => [i.merchantProductId, i.manufacturerProductId, i.gtin])).toEqual([
+      ["VAR-A", "VAR-A", "4006381333931"],
+      ["LINE-B", "LINE-B", null],
+      ["44556677889900", "44556677889900", null],
+      [null, null, null],
+    ]);
+  });
+
+  it("GTIN check digit (GS1) and Shopify variant number helpers", () => {
+    // Вигадані/навчальні коди з правильною контрольною цифрою: EAN-13, UPC-A (12), EAN-8, GTIN-14.
+    for (const valid of ["4006381333931", "036000291452", "73513537", "04006381333931", "9780747558194"]) expect(gtinOf(valid)).toBe(valid);
+    for (const invalid of ["4006381333932", "036000291453", "73513536", "12345", "400638133393A", "0000000000000", "", null, undefined, "978-0747558194"]) {
+      expect(gtinOf(invalid)).toBeNull();
+    }
+    expect(shopifyVariantNumber("gid://shopify/ProductVariant/44556677889900")).toBe("44556677889900");
+    expect(shopifyVariantNumber("44556677889900")).toBe("44556677889900");
+    expect(shopifyVariantNumber("gid://shopify/Product/1")).toBeNull();
+    expect(shopifyVariantNumber(null)).toBeNull();
+  });
+
+  it("print copy keeps the identifiers that were sent; old snapshots without them use the current product data", () => {
+    const items = [
+      {
+        title: "Scooter mirror",
+        sku: null,
+        quantity: 1,
+        unitPrice: "19.99",
+        currency: "EUR",
+        variant: { sku: null, weightGrams: 120, hsCode: "871410", countryOfOrigin: "UA", customsDescription: "Scooter mirror", barcode: "4006381333931", shopifyVariantId: "gid://shopify/ProductVariant/5" },
+      },
+    ];
+    const current = buildCommercialInvoice({ order, items, settings, issuedAt: new Date("2026-12-17T10:00:00Z") });
+    const sentItems = toCustomsItems(current).map((i) => ({ ...i, merchantProductId: "OLD-SKU", manufacturerProductId: "OLD-SKU", sku: "OLD-SKU", gtin: null }));
+    const printed = withSentCustomsData(current, { customs: toCustomsDeclaration(current), customsItems: sentItems });
+    expect(printed.lines[0]).toMatchObject({ productId: "OLD-SKU", productIdSource: "sku", gtin: null });
+    // Знімок до цієї зміни — без ключів ідентифікаторів.
+    const legacy = toCustomsItems(current).map(({ merchantProductId: _m, manufacturerProductId: _n, gtin: _g, ...rest }) => rest);
+    const fromLegacy = withSentCustomsData(current, { customs: toCustomsDeclaration(current), customsItems: legacy });
+    expect(fromLegacy.lines[0]).toMatchObject({ productId: "5", productIdSource: "shopify_variant", gtin: "4006381333931" });
+  });
+});

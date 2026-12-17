@@ -52,7 +52,7 @@ function request(sender: Partial<CreateShipmentRequest["sender"]>): CreateShipme
     },
     parcels: [{ packageCode: "box", lengthCm: 30, widthCm: 20, heightCm: 10, actualWeightGrams: 500, volumetricWeightGrams: 1000, chargeableWeightGrams: 1000 }],
     customsItems: [
-      { sku: "S-1", description: "Mirror cover", hsCode: "87089997", countryOfOrigin: "UA", quantity: 1, unitValue: { amount: "20.00", currency: "EUR" }, weightGrams: 400 },
+      { sku: "S-1", description: "Mirror cover", hsCode: "87089997", countryOfOrigin: "UA", quantity: 1, unitValue: { amount: "20.00", currency: "EUR" }, weightGrams: 400, merchantProductId: "S-1", manufacturerProductId: "S-1" },
     ],
     declaredValue: { amount: "20.00", currency: "EUR" },
     customs: { invoiceNumber: "1001", invoiceDate: "2026-11-26", invoiceType: "commercial", incoterm: "DAP", exportReason: "sale", totalValue: { amount: "20.00", currency: "EUR" } },

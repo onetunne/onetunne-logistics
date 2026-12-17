@@ -128,6 +128,11 @@ tests/            unit + інтеграційні тести (PGlite)
   `rejected` — лише коли перевізник точно відхилив дані. Пошук за `clientOrder` неавторитетний.
 - Митниця: `modules/customs/invoice.ts` (інвойс, митні позиції), `address-parts.ts` (вулиця/будинок — лише однозначно).
   Nova Post: HS 8–10 цифр, вага позицій = вага посилки, адреса реєстрації для DE/SK/HU/FR — лише з налаштування власника.
+  Митниця ЄС з 01.11.2026 (чек-лист Nova Post): `invoice.items[].mPid`/`nsPid` обов'язкові для ввезення в ЄС (B2C або
+  «Selling») — SKU, без нього номер варіанта Shopify (`InvoiceLine.productId`, `CustomsItem.merchantProductId`); `sPid` —
+  лише коректний GTIN (`gtinOf`); поза ЄС не надсилаються. Ліміти схеми «Cross-border shipments from Ukraine»:
+  `clientOrder` ≤ 30 (`referenceFor`, `CARRIER_REFERENCE_MAX_LENGTH`), `parcelDescription` ≤ 90 (`describeContents`).
+  Нове поле запиту — звіряти з OpenAPI цієї сторінки (у `.md` є блок JSON зі схемою).
 - Тарифи Checkout: `modules/rates/*` + `routes/carrier-service.tsx` (CarrierService; запит Shopify не підписаний →
   секретний токен у шляху, маскується в журналах). Підключення до магазину — лише кнопкою власника.
 - Відстеження: `modules/tracking/tracking.server.ts` (завдання `tracking.poll`), статус «Передано перевізнику» — лише за

@@ -140,6 +140,12 @@ export interface NovaPostInvoiceItemBody {
   measurementCode: string;
   amount: number;
   cost: number;
+  /** Митниця ЄС з 01.11.2026 (чек-лист Nova Post): номер товару продавця (C127), до 50 символів. */
+  mPid?: string;
+  /** Номер товару виробника / постачальника (C128), до 50 символів. */
+  nsPid?: string;
+  /** GTIN / EAN (C129), до 30 символів — лише якщо існує. */
+  sPid?: string;
 }
 
 export interface NovaPostInvoiceBody {
@@ -370,11 +376,28 @@ function truncateChars(s: string, max: number): string {
   return chars.length <= max ? s : `${chars.slice(0, max - 1).join("")}…`;
 }
 
-/** Короткий англійський опис вмісту (згенерований нами, не персональні дані — тому його можна скоротити до 255). */
-function describeContents(items: readonly CustomsItem[]): string {
+/** parcels[].parcelDescription: «Constraints: Max 90 chars» (сторінка «Cross-border shipments from Ukraine», OpenAPI maxLength 90). */
+export const PARCEL_DESCRIPTION_MAX = 90;
+
+/**
+ * Короткий англійський опис вмісту (згенерований нами з митних описів, не персональні дані — тому його можна скоротити).
+ * Не довше за 90 символів: повні назви товарів, що вміщуються, і «etc.», якщо решта не вмістилася; одну задовгу назву
+ * обрізаємо. Повний перелік товарів — у митних позиціях інвойсу.
+ */
+export function describeContents(items: readonly CustomsItem[]): string {
   const names = [...new Set(items.map((i) => i.description.trim()).filter(Boolean))];
   // parcelDescription обов'язковий; якщо товарів немає (внутрішнє відправлення без митних даних) — загальний опис.
-  return truncateChars(names.join(", ") || "Goods", 255);
+  if (names.length === 0) return "Goods";
+  const all = names.join(", ");
+  if ([...all].length <= PARCEL_DESCRIPTION_MAX) return all;
+  const suffix = ", etc.";
+  let fitted = "";
+  for (const name of names) {
+    const next = fitted ? `${fitted}, ${name}` : name;
+    if ([...next].length + suffix.length > PARCEL_DESCRIPTION_MAX) break;
+    fitted = next;
+  }
+  return fitted ? `${fitted}${suffix}` : truncateChars(names[0]!, PARCEL_DESCRIPTION_MAX);
 }
 
 function cmToMm(cm: number | null, path: string, problems: RequestProblems): number {
@@ -528,12 +551,29 @@ function hsCode(raw: string | null | undefined, path: string, problems: RequestP
   return digits || undefined;
 }
 
+/**
+ * Ідентифікатори товару для митниці ЄС (чек-лист Nova Post «Changes to EU Customs Clearance Rules for Goods from
+ * November 1, 2026»): для відправлень до країни ЄС поля invoice.items[].mPid і nsPid обов'язкові для B2C (відправник —
+ * компанія) і для C2C з причиною «Selling»; sPid — лише якщо GTIN/EAN існує. Для країн поза ЄС правило не діє —
+ * поля не надсилаються (документація не каже, що вони там допустимі).
+ */
+interface EuProductIdRule {
+  /** Відправлення з-поза ЄС до країни ЄС: поля надсилаються, якщо відомі. */
+  send: boolean;
+  /** mPid і nsPid обов'язкові (немає → відмова до запиту з поясненням). */
+  required: boolean;
+}
+
+const EU_PID_REQUIRED =
+  "EU customs (from 1 November 2026) require the product's item number for shipments to EU countries: set the SKU of this product variant in Shopify";
+
 function buildInvoice(
   req: CreateShipmentRequest,
   customs: CustomsDeclaration,
   totalParcelGrams: number,
   toEu: boolean,
   tenDigitHs: boolean,
+  euPids: EuProductIdRule,
   problems: RequestProblems,
 ): NovaPostInvoiceBody {
   const currency = text(customs.totalValue.currency, "invoice.currency", problems, { required: true, pattern: /^[A-Z]{3}$/ });
@@ -564,6 +604,13 @@ function buildInvoice(
       measurementCode: "pieces",
       amount: item.quantity,
       cost: moneyNumber(item.unitValue.amount, `${path}.cost`, problems),
+      ...(euPids.send
+        ? {
+            mPid: text(item.merchantProductId, `${path}.mPid`, problems, { required: euPids.required, requiredMessage: EU_PID_REQUIRED, max: 50 }),
+            nsPid: text(item.manufacturerProductId, `${path}.nsPid`, problems, { required: euPids.required, requiredMessage: EU_PID_REQUIRED, max: 50 }),
+            sPid: text(item.gtin, `${path}.sPid`, problems, { max: 30 }),
+          }
+        : {}),
     });
   });
 
@@ -620,8 +667,8 @@ export function buildCreateShipmentBody(req: CreateShipmentRequest, settings: No
   const international = senderCountry !== recipientCountry;
   const toEu = EU_COUNTRY_CODES.has(recipientCountry);
 
-  // clientOrder — наш стабільний reference (до 50 символів за документацією).
-  const clientOrder = text(req.reference, "clientOrder", problems, { required: true, max: 50 }) ?? "";
+  // clientOrder — наш стабільний reference: «Max 30 chars» (сторінка «Cross-border shipments from Ukraine», OpenAPI maxLength 30).
+  const clientOrder = text(req.reference, "clientOrder", problems, { required: true, max: 30 }) ?? "";
   const note = text(req.orderNumber, "note", problems, { max: 255 }) ?? "";
 
   if (!["Sender", "Recipient", "ThirdPerson"].includes(settings.payerType)) problems.add("payerType", "unsupported payer type");
@@ -667,7 +714,13 @@ export function buildCreateShipmentBody(req: CreateShipmentRequest, settings: No
   const sender = party(req.sender, "sender", problems, { ioss: iossApplicable(req, toEu, international), emailRequired: international, regionRequired });
   const recipient = party(req.recipient, "recipient", problems, { ioss: false, emailRequired: international, regionRequired });
   const tenDigitHs = HS_CODE_10_DIGIT_COUNTRIES.has(senderCountry) || HS_CODE_10_DIGIT_COUNTRIES.has(recipientCountry);
-  const invoice = international && req.customs ? buildInvoice(req, req.customs, totalParcelGrams, toEu, tenDigitHs, problems) : undefined;
+  // Митниця ЄС: ввезення з-поза ЄС до країни ЄС. B2C (відправник — компанія) — завжди; C2C — коли причина «Selling».
+  const importToEu = international && toEu && !EU_COUNTRY_CODES.has(senderCountry);
+  const euPids: EuProductIdRule = {
+    send: importToEu,
+    required: importToEu && (Boolean(req.sender.company?.trim()) || req.customs?.exportReason === "sale"),
+  };
+  const invoice = international && req.customs ? buildInvoice(req, req.customs, totalParcelGrams, toEu, tenDigitHs, euPids, problems) : undefined;
 
   if (problems.details.length > 0) {
     const summary = problems.details.map((d) => d.message).join("; ");

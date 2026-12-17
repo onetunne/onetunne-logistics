@@ -12,7 +12,7 @@
  * конкретного відділення) — це покаже лише перша реальна накладна з дозволу власника (docs/first-real-waybill.md).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import { orderLineItems, productVariants, shipments } from "~/db/schema";
 import { createCarrierRegistry } from "~/integrations/carriers";
 import { NovaPostAdapter, NOVA_POST_CODE } from "~/integrations/carriers/nova-post/adapter.server";
@@ -160,6 +160,38 @@ describe("Nova Post international waybill — full flow with a simulated API", (
     expect(calls).toHaveLength(0);
   });
 
+  it("EU customs identifiers: without a SKU the Shopify variant number is sent (shown in the preflight); with neither → named, nothing sent", async () => {
+    const db = env.handle.db;
+    const [line] = await db
+      .select({ id: orderLineItems.id, variantId: orderLineItems.variantId, sku: orderLineItems.sku })
+      .from(orderLineItems)
+      .where(eq(orderLineItems.orderId, orderId))
+      .orderBy(asc(orderLineItems.position))
+      .limit(1);
+    const variantId = line!.variantId!;
+    const [variant] = await db.select({ sku: productVariants.sku, gid: productVariants.shopifyVariantId }).from(productVariants).where(eq(productVariants.id, variantId));
+    try {
+      // Ні SKU варіанта, ні SKU позиції — але є варіант Shopify (вигаданий номер).
+      await db.update(orderLineItems).set({ sku: null }).where(eq(orderLineItems.id, line!.id));
+      await db.update(productVariants).set({ sku: null, shopifyVariantId: "gid://shopify/ProductVariant/990000000001" }).where(eq(productVariants.id, variantId));
+      const withVariant = await preflightWaybill(ctx(), orderId);
+      expect(withVariant?.carrierProblems).toEqual([]);
+      expect(withVariant?.summary?.customs?.euNoSku).toBe(1);
+      // Нічого немає — перевізник відмовив би (mPid обов'язковий для ЄС): названо до запиту.
+      await db.update(productVariants).set({ shopifyVariantId: null }).where(eq(productVariants.id, variantId));
+      const none = await preflightWaybill(ctx(), orderId);
+      expect(none?.ready).toBe(false);
+      expect(none?.carrierProblems.map((x) => x.field ?? x.message).join("\n")).toMatch(/invoice\.items\.0\.mPid: .*SKU/);
+      expect(calls).toHaveLength(0);
+    } finally {
+      await db.update(orderLineItems).set({ sku: line!.sku }).where(eq(orderLineItems.id, line!.id));
+      await db.update(productVariants).set({ sku: variant!.sku, shopifyVariantId: variant!.gid }).where(eq(productVariants.id, variantId));
+    }
+    const restored = await preflightWaybill(ctx(), orderId);
+    expect(restored?.ready).toBe(true);
+    expect(restored?.summary?.customs?.euNoSku).toBe(0);
+  });
+
   it("real waybills switched off (no NOVA_POST_SHIPMENTS_ENABLED): «Create waybill» is blocked without a request or a record", async () => {
     const off = novaPostCtx(env, false);
     const r = await createWaybill(off(), orderId);
@@ -215,6 +247,15 @@ describe("Nova Post international waybill — full flow with a simulated API", (
     }
     const itemsTotalMinor = invoice.items.reduce((s, i) => s + Math.round(i.cost * 100), 0);
     expect(itemsTotalMinor).toBe(Math.round(invoice.cost * 100));
+    // Митниця ЄС (з 01.11.2026): номер товару — SKU (і як номер виробника), GTIN — зі штрихкоду варіанта (вигадані демо-коди).
+    const ids = await env.handle.db
+      .select({ sku: productVariants.sku, barcode: productVariants.barcode })
+      .from(orderLineItems)
+      .innerJoin(productVariants, eq(orderLineItems.variantId, productVariants.id))
+      .where(eq(orderLineItems.orderId, orderId))
+      .orderBy(asc(orderLineItems.position));
+    expect(ids.length).toBe(invoice.items.length);
+    expect(invoice.items.map((i) => [i.mPid, i.nsPid, i.sPid])).toEqual(ids.map((v) => [v.sku, v.sku, v.barcode]));
   });
 
   it("a repeated click does not create a second waybill (no second POST)", async () => {
