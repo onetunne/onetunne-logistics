@@ -35,10 +35,39 @@ export function postgresStartupOptions(env: { PGOPTIONS?: string | undefined } =
   return inherited ? `${inherited} ${POSTGRES_JIT_OFF_OPTION}` : POSTGRES_JIT_OFF_OPTION;
 }
 
+/** Мінімальний інтерфейс пулу pg для guardConnectionErrors (тест підставляє власний EventEmitter). */
+export interface ErrorEmittingPool {
+  on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "connect", listener: (client: { on(event: "error", listener: (error: Error) => void): unknown }) => void): unknown;
+}
+
+/**
+ * Обрив з'єднання з PostgreSQL (перезапуск чи обслуговування бази на Render, зміна тарифу бази, мережа) не зупиняє
+ * процес. Без слухача pg видає невловлену подію `error` (з'єднання в пулі — на пулі, видане з пулу між запитами
+ * транзакції — на клієнті), і Node завершує процес разом з усіма запитами й завданнями черги (репетиція 2026-12-17:
+ * pg_terminate_backend → "Unhandled 'error' event", процес зупинився). Зламаний клієнт пул прибирає сам (вільний —
+ * одразу, виданий — при поверненні), наступний запит відкриває нове з'єднання; запит чи транзакція на зламаному
+ * клієнті завершується звичайною помилкою. Журнал — рядок `db.connection_lost` на клієнт: лише тип і код помилки
+ * (без тексту, хоста й назви бази). Слухач пулу — лише щоб подія не стала невловленою (той самий збій уже записано).
+ */
+export function guardConnectionErrors(pool: ErrorEmittingPool): void {
+  pool.on("error", () => {});
+  pool.on("connect", (client) => {
+    // pg може видати кілька подій на один обрив (помилка сервера, потім «Connection terminated») — у журнал перша.
+    let logged = false;
+    client.on("error", (error) => {
+      if (logged) return;
+      logged = true;
+      logger.warn("db.connection_lost", runtimeErrorLogFields(error));
+    });
+  });
+}
+
 /** Робоча база PostgreSQL (DATABASE_URL). */
 export async function openPostgres(connectionString: string, opts: { migrate?: boolean } = {}): Promise<DatabaseHandle> {
   const { Pool } = await import("pg");
   const pool = new Pool({ connectionString, max: 10, options: postgresStartupOptions() });
+  guardConnectionErrors(pool);
   const db = drizzlePg(pool, { schema }) as unknown as Db;
   if (opts.migrate !== false) {
     try {
