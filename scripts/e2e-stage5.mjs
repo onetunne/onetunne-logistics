@@ -183,6 +183,12 @@ async function setPref(context, intent, value) {
 }
 
 /** Натиснути кнопку, що надсилає POST (з діалогом підтвердження або без), і дочекатися оновлення сторінки. */
+/** Повторні й додаткові дії сторінки — у меню «⋯» (<details class="ot-action-menu">): відкрити меню з потрібною дією. */
+async function openMoreActions(page, intent) {
+  const menu = page.locator(`details.ot-action-menu:has(input[name=intent][value=${intent}])`).first();
+  if (!(await menu.evaluate((el) => el.open))) await menu.locator("summary").click();
+}
+
 async function submitPost(page, trigger, { confirm = false } = {}) {
   const post = page.waitForResponse((r) => r.request().method() === "POST", { timeout: ACTION_TIMEOUT }).catch(() => null);
   await trigger.click();
@@ -759,6 +765,7 @@ try {
     await go(p, "/demo/orders");
     const orderHref = await p.getByRole("link", { name: "#1003" }).first().getAttribute("href");
     await go(p, orderHref);
+    await openMoreActions(p, "cancelOrder");
     await submitPost(p, p.locator("form:has(input[name=intent][value=cancelOrder]) button[aria-haspopup=dialog]").first(), { confirm: true });
     ck((await bannerText(p)).includes("Замовлення скасовано"), "order cancelled");
     await go(p, bag);
@@ -771,9 +778,9 @@ try {
   });
 
   await step("settings → Склад: default low-stock threshold re-evaluates alerts", D, p, async (ck) => {
-    await go(p, "/demo/settings");
+    await go(p, "/demo/settings?tab=packaging");
     const form = p.locator("form:has(input[name=intent][value=saveWarehouse])");
-    ck((await form.count()) === 1, "warehouse settings section present (referenced by «Налаштування → Склад»)");
+    ck((await form.count()) === 1, "warehouse settings section present («Налаштування → Коробки та пакування»)");
     if ((await form.count()) === 0) return;
     const original = await form.locator("input[name=lowStockThreshold]").inputValue();
     await form.locator("input[name=lowStockThreshold]").fill("15");
@@ -783,7 +790,7 @@ try {
     await go(p, "/demo/warehouse?status=low");
     let rows = await p.locator("main table tbody tr").allInnerTexts();
     ck(rows.some((r) => r.includes("OT-TR-1025")), `OT-TR-1025 (available ≈10) becomes low with default 15 (${rows.length} low)`);
-    await go(p, "/demo/settings");
+    await go(p, "/demo/settings?tab=packaging");
     await form.locator("input[name=lowStockThreshold]").fill(original);
     await submitPost(p, form.locator("button[type=submit]").last());
     await go(p, "/demo/warehouse?status=low");
@@ -1190,7 +1197,7 @@ try {
     ck(txt.includes("Замовлення запаковано"), `packed (${txt.slice(0, 250)})`);
     ck(/Списано матеріалів/.test(txt), "materials consumed message");
     const page = await mainText(p);
-    ck(page.includes("Запакував") && page.includes("Demo Owner"), "packed-by worker recorded");
+    ck(/(Запакував|Запаковано)[^]*Demo Owner/.test(page), "packed-by worker recorded");
   });
 
   await step("packing #1002: materials consumed once (replayed confirm)", D, p, async (ck) => {
@@ -1934,6 +1941,7 @@ try {
     await go(f, "/demo/orders?q=1001");
     const orderHref = await f.getByRole("link", { name: "#1001" }).first().getAttribute("href");
     await go(f, orderHref);
+    await openMoreActions(f, "cancelOrder");
     await submitPost(f, f.locator("form:has(input[name=intent][value=cancelOrder]) button[aria-haspopup=dialog]").first(), { confirm: true });
     ck((await bannerText(f)).includes("Замовлення скасовано"), `packed #1001 cancelled (${(await bannerText(f)).slice(0, 120)})`);
     await go(f, "/demo/problems");

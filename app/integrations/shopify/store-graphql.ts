@@ -19,7 +19,7 @@ export const METAFIELD_DEFINITIONS_FIRST = 100;
 
 export const SHOP_OVERVIEW_QUERY = `#graphql
   query OtShopOverview($ordersQuery: String!, $paidQuery: String!) {
-    shop { name myshopifyDomain currencyCode primaryDomain { host } }
+    shop { name myshopifyDomain currencyCode ianaTimezone primaryDomain { host } }
     allOrders: ordersCount(query: $ordersQuery, limit: null) { count precision }
     paidOrders: ordersCount(query: $paidQuery, limit: null) { count precision }
     products: productsCount(limit: null) { count precision }
@@ -58,7 +58,8 @@ export interface GqlCount {
 }
 
 export interface GqlShopOverview {
-  shop: { name: string; myshopifyDomain: string; currencyCode: string; primaryDomain: { host: string } | null };
+  /** ianaTimezone — часовий пояс магазину (межа дня в пошуку Shopify «created_at:>=дата»); у старих імітаціях може бракувати. */
+  shop: { name: string; myshopifyDomain: string; currencyCode: string; ianaTimezone?: string | null; primaryDomain: { host: string } | null };
   allOrders: GqlCount | null;
   paidOrders: GqlCount | null;
   products: GqlCount | null;

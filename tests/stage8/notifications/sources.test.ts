@@ -153,12 +153,14 @@ describe("notification sources (demo mode)", () => {
     const fresh = await insertOrder(env, { createdAt: at, placedAt: plus(at, -2 * DAY_MS), items: 3, test: true });
     const imported = await insertOrder(env, { createdAt: at });
     await insertAudit(env, { action: "shopify.order_imported", entityType: "order", entityId: imported.id, details: { status: "paid" }, at });
-    const old = await insertOrder(env, { createdAt: at, placedAt: plus(at, -4 * DAY_MS) });
+    const old = await insertOrder(env, { createdAt: at, placedAt: plus(at, -15 * DAY_MS) });
     const cancelled = await insertOrder(env, { createdAt: at, status: "cancelled" });
+    // Оплата переказом через 5 діб після оформлення: замовлення з'являється в застосунку лише оплаченим — нове.
+    const latePaid = await insertOrder(env, { createdAt: at, placedAt: plus(at, -5 * DAY_MS) });
     await pass(env, "demo", plus(t0, 2 * MIN_MS));
     const rows = await outbox(env, { linkId: ownerLink, kind: "new_order" });
-    expect(rows.map((x) => x.dedupeKey)).toEqual([`new_order:${fresh.id}`]);
-    expect(rows[0]!.payload).toEqual({ orderId: fresh.id, orderNumber: fresh.number, country: "DE", items: 3, test: true });
+    expect(rows.map((x) => x.dedupeKey).sort()).toEqual([`new_order:${fresh.id}`, `new_order:${latePaid.id}`].sort());
+    expect(rows.find((x) => x.dedupeKey === `new_order:${fresh.id}`)!.payload).toEqual({ orderId: fresh.id, orderNumber: fresh.number, country: "DE", items: 3, test: true });
     for (const o of [imported, old, cancelled]) expect(rows.map((x) => x.dedupeKey)).not.toContain(`new_order:${o.id}`);
   });
 

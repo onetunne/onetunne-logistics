@@ -180,12 +180,20 @@ describe("commercial invoice", () => {
       ["44556677889900", "shopify_variant", null],
       [null, null, null],
     ]);
+    // Номер виробника (NS-PID) не вигадується: без підтвердження власника «товари виробляємо самі» — null.
     expect(toCustomsItems(inv).map((i) => [i.merchantProductId, i.manufacturerProductId, i.gtin])).toEqual([
-      ["VAR-A", "VAR-A", "4006381333931"],
-      ["LINE-B", "LINE-B", null],
-      ["44556677889900", "44556677889900", null],
+      ["VAR-A", null, "4006381333931"],
+      ["LINE-B", null, null],
+      ["44556677889900", null, null],
       [null, null, null],
     ]);
+    const confirmed = buildCommercialInvoice({
+      order,
+      settings: { ...settings, customs: { ...settings.customs, manufacturerConfirmed: true } },
+      issuedAt: new Date("2026-12-17T10:00:00Z"),
+      items: [{ ...base, title: "A", sku: "LINE-A", variant: { ...variant, sku: "VAR-A", shopifyVariantId: "gid://shopify/ProductVariant/111" } }],
+    });
+    expect(toCustomsItems(confirmed).map((i) => [i.merchantProductId, i.manufacturerProductId])).toEqual([["VAR-A", "VAR-A"]]);
   });
 
   it("GTIN check digit (GS1) and Shopify variant number helpers", () => {

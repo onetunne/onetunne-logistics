@@ -380,24 +380,31 @@ describe("stage 3 settings: saving sections (owner)", () => {
     expect(await act({ ...fields, senderType: "robot", expectedVersion: String((await load()).shipper.version) })).toMatchObject({ ok: false });
   });
 
-  it("customs: default description and material are saved and trimmed", async () => {
+  it("customs: the deprecated default description/material are not taken from the form; «we manufacture» is a checkbox", async () => {
     const { value, version } = (await load()).customs;
+    // Як браузер: незнятий прапорець не надсилається.
+    const fields = Object.fromEntries(
+      Object.entries(value)
+        .filter(([k]) => k !== "recipientRegistrationAddressConfirmed" && k !== "manufacturerConfirmed")
+        .map(([k, v]) => [k, String(v)]),
+    );
     const r = await act({
-      ...Object.fromEntries(Object.entries(value).filter(([k]) => k !== "recipientRegistrationAddressConfirmed").map(([k, v]) => [k, String(v)])),
+      ...fields,
       intent: "saveCustoms",
       expectedVersion: String(version),
-      defaultDescription: " Tuning parts ",
-      defaultDescriptionLocal: "Тюнінг",
+      defaultDescription: "Tuning parts",
       defaultMaterial: "steel",
-      defaultMaterialLocal: "сталь",
+      manufacturerConfirmed: "on",
     });
     expect(r).toMatchObject({ ok: true });
     expect(await getSetting(await db(), "customs")).toMatchObject({
-      defaultDescription: "Tuning parts",
-      defaultDescriptionLocal: "Тюнінг",
-      defaultMaterial: "steel",
-      defaultMaterialLocal: "сталь",
+      defaultDescription: value.defaultDescription,
+      defaultMaterial: value.defaultMaterial,
+      manufacturerConfirmed: true,
     });
+    const again = (await load()).customs;
+    expect(await act({ ...fields, intent: "saveCustoms", expectedVersion: String(again.version) })).toMatchObject({ ok: true });
+    expect((await getSetting(await db(), "customs")).manufacturerConfirmed).toBe(false);
   });
 
   it("novaPost: ThirdPerson requires a contract; other rules; saves without the carrier registered", async () => {

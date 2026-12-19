@@ -7,6 +7,7 @@ const messages: MessageModule = {
   uk: {
     "settingsTabs.aria": "Категорії налаштувань",
     "settingsTabs.store": "Магазин Shopify",
+    "settingsTabs.readiness": "Готовність до запуску",
     "settingsTabs.sender": "Дані відправника",
     "settingsTabs.carriers": "Nova Poshta та перевізники",
     "settingsTabs.packaging": "Коробки та пакування",
@@ -113,6 +114,7 @@ const messages: MessageModule = {
   en: {
     "settingsTabs.aria": "Settings categories",
     "settingsTabs.store": "Shopify store",
+    "settingsTabs.readiness": "Launch readiness",
     "settingsTabs.sender": "Sender details",
     "settingsTabs.carriers": "Nova Poshta & carriers",
     "settingsTabs.packaging": "Boxes & packaging",

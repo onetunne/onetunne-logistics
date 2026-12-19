@@ -28,7 +28,7 @@ import { PICKING_CARD_LIMITS, PICKING_CARD_PAYLOAD, type PICKING_NOTE_CODES, typ
 import type { NotificationEvent, ScanResult, ScanWindow } from "./sources.server";
 
 /** Те саме, що NEW_ORDER_MAX_AGE_MS / SOURCE_BOUNDARY_LIMIT у sources.server.ts (без імпорту значень — без циклу). */
-export const PICKING_NEW_ORDER_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
+export const PICKING_NEW_ORDER_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 export const PICKING_BOUNDARY_LIMIT = 10_000;
 
 /** Статуси замовлення, для яких нове замовлення отримує картку (до накладної й черга пакування з накладною). */
@@ -74,6 +74,12 @@ export function pickingNoteCodes(card: Pick<PickingCard, "priority" | "hasCustom
  * Картка комплектації → payload picking_card (сувора схема). null — немає позицій до збору або дані не проходять схему
  * (у журнал — лише вид, без даних).
  */
+/** Позиції, що не вмістились у картку: кількість позицій і штук (поля лише коли щось відкинуто). */
+function omittedOf(rest: PickingCard["items"]): { omittedLines?: number; omittedUnits?: number } {
+  if (rest.length === 0) return {};
+  return { omittedLines: Math.min(rest.length, 10_000), omittedUnits: Math.min(rest.reduce((s, i) => s + clampQty(i.quantity), 0), 1_000_000) };
+}
+
 export function pickingCardPayload(card: PickingCard): PickingCardPayload | null {
   if (card.items.length === 0) return null;
   const country = card.country && /^[A-Z]{2}$/.test(card.country) ? card.country : null;
@@ -95,6 +101,7 @@ export function pickingCardPayload(card: PickingCard): PickingCardPayload | null
     box: card.box ? { name: clipCatalogText(card.box.name, PICKING_CARD_LIMITS.text) ?? clipCatalogText(card.box.code, 40) ?? "—", code: clipCatalogText(card.box.code, 40) } : null,
     notes: pickingNoteCodes(card),
     test: card.test,
+    ...omittedOf(card.items.slice(PICKING_CARD_LIMITS.items)),
   };
   const parsed = PICKING_CARD_PAYLOAD.safeParse(draft);
   if (!parsed.success) {

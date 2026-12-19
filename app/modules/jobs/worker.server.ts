@@ -60,6 +60,9 @@ export function isRetryable(error: unknown): boolean {
   return true;
 }
 
+/** jobs.last_error завдання, яке після вичерпання спроб знову лишилося незавершеним (процес загинув). */
+export const JOB_ABANDONED_ERROR = "job.abandoned: the process stopped during the last attempt";
+
 export interface RunJobsOptions {
   workerId?: string;
   limit?: number;
@@ -75,10 +78,23 @@ export interface RunJobsOptions {
   onJob?: (job: JobRow | null) => void;
 }
 
+/**
+ * Завдання, що виконується довше за це (мс), записується в журнал `job.long_running` (тип і хвилини; далі — раз на такий
+ * самий проміжок). Діагностика зависання: поки завдання не завершилось, наступні в черзі чекають (аудит стабільності).
+ */
+export const JOB_LONG_RUNNING_MS = 15 * 60_000;
+
 /** Пульс виконуваного завдання: доки обробник працює (і під час зупинки процесу), locked_at оновлюється. */
 function startHeartbeat(db: Db, job: JobRow, now: () => Date, everyMs: number): () => void {
   let busy = false;
+  const startedMs = now().getTime();
+  let nextLongRunningMs = startedMs + JOB_LONG_RUNNING_MS;
   const timer = setInterval(() => {
+    const nowMs = now().getTime();
+    if (nowMs >= nextLongRunningMs) {
+      nextLongRunningMs = nowMs + JOB_LONG_RUNNING_MS;
+      logger.warn("job.long_running", { type: job.type, minutes: Math.floor((nowMs - startedMs) / 60_000) });
+    }
     if (busy) return;
     busy = true;
     heartbeatJob(db, job, now())
@@ -110,6 +126,14 @@ export async function runJobsOnce(db: Db, handlers: JobHandlers, opts: RunJobsOp
       // Недосяжно (захоплюються лише типи з обробником) — повернути без витрати спроби.
       await releaseJob(db, job);
       break;
+    }
+    if (job.attempts > job.maxAttempts) {
+      // Повторно захоплене покинуте завдання (процес загинув під час виконання), а спроби вже вичерпано: не запускати
+      // знову — завдання, яке «вбиває» процес (напр. брак пам'яті), інакше перезапускало б сервіс безкінечно.
+      const outcome = await failJob(db, job, JOB_ABANDONED_ERROR, false);
+      logger.warn("job.abandoned", { type: job.type, attempts: job.attempts, outcome });
+      if (outcome === "dead") await handler.onDead?.(job, JOB_ABANDONED_ERROR).catch(() => undefined);
+      continue;
     }
     opts.onJob?.(job);
     const stopBeat = opts.heartbeatMs ? startHeartbeat(db, job, clock, opts.heartbeatMs) : null;

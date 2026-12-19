@@ -75,7 +75,7 @@ export function pickingNoteText(t: TFunction, code: NoteCode): string {
 }
 
 export function renderPickingCard(t: TFunction, locale: Locale, p: PickingCardPayload): RenderedNotification {
-  const units = p.items.reduce((s, i) => s + i.quantity, 0);
+  const units = p.items.reduce((s, i) => s + i.quantity, 0) + (p.omittedUnits ?? 0);
   const lines: string[] = [bold(t("bot.picking.card.title", { order: p.orderNumber }))];
   if (p.country) lines.push(`${esc(t("bot.picking.card.country"))}: ${bold(localizeCountry(p.country, locale))}`);
   for (const code of PRIORITY_NOTES) if (p.notes.includes(code)) lines.push(esc(pickingNoteText(t, code)));
@@ -83,6 +83,10 @@ export function renderPickingCard(t: TFunction, locale: Locale, p: PickingCardPa
 
   lines.push("", bold(t("bot.picking.card.items", { count: units })));
   p.items.forEach((item, i) => lines.push(pickingItemLine(t, item, i)));
+  if (p.omittedLines) lines.push(esc(t("bot.picking.card.moreItems", { count: p.omittedLines })));
+  // Фото — лише перші PICKING_CARD_LIMITS.photos позицій з фото (межа альбому Telegram): решта — у застосунку.
+  const withPhoto = p.items.filter((i) => typeof i.imageUrl === "string" && i.imageUrl.length > 0).length;
+  if (withPhoto > PICKING_CARD_LIMITS.photos) lines.push(esc(t("bot.picking.card.morePhotos", { shown: PICKING_CARD_LIMITS.photos, count: withPhoto })));
 
   if (p.kit.length > 0) {
     lines.push("", bold(t("bot.picking.card.kit")));

@@ -43,7 +43,7 @@ const HOUR_MS = 60 * 60 * 1000;
 /**
  * «Нові» — отримані застосунком за останні 24 год (orders.created_at) за ТИМ САМИМ правилом, що сповіщення «Нове
  * замовлення» (notifications/sources.server.ts, scanOrders; фінальний огляд, C6): без скасованих, без імпорту старих
- * замовлень (аудит shopify.order_imported) і без оформлених понад NEW_ORDER_MAX_AGE_MS (3 доби) до появи в застосунку.
+ * замовлень (аудит shopify.order_imported) і без оформлених понад NEW_ORDER_MAX_AGE_MS (14 діб) до появи в застосунку.
  */
 export const NEWEST_WINDOW_MS = 24 * HOUR_MS;
 /** «Чекають накладної» — оплачені / очікують перевірки / потребують виправлення (VALIDATABLE_STATUSES). */

@@ -46,6 +46,7 @@ app/
     commands/ bulk-operations/ knowledge-base/  етап 7: командний шар Sidekick/Telegram, масові операції, довідка («Етап 7»)
     messenger/    етап 8: ядро бота (канал-незалежне: прив'язка, права, підтвердження, журнал, екрани, сповіщення, розбір фраз)
     telegram/     етап 8: вебхук і транспорт Telegram, підключення бота («Етап 8»)
+    launch-readiness/ 2026-12-19: «Готовність до запуску» — що власнику залишилося заповнити (лише читання)
   integrations/   адаптери зовнішніх API за інтерфейсами
     carriers/     CarrierAdapter + тестовий перевізник (sandbox) + заглушка Nova Global
     shopify/      ShopifyGateway (демо-шлюз нічого не надсилає; робочий — етап 2)
@@ -390,6 +391,28 @@ tests/            unit + інтеграційні тести (PGlite)
   `tests/ops/monitoring/{owner-alerts-routing,tracking-outage-delays}`, `tests/stage8/{telegram/photos,notifications/delivery,core/reprocess}`,
   `tests/backup/*`, `tests/pages/{settings-confidential,dashboard-tracking-outage}` (PGlite і PostgreSQL).
 - Нічого з етапу 8 не перевірено на справжньому Telegram, Render, Shopify, Nova Post чи основному магазині.
+
+## Технічне завершення перед запуском (2026-12-19)
+- Стан і наступний крок — `DEVELOPMENT_CHECKPOINT.md` §0; кроки власника — `docs/launch-plan.md` §8. Коміти — з префіксом
+  `[skip render]` (інакше автодеплой робочого сервера); «Save, rebuild and deploy» у Render теж розгортає останній коміт гілки.
+- **Лише справжні дані в накладній** (`modules/shipments/real-data.ts`): для `carrier.mode === "live"` накладна не створюється
+  з підстановкою (`SUBSTITUTE_DATA_CODES`: шаблонна упаковка, коробка без розмірів, невідома тара при розрахунковій вазі,
+  митний опис відсутній, номер виробника ЄС без `customs.manufacturerConfirmed`). Одна функція — createWaybill (до `creating`),
+  переоформлення (до скасування), preflight. НІКОЛИ не повертати значень «за замовчуванням» для митних даних, матеріалу чи
+  упаковки (`DEPRECATED_CUSTOMS_FIELDS`); нова підстановка → новий код + переклад + тест. Тести з живим перевізником —
+  хелпер `tests/helpers/real-waybill-data.ts`.
+- **«Налаштування → Готовність до запуску»** (`modules/launch-readiness/`, `components/launch-readiness.tsx`): лише власник,
+  лише читання (без запитів до Shopify / Nova Post), без номера договору й ПД. Нове налаштування, яке заповнює власник →
+  пункт у `READINESS_CHECKS` + тексти uk/en для кожного стану (тест `tests/pages/launch-readiness.test.ts`).
+- Синхронізація: пропущені замовлення — у `finance.reconcile` (`MISSED_ORDER_RECOVERY_DAYS = 14`); проблеми перевірки даних
+  відправленого замовлення закриває система (`problems/shipped-orders.server.ts`); тестові замовлення не автоматизуються;
+  завершені завдання черги видаляються через 30 днів (`jobs/retention.server.ts`).
+- Стабільність: `postgresPoolOptions` (пул 10, keepalive, тайм-аут з'єднання 30 с), `SHOPIFY_GRAPHQL_TIMEOUT_MS = 60 000`,
+  `offlineSessionError`, `job.long_running` (15 хв), `JOB_ABANDONED_ERROR` (покинуте завдання з вичерпаними спробами не
+  перезапускається).
+- Склад і Telegram: «Зібрано» / «Запаковано» — лише без відкритого «Немає товару» (`assertNoOpenMissingItem`);
+  `PACKING_ALERT_CODES` (скасування після пакування — одразу власнику); «нове замовлення» для карток і сповіщень — до 14 днів
+  від оформлення (`NEW_ORDER_MAX_AGE_MS`).
 
 ## Нотатки для наступних етапів
 - Етап 2: Dev Dashboard → Custom Distribution, `shopify app config link`, мінімальні scopes (план у `shopify.app.toml`),

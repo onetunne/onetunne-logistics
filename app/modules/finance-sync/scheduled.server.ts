@@ -29,6 +29,7 @@ import { loadFinanceSettings } from "~/modules/finance/core/settings.server";
 import { ensureFinanceState, getDefaultStore, updateFinanceState } from "~/modules/finance/core/store.server";
 import { FINANCE_JOB, FINANCE_JOB_TIMING, financeJobDedupe } from "~/modules/finance/jobs";
 import { enqueueJob } from "~/modules/jobs/queue.server";
+import { JOB, orderSyncDedupeKey } from "~/modules/shopify-sync/jobs";
 import { currentShop } from "~/modules/shopify-sync/sync.server";
 import { backfillCandidates } from "./backfill-status.server";
 import { markOrderUnreadable } from "./facts.server";
@@ -68,12 +69,25 @@ export interface ReconcileOutcome {
   pages: number;
   seen: number;
   queued: number;
+  /** Поставлено shopify.sync_order (пропущене / застаріле замовлення). */
+  orderSyncs: number;
   done: boolean;
 }
+
+/** Пропущене замовлення, створене не раніше стількох днів тому, відновлюється як нове (live). */
+export const MISSED_ORDER_RECOVERY_DAYS = 14;
+/** Інтервал між відновлювальними shopify.sync_order одного проходу (у межах бюджету балів Admin API). */
+export const ORDER_RECOVERY_SPACING_MS = 2_000;
 
 /**
  * Один запуск звірки (≤ reconcileMaxPages сторінок). Ставить finance.sync_order для збережених замовлень із застарілими
  * фактами; завершений прохід зсуває водяний знак на свій старт.
+ *
+ * Той самий прохід відновлює ЗАМОВЛЕННЯ після пропущених webhooks (застосунок або база були недоступні довше, ніж
+ * Shopify повторює доставку; завдання синхронізації замовлення загинуло): shopify.sync_order (mode live, dedupe
+ * order:<gid>) для замовлення, якого немає в застосунку і яке створено не раніше ніж MISSED_ORDER_RECOVERY_DAYS тому
+ * (старіші — поза обліком застосунку: не з'являються лише через зміну в Shopify), і для збереженого замовлення, чиї дані
+ * старші за Shopify (orders.shopify_updated_at < updatedAt). Неоплачене замовлення обробник не зберігає. Лише читання Shopify.
  */
 export async function runFinanceReconcile(deps: { db: Db; admin: AdminGraphql; now?: () => Date }, payload: ReconcilePayload): Promise<ReconcileOutcome> {
   const now = deps.now?.() ?? new Date();
@@ -87,25 +101,44 @@ export async function runFinanceReconcile(deps: { db: Db; admin: AdminGraphql; n
   const query = payload.query ?? updatedSinceQuery(since);
   const settings = await loadFinanceSettings(db);
   let after = payload.after;
-  const out: ReconcileOutcome = { pages: 0, seen: 0, queued: 0, done: false };
+  const out: ReconcileOutcome = { pages: 0, seen: 0, queued: 0, orderSyncs: 0, done: false };
+  const recoverSince = now.getTime() - MISSED_ORDER_RECOVERY_DAYS * 24 * 60 * 60 * 1000;
   while (out.pages < FINANCE_JOB_TIMING.reconcileMaxPages) {
     const data: GqlOrdersUpdatedSince = await deps.admin<GqlOrdersUpdatedSince>(ORDERS_UPDATED_SINCE_QUERY, { query, after });
     out.pages++;
     const nodes = (data.orders?.nodes ?? []).filter((n) => typeof n?.id === "string" && typeof n.updatedAt === "string");
     out.seen += nodes.length;
-    const candidates = nodes.filter((n) => settings.includeTestOrders || n.test !== true);
-    if (candidates.length > 0) {
+    if (nodes.length > 0) {
       const rows = await db
-        .select({ gid: orders.shopifyOrderId, factsAt: orderShopifyFinance.shopifyUpdatedAt, hasFacts: orderShopifyFinance.orderId })
+        .select({
+          gid: orders.shopifyOrderId,
+          orderAt: orders.shopifyUpdatedAt,
+          factsAt: orderShopifyFinance.shopifyUpdatedAt,
+          hasFacts: orderShopifyFinance.orderId,
+        })
         .from(orders)
         .leftJoin(orderShopifyFinance, eq(orderShopifyFinance.orderId, orders.id))
         .where(
           inArray(
             orders.shopifyOrderId,
-            candidates.map((n) => n.id),
+            nodes.map((n) => n.id),
           ),
         );
       const byGid = new Map(rows.map((r) => [r.gid!, r]));
+      // Замовлення (пропущені webhooks) — усі вузли, тестові теж (їх так само приймає webhook).
+      for (const n of nodes) {
+        const r = byGid.get(n.id);
+        const updatedAt = Date.parse(n.updatedAt);
+        const createdAt = typeof n.createdAt === "string" ? Date.parse(n.createdAt) : Number.NaN;
+        const missing = !r && Number.isFinite(createdAt) && createdAt >= recoverSince;
+        const behind = Boolean(r) && Number.isFinite(updatedAt) && (!r!.orderAt || r!.orderAt.getTime() < updatedAt);
+        if (!missing && !behind) continue;
+        const runAt = new Date(now.getTime() + out.orderSyncs * ORDER_RECOVERY_SPACING_MS);
+        if (await enqueueJob(db, JOB.syncOrder, { shop: payload.shop, orderGid: n.id, mode: "live" }, { dedupeKey: orderSyncDedupeKey(n.id), runAt })) {
+          out.orderSyncs++;
+        }
+      }
+      const candidates = nodes.filter((n) => settings.includeTestOrders || n.test !== true);
       for (const n of candidates) {
         const r = byGid.get(n.id);
         if (!r) continue; // не збережене (неоплачене) — фінансів немає

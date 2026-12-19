@@ -13,6 +13,8 @@
  *   додатково гарантує частковий унікальний індекс і блокування рядка замовлення в createWaybill.
  * - Нова накладна проходить свіжу перевірку даних; якщо її створення заблоковано або завершилося помилкою — результат
  *   прямо каже, що стару накладну СКАСОВАНО і що саме блокує нову (ніколи не загальна помилка).
+ * - Для справжнього перевізника нова накладна має містити лише справжні дані (real-data.ts: коробка з габаритами, відома
+ *   тара або зважена посилка, власні митні описи, підтверджений номер виробника для ЄС) — інакше not_started.
  * - Етап 5: Shopify змінив позиції, а застосунок їх ще не застосував (orders.shopify_lines_pending_at), або замовлення
  *   вже виконане (частково) в Shopify → not_started: нова накладна була б зі старими позиціями / повторним
  *   відправленням. Шлях для змінених позицій — «Скасувати накладну» (застосунок перечитає замовлення з Shopify),
@@ -38,9 +40,11 @@ import { getSettings } from "~/modules/settings/settings.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import { validateOrder } from "~/modules/validation";
 import type { ServiceContext } from "~/server/types";
+import { requiresRealData, substituteDataParams, substituteDataProblems } from "./real-data";
 import {
   cancelWaybillDetailed,
   createWaybill,
+  dryRunShipmentRequest,
   findActiveShipment,
   isManualLink,
   type BlockedReason,
@@ -71,7 +75,13 @@ export type ReissueResult =
       kind: "not_started";
       reason: Extract<
         BlockedReason,
-        "no_carrier" | "carrier_not_configured" | "shipper_incomplete" | "validation" | "shopify_lines_pending" | "fulfilled_in_shopify"
+        | "no_carrier"
+        | "carrier_not_configured"
+        | "shipper_incomplete"
+        | "validation"
+        | "shopify_lines_pending"
+        | "fulfilled_in_shopify"
+        | "substitute_data"
       >;
       params?: Record<string, string | number>;
     }
@@ -139,6 +149,11 @@ export async function reissueWaybill(ctx: ServiceContext, shipmentId: string, op
   if (check.blocking) {
     const codes = [...new Set(check.issues.filter((i) => i.severity === "error").map((i) => i.code))].slice(0, 10);
     return { kind: "not_started", reason: "validation", params: { issues: codes.join(",") } };
+  }
+  // «Лише справжні дані» (real-data.ts): той самий запит, який побудує createWaybill. Нову не створити — стару не скасовуємо.
+  if (requiresRealData(carrier)) {
+    const substitutes = substituteDataProblems(await dryRunShipmentRequest(ctx.db, order, items, settings, ctx.now()));
+    if (substitutes.length > 0) return { kind: "not_started", reason: "substitute_data", params: substituteDataParams(substitutes) };
   }
 
   // 1) Скасування у перевізника (ручна прив'язка — лише локально). Відмова → помилка, нічого не змінено.

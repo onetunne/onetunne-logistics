@@ -69,7 +69,7 @@ const TAB_STATUSES = [
 
 /** Причини, через які накладну не створено з вини налаштувань (а не самого замовлення). */
 const SETUP_REASONS: ReadonlySet<string> = new Set(["shipper_incomplete", "no_carrier", "carrier_not_configured"]);
-const NOT_ELIGIBLE_REASONS: ReadonlySet<string> = new Set(["status", "validation", "automation_paused"]);
+const NOT_ELIGIBLE_REASONS: ReadonlySet<string> = new Set(["status", "validation", "automation_paused", "shopify_lines_pending", "fulfilled_in_shopify"]);
 
 interface OrderFilters {
   status: OrderStatus | null;
@@ -185,7 +185,7 @@ function summarizeValidation(result: BulkResult<ValidationSummary>): ActionResul
 }
 
 function summarizeWaybills(summary: BulkWaybillSummary, testCarrier: boolean): ActionResult {
-  const n = { created: 0, existing: 0, notEligible: 0, setup: 0, inProgress: 0, rejected: 0, notCreated: 0, unknown: 0, errors: 0 };
+  const n = { created: 0, existing: 0, notEligible: 0, setup: 0, realData: 0, inProgress: 0, rejected: 0, notCreated: 0, unknown: 0, errors: 0 };
   for (const r of summary.results) {
     switch (r.result) {
       case "created":
@@ -206,6 +206,7 @@ function summarizeWaybills(summary: BulkWaybillSummary, testCarrier: boolean): A
         break;
       case "blocked":
         if (r.reason === "in_progress") n.inProgress += 1;
+        else if (r.reason === "substitute_data") n.realData += 1;
         else if (r.reason && SETUP_REASONS.has(r.reason)) n.setup += 1;
         else if (r.reason && NOT_ELIGIBLE_REASONS.has(r.reason)) n.notEligible += 1;
         else n.errors += 1;
@@ -217,6 +218,7 @@ function summarizeWaybills(summary: BulkWaybillSummary, testCarrier: boolean): A
   if (testCarrier && n.created > 0) extra.push("orders.bulk.waybills.testCreated");
   if (n.notEligible > 0) extra.push("orders.bulk.waybills.notEligible");
   if (n.setup > 0) extra.push("orders.bulk.waybills.setup");
+  if (n.realData > 0) extra.push("orders.bulk.waybills.realData");
   if (n.inProgress > 0) extra.push("orders.bulk.waybills.inProgress");
   if (n.rejected > 0) extra.push("orders.bulk.waybills.rejected");
   if (n.notCreated > 0) extra.push("orders.bulk.waybills.notCreated");

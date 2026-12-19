@@ -17,6 +17,7 @@ import { isReissuable, reissueWaybill } from "~/modules/shipments/reissue.server
 import { cancelWaybill, createWaybill, linkWaybillManually } from "~/modules/shipments/waybill.server";
 import type { ServiceContext } from "~/server/types";
 import { createTestEnv, OWNER, STAFF, type TestEnv } from "../helpers";
+import { giveRealWaybillData } from "../helpers/real-waybill-data";
 
 class StubCarrier implements CarrierAdapter {
   readonly code = "stub4";
@@ -75,6 +76,8 @@ afterAll(async () => {
 async function withWaybill(number: string, c: ServiceContext = ctx) {
   const id = await env.orderId(number);
   await validateOrderById(c, id);
+  // Справжній перевізник (StubCarrier, mode "live") — лише справжні дані: коробка з габаритами й тарою, номер виробника.
+  await giveRealWaybillData(env, id);
   const r = await createWaybill(c, id);
   if (r.kind !== "created") throw new Error(`waybill for ${number}: ${r.kind}`);
   return { id, shipment: r.shipment };
@@ -340,6 +343,7 @@ describe("reissueWaybill: blocked steps", () => {
   it("a manually linked waybill is cancelled only locally, then a new API waybill is created", async () => {
     const id = await env.orderId("#1009");
     await validateOrderById(stubCtx, id);
+    await giveRealWaybillData(env, id);
     const linked = await linkWaybillManually(stubCtx, id, "MAN-4000001");
     if (linked.kind !== "created") throw new Error(linked.kind);
     stub.cancelCalls = [];

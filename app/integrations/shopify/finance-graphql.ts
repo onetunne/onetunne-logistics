@@ -166,7 +166,7 @@ export const ORDERS_UPDATED_SINCE_QUERY = `#graphql
   query OtOrdersUpdatedSince($query: String!, $after: String) {
     orders(first: ${FINANCE_RECONCILE_PAGE}, after: $after, sortKey: UPDATED_AT, query: $query) {
       pageInfo { hasNextPage endCursor }
-      nodes { id updatedAt test }
+      nodes { id createdAt updatedAt test }
     }
   }`;
 
@@ -306,7 +306,11 @@ export interface GqlOrderRefunds {
 }
 
 export interface GqlOrdersUpdatedSince {
-  orders: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: Array<{ id: string; updatedAt: string; test: boolean }> };
+  orders: {
+    pageInfo: { hasNextPage: boolean; endCursor: string | null };
+    /** createdAt — для відновлення пропущених замовлень (finance-sync/scheduled.server.ts); може бути відсутнім у старих імітаціях. */
+    nodes: Array<{ id: string; createdAt?: string; updatedAt: string; test: boolean }>;
+  };
 }
 
 /** Рядок пошуку для OtOrdersUpdatedSince (ISO-час без мілісекунд). */

@@ -4,7 +4,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { issues, orderLineItems, orders, shipmentEvents, shipments } from "~/db/schema";
+import { auditLog, issues, orderLineItems, orders, shipmentEvents, shipments } from "~/db/schema";
 import { createCarrierRegistry } from "~/integrations/carriers";
 import {
   CarrierError,
@@ -26,6 +26,7 @@ import {
   referenceFor,
 } from "~/modules/shipments/waybill.server";
 import { loadOrderInvoice } from "~/modules/shipments/documents.server";
+import { packPicking, pickingMaterialsPlan, takePicking } from "~/modules/packing/picking.server";
 import { getSetting, updateSetting } from "~/modules/settings/settings.server";
 import type { ServiceContext } from "~/server/types";
 import { createTestEnv, OWNER, type TestEnv } from "../helpers";
@@ -303,5 +304,25 @@ describe("in-flight and cancellation guards", () => {
     await expect(cancelWaybill(ctx, r.shipment.id)).rejects.toMatchObject({ code: "waybill.notCancellable" });
     const [o] = await ctx.db.select().from(orders).where(eq(orders.id, id));
     expect(o?.status).toBe("awaiting_review");
+  });
+});
+
+describe("manual link after packing", () => {
+  it("an order packed before the waybill moves to «Запаковано» as soon as the waybill is linked by hand (as after creation)", async () => {
+    const id = await readyOrder("#1009");
+    expect((await loadOrderRow(ctx.db, id)).status).toBe("awaiting_review");
+    await takePicking(ctx, id);
+    const plan = await pickingMaterialsPlan(ctx.db, id);
+    expect((await packPicking(ctx, id, { expectedMaterials: plan.key })).kind).toBe("packed");
+    expect((await loadOrderRow(ctx.db, id)).status).toBe("awaiting_review");
+    const linked = await linkWaybillManually(ctx, id, "MAN-7000001");
+    expect(linked.kind).toBe("created");
+    expect((await loadOrderRow(ctx.db, id)).status).toBe("packed");
+    const advanced = await ctx.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.entityId, id), eq(auditLog.action, "packing.advanced_after_waybill")));
+    expect(advanced).toHaveLength(1);
+    expect(advanced[0]!.actorId).toBe(OWNER.id);
   });
 });

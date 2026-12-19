@@ -183,6 +183,38 @@ describe("owner alerts: delivery problems and integration outages, one route per
     expect(await outbox(env, { linkId: staffLink })).toEqual([]);
   });
 
+  it("an order cancelled after packing → the owner is alerted at once (any priority, monitoring off); staff are not", async () => {
+    // Аудит Telegram перед запуском: раніше лише в центрі проблем — запакована посилка скасованого замовлення могла поїхати.
+    await setMonitoring(env, { enabled: false });
+    const order = await insertOrder(env, { createdAt: at(T0, -DAY), status: "cancelled" });
+    const [issue] = await env.handle.db
+      .insert(issues)
+      .values({
+        orderId: order.id,
+        code: "ORDER_CANCELLED_AFTER_PACKING",
+        severity: "warning",
+        params: { packingId: "00000000-0000-4000-8000-000000000001", previousStatus: "packed", materialsConsumed: 1 },
+        fingerprint: `${order.id}:ORDER_CANCELLED_AFTER_PACKING:`,
+        createdAt: at(T0, MIN),
+        updatedAt: at(T0, MIN),
+      })
+      .returning();
+    expect((await pass(env, "demo", at(T0, 2 * MIN), SOURCES)).enqueued.monitoring).toBe(1);
+    const rows = await ownerRows("problem_alert");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.payload).toMatchObject({ issueId: issue!.id, code: "ORDER_CANCELLED_AFTER_PACKING", orderId: order.id, change: "new" });
+    expect(await outbox(env, { linkId: staffLink })).toEqual([]);
+    // Без дубля в наступному проході.
+    expect((await pass(env, "demo", at(T0, 3 * MIN), SOURCES)).enqueued.monitoring).toBe(0);
+
+    const transport = new RecordingTransport();
+    await send(env, "demo", at(T0, 4 * MIN), transport);
+    const [msg] = messagesTo(transport, OWNER_CHAT);
+    expect(msg!.html).toContain("Скасовано після пакування");
+    expect(msg!.html).toContain(order.number);
+    for (const v of Object.values(FICTIONAL_PII)) if (typeof v === "string" && v.length > 3) expect(msg!.html).not.toContain(v);
+  });
+
   it("parcel returned by tracking: the owner with alerts gets it ONCE (PARCEL_RETURNED alert, no parcel_returned); staff get parcel_returned; a manual «returned» without the problem reaches both", async () => {
     const RET = { sources: ["returns", "monitoring"] as const };
     // Перший прохід із джерелом «returns» лише ставить його курсор.

@@ -228,6 +228,33 @@ describe("finance.reconcile (§16.3)", () => {
     expect(await osfOf(env.db, testId)).toBeUndefined();
   });
 
+  it("also recovers orders after missed webhooks: a stored order behind Shopify and a recently created missing order → shopify.sync_order (live)", async () => {
+    const started = new Date("2026-12-10T12:00:00Z");
+    await env.db.update(financeState).set({ reconcileWatermark: new Date("2026-12-09T00:00:00Z") });
+    // Збережене замовлення: дані застосунку старші за Shopify (пропущено orders/updated).
+    const behindId = await env.createOrder(9330, { updatedAt: "2026-12-01T10:00:00Z" });
+    env.store.set(gid(9330), { finance: financeNode(gid(9330), { updatedAt: "2026-12-09T10:00:00Z", createdAt: "2026-12-01T09:00:00Z" }), agreements: [], refunds: [] });
+    // Збережене й актуальне — не ставиться.
+    const currentId = await env.createOrder(9331, { updatedAt: "2026-12-09T11:00:00Z" });
+    env.store.set(gid(9331), { finance: financeNode(gid(9331), { updatedAt: "2026-12-09T11:00:00Z", createdAt: "2026-12-01T09:00:00Z" }), agreements: [], refunds: [] });
+    // Немає в застосунку: створене 3 дні тому (пропущено orders/create) — ставиться; створене 2 місяці тому — ні.
+    env.store.set(gid(9332), { finance: financeNode(gid(9332), { updatedAt: "2026-12-09T12:00:00Z", createdAt: "2026-12-07T09:00:00Z" }), agreements: [], refunds: [] });
+    env.store.set(gid(9333), { finance: financeNode(gid(9333), { updatedAt: "2026-12-09T13:00:00Z", createdAt: "2026-10-07T09:00:00Z" }), agreements: [], refunds: [] });
+    expect(behindId).not.toBe(currentId);
+
+    const out = await runFinanceReconcile({ db: env.db, admin: env.fake.admin, now: () => started }, { shop: SHOP, after: null });
+    expect(out).toMatchObject({ orderSyncs: 2, done: true });
+    const syncs = await queued("shopify.sync_order");
+    expect(syncs.map((j) => [(j.payload as { orderGid: string }).orderGid, (j.payload as { mode: string }).mode, j.dedupeKey]).sort()).toEqual([
+      [gid(9330), "live", `order:${gid(9330)}`],
+      [gid(9332), "live", `order:${gid(9332)}`],
+    ]);
+    // Повторний прохід не дублює очікуване завдання (dedupe order:<gid>).
+    await runFinanceReconcile({ db: env.db, admin: env.fake.admin, now: () => started }, { shop: SHOP, after: null });
+    expect(await queued("shopify.sync_order")).toHaveLength(2);
+    for (const n of [9330, 9331, 9332, 9333]) env.store.delete(gid(n));
+  });
+
   it("≤ 20 pages per run; the rest continues with the same query and cursor; the watermark moves only at the end", async () => {
     await env.db.update(financeState).set({ reconcileWatermark: new Date("2026-12-01T00:00:00Z") });
     // 21 сторінка по 50 вузлів (не збережені — лише для пагінації).

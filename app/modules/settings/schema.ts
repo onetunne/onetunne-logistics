@@ -132,15 +132,24 @@ export const customsSchema = z.object({
    */
   recipientRegistrationAddressConfirmed: z.boolean().default(false),
   /**
-   * Опис вмісту за замовчуванням (англійською для митниці / українською) — коли в товару немає власного митного опису.
-   * Порожньо — береться назва товару, а відсутній опис лишається проблемою замовлення.
+   * Власник підтвердив, що товари магазину виробляє сам магазин: номер виробника для митниці ЄС (NS-PID, з 01.11.2026)
+   * = номер товару в магазині (SKU або номер варіанта Shopify). Без підтвердження номер виробника не передається —
+   * накладні до ЄС не створюються (дані не вигадуються).
+   */
+  manufacturerConfirmed: z.boolean().default(false),
+  /**
+   * ЗАСТАРІЛІ (з 2026-12-19 не використовуються): опис і матеріал «за замовчуванням». За рішенням власника в накладну
+   * йдуть лише дані товару; товар без митного опису — проблема замовлення. Поля лишено лише для сумісності старих файлів
+   * налаштувань (імпорт не падає); на сторінці налаштувань їх немає, і форма їх не змінює.
    */
   defaultDescription: trimmed(255).default(""),
   defaultDescriptionLocal: trimmed(255).default(""),
-  /** Матеріал товару за замовчуванням (англійською / українською) — коли в товару матеріал не вказано. */
   defaultMaterial: trimmed(255).default(""),
   defaultMaterialLocal: trimmed(50).default(""),
 });
+
+/** Застарілі поля «Митних документів», яких форма налаштувань не змінює (див. customsSchema). */
+export const DEPRECATED_CUSTOMS_FIELDS = ["defaultDescription", "defaultDescriptionLocal", "defaultMaterial", "defaultMaterialLocal"] as const;
 
 /** Параметри Nova Post API v1.0 (договір, тариф). */
 export const NOVA_POST_PAYER_TYPES = ["Sender", "Recipient", "ThirdPerson"] as const;
@@ -553,7 +562,7 @@ export const DEFAULT_SETTINGS: AllSettings = {
     ],
   },
   testCarrier: { simulation: "none" },
-  customs: { incoterm: "DAP", exportReason: "sale", invoiceType: "commercial", recipientRegistrationAddress: "none", recipientRegistrationAddressConfirmed: false, defaultDescription: "", defaultDescriptionLocal: "", defaultMaterial: "", defaultMaterialLocal: "" },
+  customs: { incoterm: "DAP", exportReason: "sale", invoiceType: "commercial", recipientRegistrationAddress: "none", recipientRegistrationAddressConfirmed: false, manufacturerConfirmed: false, defaultDescription: "", defaultDescriptionLocal: "", defaultMaterial: "", defaultMaterialLocal: "" },
   novaPost: { payerType: "Sender", payerContractNumber: "", deliveryType: "", tariffCurrency: "UAH", tariffConfirmation: null },
   checkoutRates: { enabled: false, markupPercent: 0, markupFixed: "0.00", rounding: "none", fxRates: [], serviceName: "" },
   tracking: { enabled: true, intervalMinutes: 60, pushToShopify: true, notifyCustomer: false, trackingUrlTemplate: "" },

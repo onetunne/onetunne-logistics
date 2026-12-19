@@ -41,6 +41,7 @@ import {
   AUTOMATION_MODES,
   checkoutRatesSchema,
   customsSchema,
+  DEPRECATED_CUSTOMS_FIELDS,
   NOVA_POST_PAYER_TYPES,
   novaPostSchema,
   missingRequiredShipperFields,
@@ -57,6 +58,8 @@ import { loadSettings, updateSetting, type UpdateSettingResult } from "~/modules
 import { monitoringSettingsView, saveMonitoringForm } from "~/modules/monitoring/settings-form.server";
 import { MonitoringSettings } from "~/components/monitoring-settings";
 import { DatabaseBackupCard } from "~/components/database-backup";
+import { LaunchReadinessSection } from "~/components/launch-readiness";
+import { loadLaunchReadiness } from "~/modules/launch-readiness/readiness.server";
 import { saveWarehouseSettings } from "~/modules/warehouse/settings.server";
 import { STORE_INTENTS, runStoreIntent, type StoreIntent } from "~/modules/shopify-sync/store-actions.server";
 import { storeStatus, type CountComparison, type StoreStatus } from "~/modules/shopify-sync/store-binding.server";
@@ -235,8 +238,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const showNovaPost = ctx.mode === "production" || novaPostAdapter !== undefined;
   const url = new URL(request.url);
   const isOwner = ctx.actor.role === "owner";
-  // Категорії: «Історія дій» та «Імпорт і копія» — лише власник; інші — усім, хто має settings.view.
-  const tabs = SETTINGS_TABS.filter((k) => isOwner || (k !== "history" && k !== "backup"));
+  // Категорії: «Готовність до запуску», «Історія дій» та «Імпорт і копія» — лише власник; інші — усім, хто має settings.view.
+  const tabs = SETTINGS_TABS.filter((k) => isOwner || (k !== "readiness" && k !== "history" && k !== "backup"));
   const requested = parseSettingsTab(url.searchParams.get("tab"));
   const tab: SettingsView = requested === "all" || tabs.includes(requested) ? requested : "sender";
   const historyFilter = parseHistoryFilter(url.searchParams.get("h"));
@@ -253,6 +256,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
     historyFilter,
     boxes: tab === "packaging" || tab === "all" ? await loadBoxOverview(ctx.db) : [],
     history: tab === "history" ? (isOwner ? await loadHistory(ctx.db, ctx.actor, historyFilter) : null) : null,
+    /** «Готовність до запуску» (лише власник; лише читання — без запитів до Shopify, Nova Post і Telegram). */
+    readiness: tab === "readiness" && isOwner ? await loadLaunchReadiness(ctx) : null,
     dimensionsMapped: dimensionsMappingConfigured(values.warehouse.shopifyDimensions),
     transferMaxBytes: SETTINGS_FILE_MAX_BYTES,
     can: {
@@ -538,8 +543,15 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
       // поточне значення, а не скидається до значення за замовчуванням.
       const input: Record<string, unknown> = presentFields(
         form,
-        Object.keys(customsSchema.shape).filter((k) => k !== "recipientRegistrationAddressConfirmed"),
+        Object.keys(customsSchema.shape).filter(
+          (k) =>
+            k !== "recipientRegistrationAddressConfirmed" &&
+            k !== "manufacturerConfirmed" &&
+            !(DEPRECATED_CUSTOMS_FIELDS as readonly string[]).includes(k),
+        ),
       );
+      // «Товари виробляємо самі» — прапорець форми з полем умов поставки (стара сторінка без нього значення не змінює).
+      if (form.has("incoterm")) input.manufacturerConfirmed = form.has("manufacturerConfirmed");
       // Підтвердження (прапорець) надсилається лише формою з полем вибору адреси реєстрації.
       if (form.has("recipientRegistrationAddress")) {
         const confirmed = form.has("recipientRegistrationAddressConfirmed");
@@ -1006,6 +1018,9 @@ export default function SettingsPage() {
       // Працівник: замість «Магазину Shopify» — стан інтеграцій (у поданні «Усі» вони й так є нижче).
       content = storeSection ?? (data.tab === "all" ? null : <IntegrationsSection data={data} />);
       break;
+    case "readiness":
+      content = data.readiness ? <LaunchReadinessSection readiness={data.readiness} /> : null;
+      break;
     case "sender":
       content = (
         <>
@@ -1110,12 +1125,12 @@ export default function SettingsPage() {
   }
   return content;
   };
-  // «Усі налаштування»: категорії підряд (без «Історії дій» — вона окремою вкладкою).
+  // «Усі налаштування»: категорії підряд (без «Готовності до запуску» й «Історії дій» — вони окремими вкладками).
   const content =
     data.tab === "all" ? (
       <>
         {data.tabs
-          .filter((k) => k !== "history")
+          .filter((k) => k !== "history" && k !== "readiness")
           .map((k) => (
             <Fragment key={k}>{renderTab(k)}</Fragment>
           ))}
@@ -1423,30 +1438,20 @@ function CustomsSection({ data, result, pending, fieldError }: SectionProps) {
                 disabled={!editable}
               />
             </div>
-          </FormLayout>
-          <Stack gap={2}>
-            <Text as="h3" variant="heading-sm">
-              {t("settings.customs.defaultsTitle")}
-            </Text>
-            <Text variant="body-sm" tone="subdued">
-              {t("settings.customs.defaultsNote")}
-            </Text>
-          </Stack>
-          <FormLayout columns={2}>
-            {(["defaultDescription", "defaultDescriptionLocal", "defaultMaterial", "defaultMaterialLocal"] as const).map((f) => (
-              <TextField
-                key={f}
-                label={t(`settings.customs.${f}`)}
-                name={f}
-                defaultValue={value[f]}
-                maxLength={f === "defaultMaterialLocal" ? 50 : 255}
-                helpText={t(`settings.customs.${f}Help`)}
-                error={fieldError(f)}
+            <div className="ot-form-layout__full">
+              <Checkbox
+                label={t("settings.customs.manufacturerConfirm")}
+                name="manufacturerConfirmed"
+                defaultChecked={value.manufacturerConfirmed}
+                helpText={t("settings.customs.manufacturerConfirmHelp")}
+                error={fieldError("manufacturerConfirmed")}
                 disabled={!editable}
-                spellCheck={false}
               />
-            ))}
+            </div>
           </FormLayout>
+          <Banner tone="info" title={t("settings.customs.productDataTitle")}>
+            {t("settings.customs.productDataNote")}
+          </Banner>
           <Banner tone="info" title={t("settings.customs.hsTitle")}>
             {t("settings.customs.hsNote")}
           </Banner>

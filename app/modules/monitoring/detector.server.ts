@@ -33,7 +33,8 @@
  *    накладних (немає передачі, митниця, без змін, термін доставки) оцінюються станом на початок збою: відсутність нових
  *    даних через збій API — це INTEGRATION_ERROR (carrier), а не «посилка без змін статусу».
  *  - INTEGRATION_ERROR (shopify / carrier / telegram) — збої за останні INTEGRATION_WINDOW_HOURS год: невдалі спроби
- *    фонових завдань інтеграції (dead — усі спроби; queued з last_error — спроби, що вже не вдалися; integrationOfJobType),
+ *    фонових завдань інтеграції (dead — усі спроби; queued з last_error — спроби, що вже не вдалися; failed із префіксом
+ *    JOB_SUPERSEDED_ERROR_PREFIX — збій періодичного завдання, наступний запуск якого вже в черзі; integrationOfJobType),
  *    для перевізника також CARRIER_UNAVAILABLE, накладні з невідомим результатом (unknown) і невдалі опитування
  *    відстеження (tracking.poll_failed), для Telegram — рядки черги сповіщень, що не надіслано через помилку каналу.
  *    Відкривається від INTEGRATION_FAILURE_THRESHOLD збоїв, лишається відкритою, поки у вікні є хоч один збій,
@@ -55,6 +56,7 @@ import { auditLog, issues, jobs, messengerOutbox, orders, shipments } from "~/db
 import type { OrderStatus } from "~/domain/order-status";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
 import { logger } from "~/lib/logger.server";
+import { JOB_SUPERSEDED_ERROR_PREFIX } from "~/modules/jobs/queue.server";
 import { addIssueEvents, type IssueEventInput } from "~/modules/problems/history.server";
 import { VALIDATABLE_STATUSES } from "~/modules/orders/workflow.server";
 import { PACKING_QUEUE_STATUSES } from "~/modules/packing/constants";
@@ -436,7 +438,8 @@ export async function loadIntegrationHealth(db: DbOrTx, now: Date): Promise<Inte
     .where(
       and(
         sql`${jobs.updatedAt} >= ${ts(from)}`,
-        sql`(${jobs.status} = 'dead' or (${jobs.status} = 'queued' and ${jobs.lastError} is not null))`,
+        sql`(${jobs.status} = 'dead' or (${jobs.status} = 'queued' and ${jobs.lastError} is not null)
+          or (${jobs.status} = 'failed' and starts_with(${jobs.lastError}, ${JOB_SUPERSEDED_ERROR_PREFIX})))`,
         sql`(${jobs.type} like 'shopify.%' or ${jobs.type} like 'inventory.%' or ${jobs.type} like 'tracking.%' or ${jobs.type} = 'messenger.outbox')`,
       ),
     )

@@ -9,6 +9,8 @@ import { BOX_KINDS } from "~/modules/packaging/box-selection";
 
 export const SETTINGS_TABS = [
   "store",
+  /** «Готовність до запуску» — лише власник (що ще заповнити перед першою реальною накладною). */
+  "readiness",
   "sender",
   "carriers",
   "packaging",

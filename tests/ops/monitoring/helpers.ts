@@ -110,7 +110,7 @@ export async function addTrackingEvent(env: TestEnv, shipmentId: string, e: { st
   await env.handle.db.insert(shipmentTrackingEvents).values({ shipmentId, status: e.status, code: e.code ?? "", occurredAt: e.at, description: "fictional" });
 }
 
-export async function addJob(env: TestEnv, j: { type: string; at: Date; status?: "dead" | "queued" | "succeeded"; attempts?: number; lastError?: string | null }): Promise<string> {
+export async function addJob(env: TestEnv, j: { type: string; at: Date; status?: "dead" | "queued" | "succeeded" | "failed"; attempts?: number; lastError?: string | null }): Promise<string> {
   const status = j.status ?? "dead";
   const [row] = await env.handle.db
     .insert(jobs)

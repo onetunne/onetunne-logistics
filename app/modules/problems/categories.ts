@@ -37,10 +37,17 @@ export function problemCategory(code: string): ProblemCategory {
 }
 
 /**
- * Помилки перевізника, які закриває менеджер після перевірки в кабінеті перевізника (застосунок сам не може
- * дізнатися результат): відмова створення (свідомий повтор без змін) і невідомий/конфліктний результат скасування.
+ * Помилки, які закриває менеджер після перевірки (застосунок сам не може дізнатися результат): відмова перевізника
+ * створити накладну (свідомий повтор без змін), невідомий/конфліктний результат скасування в перевізника і скасування
+ * в Shopify вже відправленого замовлення (застосунок не може «скасувати» відправлену посилку — рішення людини:
+ * повернення, відшкодування тощо).
  */
-export const MANUALLY_CLOSABLE_ISSUE_CODES: readonly string[] = ["CARRIER_REJECTED", "CARRIER_CANCEL_UNKNOWN", "CARRIER_CANCEL_CONFLICT"];
+export const MANUALLY_CLOSABLE_ISSUE_CODES: readonly string[] = [
+  "CARRIER_REJECTED",
+  "CARRIER_CANCEL_UNKNOWN",
+  "CARRIER_CANCEL_CONFLICT",
+  "SHOPIFY_CANCELLED_AFTER_SHIPMENT",
+];
 
 /** Коди, що створює сервіс відстеження (мають префікс CARRIER_/DELIVERY_/PARCEL_, але джерело — відстеження). */
 export const TRACKING_CODES: readonly string[] = ["DELIVERY_PROBLEM", "CARRIER_SHIPMENT_DELETED", "DELIVERY_UNCONFIRMED", "PARCEL_RETURNED"];

@@ -109,10 +109,16 @@ try {
   });
   check(replay.ok(), `repeated create request accepted (${replay.status()})`);
   await page.goto(`${BASE}/demo/waybills`);
-  const visibleRows = await page.getByText(number).filter({ visible: true }).count();
+  // Підпис для екранного диктора («Вибрати TEST…» у прапорці вибору рядка) — не окремий рядок: його не рахуємо.
+  const shown = (locator) => locator.filter({ visible: true }).evaluateAll((els) => els.filter((e) => !e.closest(".ot-visually-hidden")).map((e) => e.textContent ?? ""));
+  const visibleRows = (await shown(page.getByText(number))).length;
   check(visibleRows === 1, `waybill listed exactly once (${visibleRows})`);
-  const testRows = await page.getByText(/TEST\d{10}/).filter({ visible: true }).allTextContents();
+  const testRows = await shown(page.getByText(/TEST\d{10}/));
   check(testRows.filter((t) => t.includes(number)).length === 1, "no duplicate waybill for the order");
+  // І за даними сторінки замовлення: одна активна накладна.
+  await page.goto(orderUrl);
+  const onOrder = (await shown(page.getByText(/TEST\d{10}/))).filter((t) => t.includes(number)).length;
+  check(onOrder >= 1 && (await page.getByText(/TEST\d{10}/).filter({ visible: true }).allTextContents()).every((t) => !/TEST\d{10}/.test(t) || t.includes(number)), `order shows only waybill ${number}`);
 
   // Масова перевірка всіх оплачених замовлень з головної.
   await page.goto(`${BASE}/demo`);

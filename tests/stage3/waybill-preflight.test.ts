@@ -46,8 +46,8 @@ describe("preflightWaybill", () => {
     expect(readyOrderId, "demo data must contain an order ready for a waybill").toBeTruthy();
     const p = (await preflightWaybill(env.ctx(), readyOrderId))!;
     expect(p.ready).toBe(true);
-    // Тестовий перевізник: без перевірки відділення Nova Post, з перевіркою правил перевізника.
-    expect(p.checks.map((c) => c.key)).toEqual(PREFLIGHT_CHECKS.filter((k) => k !== "division"));
+    // Тестовий перевізник: без перевірки відділення Nova Post і «лише справжніх даних» (демо), з правилами перевізника.
+    expect(p.checks.map((c) => c.key)).toEqual(PREFLIGHT_CHECKS.filter((k) => k !== "division" && k !== "realData"));
     expect(p.carrier).toMatchObject({ mode: "test", canCreate: true, canValidate: true });
     expect(p.carrierProblems).toEqual([]);
     expect(p.summary).not.toBeNull();

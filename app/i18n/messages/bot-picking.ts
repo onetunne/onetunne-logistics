@@ -22,6 +22,7 @@ const messages: MessageModule = {
     "bot.picking.card.items": "Товари — усього {count} шт.:",
     "bot.picking.card.qty": "× {count}",
     "bot.picking.card.moreItems": "… та ще {count} поз. — повний перелік у застосунку",
+    "bot.picking.card.morePhotos": "📷 Фото — перші {shown} з {count} позицій; решта — у застосунку («📋 Відкрити»)",
     "bot.picking.card.noItems": "Немає товарів до збору.",
     "bot.picking.card.kit": "Комплектація:",
     "bot.picking.card.boxLabel": "Коробка",
@@ -33,7 +34,7 @@ const messages: MessageModule = {
     "bot.picking.note.customer_note": "💬 Є коментар покупця — кнопка «💬 Коментар покупця» в картці",
     "bot.picking.note.urgent": "⚡ Терміново",
     "bot.picking.note.high_priority": "❗ Високий пріоритет",
-    "bot.picking.note.box_by_weight_only": "📏 Коробку підібрано лише за вагою — перевірте, чи все поміщається",
+    "bot.picking.note.box_by_weight_only": "📏 Коробку підібрано лише за вагою — перевірте, чи все поміщається, і виберіть коробку в застосунку",
     "bot.picking.note.no_box_fits": "📦 Жодна коробка не підходить — пакування оберіть вручну",
     "bot.picking.note.shopify_lines_pending": "⏳ Товари замовлення змінюються в Shopify — зачекайте оновлення перед збором",
 
@@ -133,6 +134,7 @@ const messages: MessageModule = {
     "bot.picking.card.items": "Items — {count} pcs in total:",
     "bot.picking.card.qty": "× {count}",
     "bot.picking.card.moreItems": "… and {count} more lines — the full list is in the app",
+    "bot.picking.card.morePhotos": "📷 Photos — the first {shown} of {count} lines; the rest are in the app (“📋 Open”)",
     "bot.picking.card.noItems": "No items to pick.",
     "bot.picking.card.kit": "Kit:",
     "bot.picking.card.boxLabel": "Box",
@@ -144,7 +146,7 @@ const messages: MessageModule = {
     "bot.picking.note.customer_note": "💬 The customer left a comment — the «💬 Customer comment» button on the card",
     "bot.picking.note.urgent": "⚡ Urgent",
     "bot.picking.note.high_priority": "❗ High priority",
-    "bot.picking.note.box_by_weight_only": "📏 The box was chosen by weight only — check that everything fits",
+    "bot.picking.note.box_by_weight_only": "📏 The box was chosen by weight only — check that everything fits and choose the box in the app",
     "bot.picking.note.no_box_fits": "📦 No box fits — choose the packaging manually",
     "bot.picking.note.shopify_lines_pending": "⏳ The order items are changing in Shopify — wait for the update before picking",
 

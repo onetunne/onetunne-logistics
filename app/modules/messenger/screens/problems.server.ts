@@ -25,7 +25,7 @@ import { encodeRoute, NS, VERBS } from "../callbacks";
 import { confirmationReply } from "../confirm.server";
 import { PRIORITY_ICONS } from "../notifications/render-monitoring";
 import { cardButton } from "../orders/present";
-import { statusLabel } from "../orders/view";
+import { statusLabel, waybillNumberText } from "../orders/view";
 import { backButton, bold, button, card, esc, formatDateKyiv, italic, kv, layoutButtons, menuButton, note, pageLabel, pagerRow, parsePage, respond, truncate } from "../render";
 import type { ActionDefinition, ActionRequest, ActionResult, BotReply, BotRequest, OutButton, Screen } from "../types";
 
@@ -132,6 +132,19 @@ function historyLine(req: BotRequest, e: IssueHistoryEntry): string {
   return `• ${esc(text)}`;
 }
 
+/**
+ * Параметри підказки проблеми для бота: номер накладної (`{waybill}` — скасування без відповіді, повернення, накладну
+ * видалено у перевізника…) — за правилом персональних даних бота: повністю лише при `on_request`, інакше «•••1234»
+ * (waybillNumberText, §5.6). Аудит Telegram перед запуском: картка показувала повний номер і при `off`.
+ */
+function botHelpParams(req: BotRequest, p: ProblemRow, carrierName: (code: string) => string | null) {
+  const params = problemHelpParams(p, req.t, req.locale, carrierName);
+  if (typeof params.waybill === "string" && params.waybill !== "—" && params.waybill !== "") {
+    params.waybill = waybillNumberText(req.policy.personalData, params.waybill);
+  }
+  return params;
+}
+
 async function issueCard(req: BotRequest, args: readonly string[]): Promise<BotReply> {
   requirePermission(req.actor, "problems.view");
   const t = req.t;
@@ -161,7 +174,7 @@ async function issueCard(req: BotRequest, args: readonly string[]): Promise<BotR
       ? kv(t("bot.problems.card.order"), [p.orderNumber, (p.countryCode ?? "").trim().toUpperCase() || null, p.orderStatus ? statusLabel(t, p.orderStatus) : null].filter(Boolean).join(" · "))
       : null,
     reason ? kv(t("bot.problems.card.reason"), reason) : null,
-    hasKey(helpKey) ? esc(t(helpKey, problemHelpParams(p, t, req.locale, carrierName))) : null,
+    hasKey(helpKey) ? esc(t(helpKey, botHelpParams(req, p, carrierName))) : null,
     kv(t("bot.problems.card.detected"), formatDateKyiv(p.createdAt, req.locale)),
     p.status !== "open" ? kv(t("bot.problems.card.closed"), formatDateKyiv(p.resolvedAt, req.locale)) : null,
     history.length > 0 ? [bold(t("bot.problems.card.history")), ...history.map((e) => historyLine(req, e))].join("\n") : null,

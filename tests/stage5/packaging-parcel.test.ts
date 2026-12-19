@@ -313,17 +313,20 @@ describe("manually chosen box together with manual parcel dimensions", () => {
       pkg: { code: "nodims", lengthCm: 30, widthCm: 20, heightCm: 10, tareWeightGrams: 20 },
       source: "manual_box_default_dims",
       boxMaterialId: "m",
+      tareSource: "box",
     });
     // Автоматично підібрана коробка без габаритів (не буває, але) — типова упаковка.
     expect(chooseParcelPackage({ parcelLengthMm: null, parcelWidthMm: null, parcelHeightMm: null }, pkg, { ...plan, box: { ...plan.box, source: "auto_box" as const } })).toEqual({
       pkg,
       source: "default_package",
       boxMaterialId: null,
+      tareSource: "template",
     });
     expect(chooseParcelPackage({ parcelLengthMm: 101, parcelWidthMm: 100, parcelHeightMm: 9 }, pkg, plan)).toEqual({
       pkg: { code: "nodims", lengthCm: 11, widthCm: 10, heightCm: 1, tareWeightGrams: 20 },
       source: "manual",
       boxMaterialId: "m",
+      tareSource: "box",
     });
   });
 });

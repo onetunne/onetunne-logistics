@@ -4,6 +4,7 @@ import { drizzle as drizzlePg } from "drizzle-orm/node-postgres";
 import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import type { PgDatabase, PgQueryResultHKT, PgTransaction } from "drizzle-orm/pg-core";
 import type { ExtractTablesWithRelations } from "drizzle-orm";
+import type { PoolConfig } from "pg";
 import * as schema from "./schema";
 import { migrateDatabase } from "./migrate.server";
 import { logger, redact } from "~/lib/logger.server";
@@ -63,10 +64,44 @@ export function guardConnectionErrors(pool: ErrorEmittingPool): void {
   });
 }
 
+/** Найбільша кількість з'єднань пулу застосунку. */
+export const POSTGRES_POOL_MAX = 10;
+/**
+ * Тиша на з'єднанні (мс), після якої ОС починає перевіряти, чи живий сервер (TCP keepalive). Без цього з'єднання, яке
+ * мережа «тихо» обірвала (без RST: перезапуск бази, обслуговування, збій мережі Render), чекає відповіді на вже
+ * надісланий запит вічно — завдання черги, що його виконує, не завершується, а за ним стоять усі наступні (аудит
+ * стабільності перед запуском). Перевірки йдуть лише в тиші й не заважають довгим запитам: сервер відповідає на них,
+ * навіть поки рахує. Мертве з'єднання (libuv: 10 перевірок по 1 с) → помилка запиту → повтор завдання; запис у журнал
+ * `db.connection_lost` (guardConnectionErrors).
+ */
+export const POSTGRES_KEEPALIVE_INITIAL_DELAY_MS = 30_000;
+/**
+ * Найдовше очікування (мс) нового з'єднання з базою або вільного з'єднання пулу. Без нього недоступна база (пакети
+ * губляться) чи пул, зайнятий завислими запитами, тримають запит сторінки чи завдання без кінця; з ним — звичайна
+ * помилка через 30 с (сторінка показує помилку, завдання повторюється; /healthz → 503, і Render перезапускає екземпляр).
+ */
+export const POSTGRES_CONNECTION_TIMEOUT_MS = 30_000;
+
+/** Параметри пулу робочої бази (окремо — щоб тест перевірив саме їх, а не власну копію). */
+export function postgresPoolOptions(
+  connectionString: string,
+  overrides: { connectionTimeoutMs?: number } = {},
+  env: { PGOPTIONS?: string | undefined } = process.env,
+): PoolConfig {
+  return {
+    connectionString,
+    max: POSTGRES_POOL_MAX,
+    options: postgresStartupOptions(env),
+    keepAlive: true,
+    keepAliveInitialDelayMillis: POSTGRES_KEEPALIVE_INITIAL_DELAY_MS,
+    connectionTimeoutMillis: overrides.connectionTimeoutMs ?? POSTGRES_CONNECTION_TIMEOUT_MS,
+  };
+}
+
 /** Робоча база PostgreSQL (DATABASE_URL). */
 export async function openPostgres(connectionString: string, opts: { migrate?: boolean } = {}): Promise<DatabaseHandle> {
   const { Pool } = await import("pg");
-  const pool = new Pool({ connectionString, max: 10, options: postgresStartupOptions() });
+  const pool = new Pool(postgresPoolOptions(connectionString));
   guardConnectionErrors(pool);
   const db = drizzlePg(pool, { schema }) as unknown as Db;
   if (opts.migrate !== false) {

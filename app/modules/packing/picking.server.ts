@@ -112,15 +112,14 @@ function fullChecklist(items: readonly LineItemWithVariant[]): { checklist: Reco
 }
 
 /**
- * Коробка для нового пакування ДО накладної: вибрана для замовлення вручну (orders.parcel_box_material_id) → підбір за
- * товарами (будь-який успішний: точний або за вагою — працівник бачить рекомендацію в картці й пакує в неї; іншу —
- * вибирає в застосунку) → без коробки. Накладної ще немає, тож розбіжності з нею бути не може.
+ * Коробка для нового пакування ДО накладної: вибрана для замовлення вручну (orders.parcel_box_material_id) → точний
+ * підбір за габаритами товарів (`fits`) → без коробки. Підбір лише за вагою — тільки підказка в картці (📏): «Запаковано»
+ * переносить коробку пакування в замовлення як вибрану людиною, тож здогадка за вагою потрапила б у накладну як
+ * справжня коробка (правило «у накладній — лише справжні дані», shipments/real-data.ts). Таку коробку людина вибирає
+ * в застосунку. Накладної ще немає, тож розбіжності з нею бути не може.
  */
 async function preWaybillBoxFor(tx: DbOrTx, order: Pick<OrderRow, "id" | "parcelBoxMaterialId">): Promise<string | null> {
-  const manual = await defaultBoxFor(tx, order, null);
-  if (manual) return manual;
-  const selection = await selectBoxForOrder(tx, order.id);
-  return selection.box ? selection.box.id : null;
+  return defaultBoxFor(tx, order, null);
 }
 
 /**
@@ -302,6 +301,22 @@ function assertHolder(actor: Actor, packing: PackingRow | null): asserts packing
   if (packing.startedBy !== actor.id) throw new DomainError("packing.error.takenByOther", 409, { name: packing.startedByName ?? "" });
 }
 
+/**
+ * Відкрита проблема «Немає товару» (PICKING_ITEM_MISSING) замовлення — «Зібрано» / «Запаковано» заборонено (аудит перед
+ * запуском): обидві дії записують ПОВНИЙ комплект, що суперечить повідомленню працівника (посилка поїхала б без товару,
+ * або проблема лишилась би відкритою після пакування). Товар знайшовся — закрити проблему («Вирішено»: працівник або
+ * власник), далі як звичайно; відправити без товару — рішення власника на сторінці пакування (неповний комплект із
+ * причиною, confirmPacked).
+ */
+async function assertNoOpenMissingItem(tx: DbOrTx, orderId: string): Promise<void> {
+  const [open] = await tx
+    .select({ id: issues.id })
+    .from(issues)
+    .where(and(eq(issues.orderId, orderId), eq(issues.code, "PICKING_ITEM_MISSING"), eq(issues.status, "open")))
+    .limit(1);
+  if (open) throw new DomainError("packing.error.itemMissingOpen", 409);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Зібрано
 // ---------------------------------------------------------------------------------------------------------------
@@ -323,6 +338,7 @@ export async function confirmPicked(ctx: ServiceContext, orderId: string, opts: 
     assertHolder(ctx.actor, packing);
     if (packing.pickedAt) return { kind: "already_picked", packingId: packing.id, name: packing.pickedByName, at: packing.pickedAt };
     if (order.status === "cancelled" || isShipped(order.status)) throw new DomainError("packing.error.status", 409, { status: order.status });
+    await assertNoOpenMissingItem(tx, id);
     assertShopifyAllowsPacking(order, ctx.actor, true);
     const { checklist, units } = fullChecklist(await loadLineItems(tx, id));
     const now = ctx.now();
@@ -390,6 +406,7 @@ export async function packPicking(
       throw new DomainError(isDeletedAtCarrier(shipment) ? "packing.error.deletedAtCarrier" : "packing.error.status", 409, { status: order.status });
     }
     assertHolder(ctx.actor, packing);
+    await assertNoOpenMissingItem(tx, id);
     const now = ctx.now();
     let version = packing.version;
     if (!packing.pickedAt) {

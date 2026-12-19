@@ -44,12 +44,14 @@ import {
   parcelWeightItems,
   type ParcelBoxPlan,
   type ParcelSource,
+  type ParcelTareSource,
 } from "~/modules/packaging/parcel";
 import { isParcelWeightOwnerVerified, planParcelBox } from "~/modules/packaging/parcel.server";
 import { closePackingOnOrderCancel, openCancelledAfterPackingIssue } from "~/modules/packing/lifecycle.server";
 import { advancePackingAfterWaybill } from "~/modules/packing/picking-lifecycle.server";
 import { enqueueOrderResync, shopifyLinesPending, type ResyncQueueResult } from "~/modules/shopify-sync/pending-lines.server";
 import { recordCarrierEstimate } from "~/modules/shipping-costs/estimates.server";
+import { requiresRealData, substituteDataParams, substituteDataProblems } from "~/modules/shipments/real-data";
 
 function streetParts(address1: string | null | undefined): { street: string | null; building: string | null } {
   const parts = splitStreetAndBuilding(address1);
@@ -82,7 +84,12 @@ export type BlockedReason =
   /** Shopify змінив позиції, а застосунок їх ще не застосував (orders.shopify_lines_pending_at) — накладна була б зі старими. */
   | "shopify_lines_pending"
   /** Замовлення вже виконане (частково) в Shopify поза застосунком — накладна була б повторним відправленням. */
-  | "fulfilled_in_shopify";
+  | "fulfilled_in_shopify"
+  /**
+   * Справжній перевізник отримав би шаблон чи підстановку замість справжніх даних (real-data.ts): params.substitutes —
+   * коди SubstituteDataCode через кому. Нічого не записано й не надіслано.
+   */
+  | "substitute_data";
 
 export type CreateWaybillResult =
   | { kind: "created"; shipment: ShipmentRow }
@@ -197,6 +204,8 @@ export type BuiltShipmentRequest = CreateShipmentRequest & {
   parcelBoxMaterialId: string | null;
   autoBoxReason: SelectBoxReason | null;
   parcelWeightSource: "manual" | "computed";
+  /** Звідки тара посилки: задана вага коробки, коробка без ваги або шаблонна упаковка (parcel.ts, real-data.ts). */
+  parcelTareSource: ParcelTareSource;
   /**
    * Зважену вручну вагу (orders.parcel_weight_grams) не надіслано: вона менша за 90 % розрахункової ваги товарів
    * (manualWeightUse = ignored) і власник її не підтвердив — застаріла, описка або завищені ваги товарів у Shopify;
@@ -267,6 +276,7 @@ export function buildShipmentRequest(
     parcelBoxMaterialId: chosen.boxMaterialId,
     autoBoxReason: parcelPlan?.autoReason ?? null,
     parcelWeightSource: manualWeight ? "manual" : "computed",
+    parcelTareSource: chosen.tareSource,
     manualWeightIgnored: order.parcelWeightGrams && !manualWeight ? { manualGrams: order.parcelWeightGrams, goodsGrams } : null,
     manualWeightOwnerVerified: use === "owner_verified",
     sender: {
@@ -345,6 +355,7 @@ function requestSnapshot(req: BuiltShipmentRequest) {
     parcelBoxMaterialId: req.parcelBoxMaterialId,
     autoBoxReason: req.autoBoxReason,
     parcelWeightSource: req.parcelWeightSource,
+    parcelTareSource: req.parcelTareSource,
     manualWeightIgnored: req.manualWeightIgnored,
     manualWeightOwnerVerified: req.manualWeightOwnerVerified,
     destinationCountry: req.recipient.address.countryCode,
@@ -367,6 +378,48 @@ const PARCEL_OVERRIDE_FIELDS = [
 /** Причина скидання в історії замовлення (order_changes.reason; перекладається на сторінці замовлення). */
 export const PARCEL_RESET_REASON = "packing.history.parcelResetLinesChanged";
 
+type ParcelOverrideField = (typeof PARCEL_OVERRIDE_FIELDS)[number];
+
+/**
+ * Застаріле ручне коригування посилки (лише читання): задані поля orders.parcel_*, якщо позиції замовлення змінилися
+ * ПІСЛЯ останнього коригування (правило — resetStaleParcelOverride). [] — нічого не застаріло.
+ */
+async function staleParcelOverride(db: DbOrTx, order: OrderRow): Promise<ParcelOverrideField[]> {
+  const set = PARCEL_OVERRIDE_FIELDS.filter(([, column]) => order[column] !== null);
+  if (set.length === 0) return [];
+  const [lines] = await db
+    .select({ at: max(orderChanges.createdAt) })
+    .from(orderChanges)
+    .where(and(eq(orderChanges.orderId, order.id), eq(orderChanges.field, "lineItems")));
+  if (!lines?.at) return [];
+  const [parcel] = await db
+    .select({ at: max(orderChanges.createdAt) })
+    .from(orderChanges)
+    .where(and(eq(orderChanges.orderId, order.id), like(orderChanges.field, "parcel.%")));
+  if (parcel?.at && parcel.at.getTime() > lines.at.getTime()) return [];
+  return set;
+}
+
+/**
+ * Пробна побудова запиту (нічого не записує й не надсилає) — той самий запит, який createWaybill побудує зараз для
+ * цього замовлення: застаріле ручне коригування посилки скидається лише в пам'яті, коробка — planParcelBox, зважена
+ * вага — з підтвердженням власника. Для перевірки перед створенням (preflight) і переоформлення (до скасування старої).
+ */
+export async function dryRunShipmentRequest(
+  db: DbOrTx,
+  order: OrderRow,
+  items: Awaited<ReturnType<typeof loadLineItems>>,
+  settings: AllSettings,
+  now: Date,
+): Promise<BuiltShipmentRequest> {
+  const stale = await staleParcelOverride(db, order);
+  const effective: OrderRow = stale.length > 0 ? { ...order, ...Object.fromEntries(stale.map(([, column]) => [column, null])) } : order;
+  const parcelPlan = await planParcelBox(db, effective, items);
+  return buildShipmentRequest(effective, items, settings, referenceFor(effective, 1, randomUUID()), now, parcelPlan, {
+    manualWeightOwnerVerified: await isParcelWeightOwnerVerified(db, effective),
+  });
+}
+
 /**
  * Ручне коригування посилки (orders.parcel_*: вага, габарити, коробка) описує посилку, яку зважили/виміряли для
  * тодішніх позицій. Якщо позиції замовлення змінилися ПІСЛЯ останнього коригування (order_changes: поле lineItems
@@ -380,18 +433,8 @@ export async function resetStaleParcelOverride(
   ctx: Pick<ServiceContext, "actor" | "now">,
   order: OrderRow,
 ): Promise<string[]> {
-  const set = PARCEL_OVERRIDE_FIELDS.filter(([, column]) => order[column] !== null);
+  const set = await staleParcelOverride(tx, order);
   if (set.length === 0) return [];
-  const [lines] = await tx
-    .select({ at: max(orderChanges.createdAt) })
-    .from(orderChanges)
-    .where(and(eq(orderChanges.orderId, order.id), eq(orderChanges.field, "lineItems")));
-  if (!lines?.at) return [];
-  const [parcel] = await tx
-    .select({ at: max(orderChanges.createdAt) })
-    .from(orderChanges)
-    .where(and(eq(orderChanges.orderId, order.id), like(orderChanges.field, "parcel.%")));
-  if (parcel?.at && parcel.at.getTime() > lines.at.getTime()) return [];
   const patch: Partial<OrderRow> = {};
   for (const [, column] of set) (patch as Record<string, null>)[column] = null;
   await tx
@@ -492,15 +535,28 @@ export async function createWaybill(
     const parcelPlan = await planParcelBox(tx, freshOrder, items);
     // Етап 5: зважена вага, яку підтвердив власник (менша за 90 % ваги товарів за Shopify), — надсилається.
     const weightOpts: BuildShipmentRequestOptions = { manualWeightOwnerVerified: await isParcelWeightOwnerVerified(tx, freshOrder) };
+    // Невдала (точно не створена) спроба повторюється тим самим записом і reference; інакше — нове покоління.
+    const retry = last && last.status === "failed" ? last : null;
+    const generation = retry ? retry.generation : (last?.generation ?? 0) + 1;
+    const id = retry ? retry.id : randomUUID();
+    const reference = retry ? retry.carrierReference : referenceFor(freshOrder, generation, id);
+    const request = buildShipmentRequest(freshOrder, items, settings, reference, ctx.now(), parcelPlan, weightOpts);
+    // «Лише справжні дані» (real-data.ts): справжній перевізник не отримує шаблонних габаритів, невідомої тари,
+    // порожнього митного опису чи непідтвердженого номера виробника. Перевірка — ДО запису «creating»: нічого не
+    // записується й не надсилається.
+    if (requiresRealData(carrier)) {
+      const substitutes = substituteDataProblems(request);
+      if (substitutes.length > 0) {
+        return { kind: "result", result: { kind: "blocked", reason: "substitute_data", params: substituteDataParams(substitutes) } };
+      }
+    }
     let shipment: ShipmentRow;
-    let request: BuiltShipmentRequest;
-    if (last && last.status === "failed") {
-      request = buildShipmentRequest(freshOrder, items, settings, last.carrierReference, ctx.now(), parcelPlan, weightOpts);
+    if (retry) {
       const [row] = await tx
         .update(shipments)
         .set({
           status: "creating",
-          attempts: last.attempts + 1,
+          attempts: retry.attempts + 1,
           lastError: null,
           packageCode: request.packageCode,
           actualWeightGrams: request.parcels[0]!.actualWeightGrams,
@@ -511,13 +567,10 @@ export async function createWaybill(
           requestSnapshot: requestSnapshot(request),
           updatedAt: ctx.now(),
         })
-        .where(and(eq(shipments.id, last.id), eq(shipments.status, "failed")))
+        .where(and(eq(shipments.id, retry.id), eq(shipments.status, "failed")))
         .returning();
       shipment = row!;
     } else {
-      const generation = (last?.generation ?? 0) + 1;
-      const id = randomUUID();
-      request = buildShipmentRequest(freshOrder, items, settings, referenceFor(freshOrder, generation, id), ctx.now(), parcelPlan, weightOpts);
       const [row] = await tx
         .insert(shipments)
         .values({
@@ -853,6 +906,9 @@ export async function linkWaybillManually(
     }
     if (order.status === "awaiting_review") await setOrderStatus(tx, order, "waybill_created");
     await addEvent(tx, row!.id, "manually_linked", null, { waybillNumber });
+    // Як після створення (markCreated): узяте / запаковане до накладної замовлення одразу переходить до «Очікує
+    // комплектації» / «Запаковано» (інакше запаковане не потрапляє до списку передачі, доки хтось не відкриє пакування).
+    await advancePackingAfterWaybill(tx, orderId, ctx.now(), ctx.actor);
     await resolveCarrierIssues(tx, orderId, ctx.actor.id, "manually_linked");
     await writeAudit(tx, ctx.actor, "waybill.manually_linked", { type: "shipment", id: row!.id }, { orderId, waybillNumber });
     return { kind: "created", shipment: row! };
@@ -1069,7 +1125,8 @@ export async function processPaidOrder(ctx: ServiceContext, orderId: string) {
   const decision = await automationDecision(ctx.db, order);
   if (!decision.run) return { validated: false, waybill: null, reason: decision.reason } as const;
   const summary = await ctx.db.transaction((tx: Tx) => validateOrderInTx(tx, ctx, orderId, "automation"));
-  if (decision.mode !== "auto" || summary.blocking) return { validated: true, waybill: null, summary } as const;
+  // Тестове замовлення Shopify (Order.test) — лише перевірка даних: справжню (платну) накладну автоматично не створюємо.
+  if (decision.mode !== "auto" || summary.blocking || order.shopifyTest) return { validated: true, waybill: null, summary } as const;
   const waybill = await createWaybill(ctx, orderId, { source: "automation" });
   return { validated: true, waybill, summary } as const;
 }

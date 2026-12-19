@@ -15,7 +15,7 @@ import { auditLog, inventoryMovements, issueEvents, issues, orderChanges, orderP
 import { ForbiddenError, makeActor, type Actor } from "~/domain/permissions";
 import { DomainError } from "~/lib/errors";
 import { MAX_PICKING_NOTE_LENGTH, PICKING_ISSUE_CODES } from "~/modules/packing/constants";
-import { loadActivePacking } from "~/modules/packing/packing.server";
+import { loadActivePacking, savePackingParcel } from "~/modules/packing/packing.server";
 import { PICKING_RESET_REASON, advancePackingAfterWaybill, resetPickingOnLinesChange } from "~/modules/packing/picking-lifecycle.server";
 import {
   cleanPickingNote,
@@ -37,6 +37,7 @@ import {
   type PickingState,
 } from "~/modules/packing/picking.server";
 import { validateOrderById } from "~/modules/orders/workflow.server";
+import { resolveProblem } from "~/modules/problems/actions.server";
 import { problemCategory, problemSource } from "~/modules/problems/categories";
 import { createWaybill } from "~/modules/shipments/waybill.server";
 import { OWNER, STAFF, createTestEnv, type TestEnv } from "../../helpers";
@@ -152,8 +153,16 @@ describe("packed before the waybill", () => {
   it("keeps the order status, copies the parcel to the order and consumes materials exactly once", async () => {
     const id = await env.orderId("#1012");
     await takePicking(ctx(W1), id);
+    // У демо-товарів немає габаритів: коробку підібрано лише за вагою — це лише підказка в картці (📏), у пакування
+    // й замовлення вона не записується (у накладній — лише справжні дані). Коробку вибирає працівник у застосунку.
+    expect((await packingRows(id))[0]!.boxMaterialId).toBeNull();
+    const card = await loadPickingCard(env.handle.db, id);
+    expect(card.box).toMatchObject({ source: "selection" });
+    expect(card.boxReason).not.toBe("fits");
+    await savePackingParcel(ctx(W1), id, { expectedVersion: (await packingRows(id))[0]!.version, boxMaterialId: card.box!.id });
+    expect((await orderRow(id)).parcelBoxMaterialId).toBe(card.box!.id);
     const plan = await pickingMaterialsPlan(env.handle.db, id);
-    expect(plan.boxMaterialId).not.toBeNull();
+    expect(plan.boxMaterialId).toBe(card.box!.id);
     expect(plan.lines.length).toBeGreaterThan(1);
     // Відбиток переліку, який бачив працівник, інший → нічого не змінено.
     expect(await domainCode(packPicking(ctx(W1), id, { expectedMaterials: "stale" }))).toBe("packing.error.materialsChanged");
@@ -164,7 +173,8 @@ describe("packed before the waybill", () => {
     expect(r.kind).toBe("packed");
     if (r.kind !== "packed") return;
     expect(r.stage).toBe("before_waybill");
-    expect(r.parcelChanged).toContain("parcel.box");
+    // Коробку вже перенесено в замовлення під час вибору (savePackingParcel) — «Запаковано» її не змінює.
+    expect(r.parcelChanged).not.toContain("parcel.box");
     expect(r.materials.alreadyConsumed).toBe(false);
 
     const after = await orderRow(id);
@@ -194,6 +204,26 @@ describe("packed before the waybill", () => {
     expect(await materialMovements(packing.id)).toHaveLength(plan.lines.length);
     expect((await orderRow(id)).status).toBe(orderBefore.status);
     expect((await unpackPicking(ctx(W1), await env.orderId("#1013"))).kind).toBe("not_packed");
+  });
+
+  it("a box picked by weight only stays a hint: «Packed» without a chosen box writes no box to the order and consumes none", async () => {
+    // #1010: товари без габаритів — підбір лише за вагою (тест «Інша проблема» пакування не потребує).
+    const id = await env.orderId("#1010");
+    await takePicking(ctx(W1), id);
+    const card = await loadPickingCard(env.handle.db, id);
+    expect(card.box?.source).toBe("selection");
+    expect(card.boxReason).not.toBe("fits");
+    const plan = await pickingMaterialsPlan(env.handle.db, id);
+    expect(plan.boxMaterialId).toBeNull();
+    const r = await packPicking(ctx(W1), id, { expectedMaterials: plan.key });
+    expect(r).toMatchObject({ kind: "packed", stage: "before_waybill" });
+    expect((await orderRow(id)).parcelBoxMaterialId).toBeNull();
+    const packing = (await packingRows(id))[0]!;
+    expect(packing).toMatchObject({ status: "packed", boxMaterialId: null });
+    const boxes = (await materialMovements(packing.id)).filter((m) => m.idempotencyKey === `material:${packing.id}:${card.box!.id}`);
+    expect(boxes).toHaveLength(0);
+    expect((await unpackPicking(ctx(W1), id)).kind).toBe("unpacked");
+    expect((await releasePicking(ctx(W1), id)).kind).toBe("released");
   });
 
   it("after the waybill: packed before → order «Запаковано» (no second consumption); taken before → «Очікує комплектації»; untouched → unchanged", async () => {
@@ -310,6 +340,28 @@ describe("missing item / other problem", () => {
     // Позиція іншого замовлення — не знайдено.
     const foreign = (await loadPickingCard(env.handle.db, await env.orderId("#1001"))).items[0]!.lineId;
     expect(await domainCode(reportPickingMissing(ctx(W1), id, { lineId: foreign }))).toBe("error.notFound");
+  });
+
+  it("an open «Item missing» blocks «Picked» and «Packed» (they record a full set); after «Resolved» (item found) both work", async () => {
+    const id = await env.orderId("#1007");
+    expect(await takePicking(ctx(W1), id)).toMatchObject({ kind: "taken" });
+    const line = (await loadPickingCard(env.handle.db, id)).items[0]!;
+    const r = await reportPickingMissing(ctx(W1), id, { lineId: line.lineId });
+    expect(await domainCode(confirmPicked(ctx(W1), id))).toBe("packing.error.itemMissingOpen");
+    expect(await domainCode(packPicking(ctx(W1), id))).toBe("packing.error.itemMissingOpen");
+    // Нічого не записано: не «Зібрано», не «Запаковано».
+    expect(await loadActivePacking(env.handle.db, id)).toMatchObject({ status: "in_progress", pickedAt: null, packedAt: null });
+    // Товар знайшовся — працівник закриває проблему («Вирішено»), далі — звичайно.
+    expect(await resolveProblem(ctx(W1), r.issueId, "Знайшовся на полиці B2")).toMatchObject({ status: "done" });
+    expect(await confirmPicked(ctx(W1), id)).toMatchObject({ kind: "picked" });
+    // «Немає товару» після «Зібрано» (напр. брак) — «Запаковано» знову заблоковано.
+    const again = await reportPickingMissing(ctx(W1), id, { lineId: null });
+    expect(await domainCode(packPicking(ctx(W1), id))).toBe("packing.error.itemMissingOpen");
+    await resolveProblem(ctx(OWNER), again.issueId);
+    const plan = await pickingMaterialsPlan(env.handle.db, id);
+    // #1007 уже з накладною (тест вище) — «Запаковано» з накладною: статус замовлення «Запаковано».
+    expect(await packPicking(ctx(W1), id, { expectedMaterials: plan.key })).toMatchObject({ kind: "packed", stage: "after_waybill" });
+    expect((await orderRow(id)).status).toBe("packed");
   });
 
   it("«Other problem» opens PICKING_PROBLEM per reason (priority 2) with the reason in the event; invalid reason / cancelled order → refused", async () => {

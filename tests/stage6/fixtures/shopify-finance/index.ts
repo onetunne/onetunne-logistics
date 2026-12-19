@@ -386,7 +386,7 @@ export function fakeFinanceAdmin(store: Map<string, FinanceOrderFixture>, fallba
         const since = /updated_at:>='([^']+)'/.exec(String(variables?.query))?.[1];
         const from = since ? Date.parse(since) : 0;
         const all = [...store.values()]
-          .map((f) => ({ id: f.finance.id, updatedAt: f.finance.updatedAt, test: f.finance.test }))
+          .map((f) => ({ id: f.finance.id, createdAt: f.finance.createdAt, updatedAt: f.finance.updatedAt, test: f.finance.test }))
           .filter((n) => Date.parse(n.updatedAt) >= from)
           .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt) || a.id.localeCompare(b.id));
         data = { orders: page(all, FINANCE_RECONCILE_PAGE, variables?.after) };

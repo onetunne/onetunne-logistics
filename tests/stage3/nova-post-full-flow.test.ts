@@ -25,6 +25,7 @@ import { preflightWaybill } from "~/modules/shipments/preflight.server";
 import { cancelWaybill, createWaybill, findActiveShipment } from "~/modules/shipments/waybill.server";
 import type { ServiceContext } from "~/server/types";
 import { OWNER, STAFF, createTestEnv, type TestEnv } from "../helpers";
+import { giveRealWaybillData } from "../helpers/real-waybill-data";
 
 const BASE = "https://api.example.invalid/v.1.0";
 const WAYBILL = "20450000000777";
@@ -112,7 +113,14 @@ async function ownerSettings(): Promise<void> {
     },
   });
   await ok("novaPost", { ...values.novaPost, payerType: "Sender", payerContractNumber: CONTRACT });
-  await ok("customs", { ...values.customs, incoterm: "DDP", recipientRegistrationAddress: "shipping", recipientRegistrationAddressConfirmed: true });
+  await ok("customs", {
+    ...values.customs,
+    incoterm: "DDP",
+    recipientRegistrationAddress: "shipping",
+    recipientRegistrationAddressConfirmed: true,
+    // Митниця ЄС: номер виробника = номер товару лише з підтвердженням власника (інакше накладна до ЄС не створюється).
+    manufacturerConfirmed: true,
+  });
 }
 
 beforeAll(async () => {
@@ -135,7 +143,11 @@ describe("Nova Post international waybill — full flow with a simulated API", (
     const p = await preflightWaybill(ctx(), orderId);
     expect(p?.ready).toBe(false);
     const failed = p!.checks.filter((c) => !c.ok).map((c) => c.key);
-    expect(failed).toEqual(["division", "carrierRules"]);
+    expect(failed).toEqual(["division", "realData", "carrierRules"]);
+    // «Лише справжні дані»: коробку не вибрано (шаблонна упаковка й тара), номер виробника для ЄС не підтверджено.
+    expect(p!.checks.find((c) => c.key === "realData")?.params).toEqual({
+      substitutes: "parcel_template,parcel_tare_unknown,manufacturer_unconfirmed",
+    });
     const messages = p!.carrierProblems.map((x) => x.message).join("\n");
     expect(messages).toMatch(/sender\.divisionNumber/); // відділення — вільний текст, а не з довідника
     expect(messages).toMatch(/registrationAddressRecipient/); // DE: адреса реєстрації одержувача
@@ -145,6 +157,8 @@ describe("Nova Post international waybill — full flow with a simulated API", (
 
   it("with sender settings and 10-digit HS codes the preflight passes, still without any request", async () => {
     await ownerSettings();
+    // Коробка з габаритами й вагою тари, вибрана перед накладною (як на екрані пакування).
+    await giveRealWaybillData(env, orderId);
     const items = await env.handle.db.select({ variantId: orderLineItems.variantId }).from(orderLineItems).where(eq(orderLineItems.orderId, orderId));
     const variantIds = items.map((i) => i.variantId).filter((v): v is string => v !== null);
     expect(variantIds.length).toBeGreaterThan(0);

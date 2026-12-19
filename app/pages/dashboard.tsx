@@ -42,6 +42,8 @@ import {
 import { loadTrackingOutage, NO_TRACKING_OUTAGE } from "~/modules/monitoring/tracking-outage.server";
 import { canManageBackups } from "~/modules/backup/access.server";
 import { loadBackupStatus } from "~/modules/backup/status.server";
+import { loadLaunchReadiness } from "~/modules/launch-readiness/readiness.server";
+import { ReadinessReminder } from "~/components/launch-readiness";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
 import type { RequestContext } from "~/server/types";
@@ -113,6 +115,16 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const telegram = await telegramStatus(ctx);
   // Нагадування про резервну копію бази — лише власнику (той, хто може її завантажити): один запит за індексом журналу.
   const backup = canManageBackups(ctx.actor) ? await loadBackupStatus(ctx.db, { now }) : null;
+  // «Готовність до запуску» — лише власнику в робочій версії (у демо — лише вкладка в «Налаштуваннях»): скільки пунктів
+  // ще потребують його даних і скільки чекають API Nova Post. Лише читання бази. Це нагадування, а не робота: збій
+  // підрахунку не ламає «Головну» (лише запис у журнал; помилку логер маскує).
+  const readiness =
+    ctx.mode === "production" && ctx.actor.role === "owner" && can(ctx.actor, "settings.manage")
+      ? await loadLaunchReadiness(ctx).catch((error: unknown) => {
+          logger.warn("dashboard.readiness_failed", { error });
+          return null;
+        })
+      : null;
 
   return {
     mode: ctx.mode,
@@ -122,6 +134,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
     telegram: { tokenConfigured: telegram.tokenConfigured, connected: telegram.connected },
     /** Лише власнику: копії бази не було або вона старша за remindAfterDays днів. */
     backupReminder: backup?.stale ? { lastDownloadAt: backup.lastDownloadAt, days: backup.daysSince, remindAfterDays: backup.remindAfterDays } : null,
+    /** Лише власнику (робоча версія): залишились пункти «Готовності до запуску». */
+    readinessReminder:
+      readiness && (readiness.counts.todo > 0 || readiness.counts.api > 0) ? { todo: readiness.counts.todo, api: readiness.counts.api } : null,
     attention: buildAttentionTiles({
       orderCounts: counts && canViewOrders ? counts : null,
       problemOrders: problemCounts ? problemCounts.orders : null,
@@ -799,6 +814,7 @@ export default function DashboardPage() {
           <TrackingOutageNotice key={outage.code} outage={outage} />
         ))}
 
+        {data.readinessReminder ? <ReadinessReminder todo={data.readinessReminder.todo} api={data.readinessReminder.api} /> : null}
         {data.backupReminder ? <BackupReminder reminder={data.backupReminder} /> : null}
 
         {data.attention.length > 0 ? (

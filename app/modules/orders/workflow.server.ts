@@ -84,15 +84,12 @@ async function assertNoPendingShipment(tx: DbOrTx, order: OrderRow): Promise<voi
 }
 
 /**
- * Параметри перевірки з налаштувань: країна відправлення для тлумачення місцевих телефонів і чи задано митний опис
- * за замовчуванням (тоді товар без власного опису не блокує накладну). Один запит (усі налаштування).
+ * Параметри перевірки з налаштувань: країна відправлення для тлумачення місцевих телефонів. Митний опис «за
+ * замовчуванням» більше не враховується — товар без власного опису завжди блокує накладну (лише справжні дані).
  */
 export async function validationOptions(db: DbOrTx): Promise<ValidationOptions> {
-  const { shipper, customs } = await getSettings(db);
-  return {
-    originCountry: shipper.countryCode || null,
-    defaultCustomsDescription: customs.defaultDescription.trim() !== "",
-  };
+  const { shipper } = await getSettings(db);
+  return { originCountry: shipper.countryCode || null };
 }
 
 async function bumpOrder(tx: DbOrTx, order: OrderRow, patch: Partial<typeof orders.$inferInsert>, now: Date) {

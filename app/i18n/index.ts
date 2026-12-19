@@ -58,6 +58,8 @@ import monitoring from "./messages/monitoring";
 import appNav from "./messages/app-nav";
 // Стабілізація перед запуском (пакет B): резервна копія бази.
 import backup from "./messages/backup";
+// «Налаштування → Готовність до запуску».
+import launchReadiness from "./messages/launch-readiness";
 
 export * from "./types";
 
@@ -115,6 +117,7 @@ export const MESSAGE_MODULES: Record<string, MessageModule> = {
   monitoring,
   appNav,
   backup,
+  launchReadiness,
 };
 
 function merge(locale: Locale): Messages {

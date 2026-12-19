@@ -30,6 +30,7 @@ import { requirePermission } from "~/domain/permissions";
 import { DomainError } from "~/lib/errors";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { syncOrderReservations } from "~/modules/inventory/reservations.server";
+import { closeDataIssuesOfShippedOrder } from "~/modules/problems/shipped-orders.server";
 import { ACTIVE_SHIPMENT_STATUSES, findActiveShipment } from "~/modules/shipments/waybill.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import type { ServiceContext } from "~/server/types";
@@ -122,6 +123,8 @@ export async function confirmShippedOutsideApp(ctx: ServiceContext, orderId: str
       .update(issues)
       .set({ status: "resolved", resolvedAt: now, resolvedBy: ctx.actor.id, resolution: "shipped_outside_app", updatedAt: now })
       .where(and(eq(issues.orderId, orderId), eq(issues.status, "open"), eq(issues.code, "SHOPIFY_FULFILLED_OUTSIDE_APP")));
+    // Помилки перевірки даних потрібні лише для накладної застосунку — відправлене замовлення їх уже не виправить.
+    await closeDataIssuesOfShippedOrder(tx, orderId, ctx.actor, now);
     await writeAudit(tx, ctx.actor, "order.shipped_outside_app", { type: "order", id: orderId }, {
       fulfillmentStatus: order.fulfillmentStatus,
       fromStatus: order.status,

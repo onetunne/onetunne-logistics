@@ -63,7 +63,7 @@ describe("settings schema compatibility", () => {
     const { senderType: _s, ...oldShipper } = DEFAULT_SETTINGS.shipper;
     expect(shipperSchema.parse(oldShipper).senderType).toBe("organization");
     const oldCustoms = { incoterm: "DDP", exportReason: "sale", invoiceType: "commercial", recipientRegistrationAddress: "none", recipientRegistrationAddressConfirmed: false };
-    expect(customsSchema.parse(oldCustoms)).toMatchObject({ defaultDescription: "", defaultMaterial: "", defaultMaterialLocal: "" });
+    expect(customsSchema.parse(oldCustoms)).toMatchObject({ defaultDescription: "", defaultMaterial: "", defaultMaterialLocal: "", manufacturerConfirmed: false });
     const { boxFillPercent: _b, ...oldWarehouse } = DEFAULT_SETTINGS.warehouse;
     expect(warehouseSchema.parse(oldWarehouse).boxFillPercent).toBe(85);
     expect(warehouseSchema.safeParse({ ...oldWarehouse, boxFillPercent: 40 }).success).toBe(false);
@@ -80,32 +80,37 @@ describe("settings schema compatibility", () => {
   });
 });
 
-describe("customs defaults in the invoice", () => {
-  it("uses the default description and material only when the product has none", () => {
+describe("customs data comes from the product only (owner decision 2026-12-19)", () => {
+  it("ignores the deprecated default description and material kept in old settings", () => {
     const inv = buildCommercialInvoice({
       order,
       settings: { shipper, customs },
       issuedAt: new Date("2026-12-01T10:00:00Z"),
       items: [item({}), item({ sku: "M-2", customsDescription: "Scooter mirror", material: "plastic" })],
     });
-    expect(inv.missing.filter((m) => m.field === "customsDescription")).toEqual([]);
-    expect(inv.lines[0]).toMatchObject({ description: "Tuning parts", descriptionLocal: "Тюнінг", material: "steel", materialLocal: "сталь" });
-    expect(inv.lines[1]).toMatchObject({ description: "Scooter mirror", descriptionLocal: null, material: "plastic", materialLocal: null });
+    expect(inv.missing).toContainEqual({ position: 1, field: "customsDescription" });
+    expect(inv.missing).not.toContainEqual({ position: 2, field: "customsDescription" });
+    // Назва товару — лише для показу; перевізнику — порожній опис (відмова до запиту), не «Tuning parts».
+    expect(inv.lines[0]).toMatchObject({ description: "Mirror", customsDescription: null, descriptionLocal: null, material: null, materialLocal: null });
+    expect(inv.lines[1]).toMatchObject({ description: "Scooter mirror", customsDescription: "Scooter mirror", material: "plastic", materialLocal: null });
     const items = toCustomsItems(inv);
-    expect(items[0]).toMatchObject({ description: "Tuning parts", descriptionLocal: "Тюнінг", material: "steel", materialLocal: "сталь" });
-    expect(items[1]!.materialLocal).toBeNull();
+    expect(items[0]).toMatchObject({ description: "", descriptionLocal: null, material: null, materialLocal: null });
+    expect(items[1]).toMatchObject({ description: "Scooter mirror", material: "plastic" });
     expect(inv.seller.company).toBe("Example LLC");
   });
 
-  it("without defaults a product without a description stays missing (no change)", () => {
-    const inv = buildCommercialInvoice({
-      order,
-      settings: { shipper, customs: DEFAULT_SETTINGS.customs },
-      issuedAt: new Date("2026-12-01T10:00:00Z"),
-      items: [item({})],
-    });
-    expect(inv.missing).toContainEqual({ position: 1, field: "customsDescription" });
-    expect(inv.lines[0]).toMatchObject({ description: "Mirror", material: null, materialLocal: null });
+  it("the manufacturer number (EU customs) is the shop's item number only with the owner's confirmation", () => {
+    const build = (manufacturerConfirmed: boolean) =>
+      toCustomsItems(
+        buildCommercialInvoice({
+          order,
+          settings: { shipper, customs: { ...DEFAULT_SETTINGS.customs, manufacturerConfirmed } },
+          issuedAt: new Date("2026-12-01T10:00:00Z"),
+          items: [item({ customsDescription: "Mirror" })],
+        }),
+      );
+    expect(build(false)[0]).toMatchObject({ merchantProductId: "M-1", manufacturerProductId: null });
+    expect(build(true)[0]).toMatchObject({ merchantProductId: "M-1", manufacturerProductId: "M-1" });
   });
 
   it("a private sender has no company in the invoice", () => {
@@ -119,7 +124,7 @@ describe("customs defaults in the invoice", () => {
   });
 });
 
-describe("validation with a default customs description", () => {
+describe("validation: a product without its own customs description", () => {
   const line = {
     lineItemId: "l1",
     title: "Mirror",
@@ -127,9 +132,11 @@ describe("validation with a default customs description", () => {
     unitPrice: "20.00",
     variant: { variantId: "v1", sku: "M-1", weightGrams: 100, hsCode: "87141000", countryOfOrigin: "UA", customsDescription: null },
   };
-  it("skips PRODUCT_CUSTOMS_DESCRIPTION_MISSING only when a default is set", () => {
+  it("is always PRODUCT_CUSTOMS_DESCRIPTION_MISSING (no default description hides it)", () => {
     expect(validateProducts([line]).map((i) => i.code)).toContain("PRODUCT_CUSTOMS_DESCRIPTION_MISSING");
-    expect(validateProducts([line], { defaultCustomsDescription: true }).map((i) => i.code)).not.toContain("PRODUCT_CUSTOMS_DESCRIPTION_MISSING");
+    expect(validateProducts([{ ...line, variant: { ...line.variant, customsDescription: "Mirror" } }]).map((i) => i.code)).not.toContain(
+      "PRODUCT_CUSTOMS_DESCRIPTION_MISSING",
+    );
   });
 });
 
@@ -142,12 +149,13 @@ describe("settings in the database", () => {
     await env.close();
   });
 
-  it("validationOptions reflects the default customs description", async () => {
-    expect((await validationOptions(env.handle.db)).defaultCustomsDescription).toBe(false);
+  it("a default description left in old settings does not change validation options", async () => {
+    const before = await validationOptions(env.handle.db);
     const { versions, values } = await loadSettings(env.handle.db);
     const r = await updateSetting(env.handle.db, OWNER, "customs", { ...values.customs, defaultDescription: "Tuning parts" }, versions.customs);
     expect(r.ok).toBe(true);
-    expect((await validationOptions(env.handle.db)).defaultCustomsDescription).toBe(true);
+    expect(await validationOptions(env.handle.db)).toEqual(before);
+    expect(Object.keys(before)).toEqual(["originCountry"]);
   });
 
   it("automatic box selection uses the owner's box filling percent", async () => {

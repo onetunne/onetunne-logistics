@@ -138,6 +138,12 @@ export const PICKING_CARD_PAYLOAD = z
     box: z.object({ name: catalogText, code: z.string().max(40).nullable() }).strict().nullable(),
     notes: z.array(z.enum(PICKING_NOTE_CODES)).max(PICKING_NOTE_CODES.length),
     test: z.boolean(),
+    /**
+     * Позиції понад PICKING_CARD_LIMITS.items (лише коли їх відкинуто, інакше поля немає — рядки звичайних замовлень
+     * не змінились): кількість позицій і штук — картка показує «… та ще N поз.» і правильне «усього» (аудит Telegram).
+     */
+    omittedLines: z.number().int().min(1).max(10_000).optional(),
+    omittedUnits: z.number().int().min(1).max(1_000_000).optional(),
   })
   .strict();
 

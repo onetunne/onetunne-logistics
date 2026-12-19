@@ -14,7 +14,19 @@ const messages: MessageModule = {
     "result.waybill.blocked.automation_paused": "Автоматизацію призупинено — накладну не створено автоматично.",
     "result.waybill.blocked.shipper_incomplete": "Заповніть дані відправника в налаштуваннях: {fields}.",
     "result.waybill.blocked.no_carrier": "Перевізника не налаштовано.",
-    "result.waybill.blocked.carrier_not_configured": "{carrier}: інтеграцію ще не налаштовано (етап 3).",
+    "result.waybill.blocked.carrier_not_configured":
+      "{carrier}: створення накладних ще не ввімкнено — потрібні ключ API перевізника й окремий дозвіл власника (див. «Налаштування → Готовність до запуску»).",
+    "result.waybill.blocked.substitute_data":
+      "Накладну не створено: перевізник отримав би не справжні дані — {substitutes}. Нічого не записано й не надіслано.",
+    "waybill.substitute.parcel_template":
+      "коробку не вибрано, тож габарити й вага упаковки були б шаблонні (виберіть коробку під час пакування або введіть габарити посилки)",
+    "waybill.substitute.parcel_box_without_dimensions":
+      "у вибраної коробки немає габаритів (вкажіть їх у «Склад → Пакувальні матеріали» або введіть габарити посилки)",
+    "waybill.substitute.parcel_tare_unknown":
+      "невідома вага упаковки (зважте посилку або вкажіть вагу коробки в «Склад → Пакувальні матеріали»)",
+    "waybill.substitute.customs_description_missing": "у товару немає митного опису англійською (Shopify або «Інше → Товари»)",
+    "waybill.substitute.manufacturer_unconfirmed":
+      "для митниці ЄС потрібне підтвердження «ці товари виробляємо ми самі» («Налаштування → Митні документи»)",
     "result.waybill.blocked.in_progress": "Накладна вже створюється. Зачекайте кілька секунд і оновіть сторінку.",
     "result.waybill.blocked.shopify_lines_pending":
       "Shopify змінив позиції замовлення, а застосунок їх ще не застосував — накладна була б зі старими позиціями. Зачекайте повторного читання замовлення з Shopify (або поставте його на сторінці замовлення) і спробуйте знову.",
@@ -75,7 +87,19 @@ const messages: MessageModule = {
     "result.waybill.blocked.automation_paused": "Automation is paused — no waybill was created automatically.",
     "result.waybill.blocked.shipper_incomplete": "Complete the sender details in settings: {fields}.",
     "result.waybill.blocked.no_carrier": "No carrier is configured.",
-    "result.waybill.blocked.carrier_not_configured": "{carrier}: integration is not configured yet (stage 3).",
+    "result.waybill.blocked.carrier_not_configured":
+      "{carrier}: waybill creation is not turned on yet — the carrier's API key and the owner's separate permission are needed (see “Settings → Launch readiness”).",
+    "result.waybill.blocked.substitute_data":
+      "No waybill was created: the carrier would get data that is not real — {substitutes}. Nothing was saved or sent.",
+    "waybill.substitute.parcel_template":
+      "no box is selected, so the package dimensions and weight would be a template (select a box while packing or enter the parcel dimensions)",
+    "waybill.substitute.parcel_box_without_dimensions":
+      "the selected box has no dimensions (set them in “Warehouse → Packaging materials” or enter the parcel dimensions)",
+    "waybill.substitute.parcel_tare_unknown":
+      "the packaging weight is unknown (weigh the parcel or set the box weight in “Warehouse → Packaging materials”)",
+    "waybill.substitute.customs_description_missing": "a product has no English customs description (Shopify or “More → Products”)",
+    "waybill.substitute.manufacturer_unconfirmed":
+      "EU customs need the “we manufacture these products ourselves” confirmation (“Settings → Customs documents”)",
     "result.waybill.blocked.in_progress": "The waybill is being created. Wait a few seconds and refresh.",
     "result.waybill.blocked.shopify_lines_pending":
       "Shopify changed the order items and the app has not applied them yet — the waybill would use the old items. Wait for the fresh read of the order from Shopify (or queue it on the order page) and try again.",

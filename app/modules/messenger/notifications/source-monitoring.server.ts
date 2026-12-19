@@ -26,7 +26,8 @@
  *    НЕЗАЛЕЖНО від monitoring.enabled (їх не відкриває й не закриває детектор);
  *  - контроль доставки (DELIVERY_MONITOR_CODES: пороги, відмова, повернення, втрата) і збої інтеграцій (INTEGRATION_ERROR)
  *    — лише з увімкненим контролем (monitoring.enabled; вимкнений — детектор не працює, проблеми «застигли»);
- *  - повідомлення комплектації (PICKING_ALERT_CODES, пріоритет щонайменше «Високий») — завжди.
+ *  - повідомлення комплектації (PICKING_ALERT_CODES, пріоритет щонайменше «Високий») — завжди;
+ *  - замовлення скасовано після пакування (PACKING_ALERT_CODES) — завжди й одразу, за будь-якого пріоритету.
  * Пріоритет — той самий, що в центрі проблем (effectivePrioritySql). Мінімальний пріоритет зведення
  * PROBLEM_ALERT_MIN_PRIORITY («Низький» — лише в центрі) НЕ діє для IMMEDIATE_ALERT_CODES: проблеми доставки, відмова,
  * повернення, втрата, накладна, видалена у перевізника, і збої інтеграцій надходять одразу за будь-якого пріоритету
@@ -94,23 +95,31 @@ export const TRACKING_ALERT_CODES = [
   "DELIVERY_UNCONFIRMED",
   "PARCEL_RETURNED",
 ] as const satisfies readonly IssueCode[];
-/** Одразу, без мінімального пріоритету: факти доставки від перевізника й збої інтеграцій. */
+/**
+ * Склад: замовлення скасовано, коли посилку вже пакували або запакували (packing/lifecycle.server.ts,
+ * ORDER_CANCELLED_AFTER_PACKING) — посилку не можна віддавати перевізнику, товар — назад на полицю. Власнику — одразу
+ * (аудит Telegram перед запуском: раніше лише в центрі проблем, і запакована посилка могла поїхати).
+ */
+export const PACKING_ALERT_CODES = ["ORDER_CANCELLED_AFTER_PACKING"] as const satisfies readonly IssueCode[];
+/** Одразу, без мінімального пріоритету: факти доставки від перевізника, збої інтеграцій, скасування після пакування. */
 export const IMMEDIATE_ALERT_CODES: readonly string[] = unique<string>([
   ...TRACKING_ALERT_CODES,
   "DELIVERY_REFUSED",
   "PARCEL_RETURNING",
   "PARCEL_LOST",
   ...INTEGRATION_MONITOR_CODES,
+  ...PACKING_ALERT_CODES,
 ]);
-/** Коди зведення з увімкненим контролем (детектор, відстеження, інтеграції, комплектація). */
+/** Коди зведення з увімкненим контролем (детектор, відстеження, інтеграції, комплектація, пакування). */
 export const PROBLEM_ALERT_CODES: readonly string[] = unique<string>([
   ...DELIVERY_MONITOR_CODES,
   ...INTEGRATION_MONITOR_CODES,
   ...TRACKING_ALERT_CODES,
   ...PICKING_ALERT_CODES,
+  ...PACKING_ALERT_CODES,
 ]);
-/** Коди зведення з вимкненим контролем (без детектора): факти відстеження й комплектація. */
-export const ALWAYS_ALERT_CODES: readonly string[] = unique<string>([...TRACKING_ALERT_CODES, ...PICKING_ALERT_CODES]);
+/** Коди зведення з вимкненим контролем (без детектора): факти відстеження, комплектація, скасування після пакування. */
+export const ALWAYS_ALERT_CODES: readonly string[] = unique<string>([...TRACKING_ALERT_CODES, ...PICKING_ALERT_CODES, ...PACKING_ALERT_CODES]);
 
 type Row = Record<string, unknown>;
 const rowsOf = (r: unknown): Row[] => (Array.isArray(r) ? (r as Row[]) : ((r as { rows?: Row[] }).rows ?? []));

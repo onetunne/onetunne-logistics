@@ -210,11 +210,14 @@ describe("chooseParcelPackage (waybill parcel source precedence)", () => {
       pkg: { code: "mailer_m", lengthCm: 31, widthCm: 20, heightCm: 10, tareWeightGrams: 70 },
       source: "manual",
       boxMaterialId: null,
+      tareSource: "template",
     });
     expect(chooseParcelPackage(order, defaultPkg, manualBox)).toEqual({
       pkg: { code: "box_l", lengthCm: 31, widthCm: 20, heightCm: 10, tareWeightGrams: 0 },
       source: "manual",
       boxMaterialId: "m-man",
+      // Вага коробки не задана — у розрахунку 0 г, але для справжньої накладної це «невідома тара» (real-data.ts).
+      tareSource: "box_unknown",
     });
   });
 
@@ -223,12 +226,14 @@ describe("chooseParcelPackage (waybill parcel source precedence)", () => {
       pkg: { code: "box_m", lengthCm: 30, widthCm: 21, heightCm: 12, tareWeightGrams: 220 },
       source: "auto_box",
       boxMaterialId: "m-auto",
+      tareSource: "box",
     });
     expect(chooseParcelPackage(noOverride, defaultPkg, manualBox).source).toBe("manual_box");
     expect(chooseParcelPackage(noOverride, defaultPkg, { box: null, autoReason: "weight_only" })).toEqual({
       pkg: defaultPkg,
       source: "default_package",
       boxMaterialId: null,
+      tareSource: "template",
     });
     expect(chooseParcelPackage(noOverride, defaultPkg, null).source).toBe("default_package");
   });

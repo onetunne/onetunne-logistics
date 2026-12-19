@@ -88,8 +88,24 @@ describe("picking_card rendering", () => {
     expect(r.photos).toHaveLength(10);
     expect(r.photos![0]!.caption).toContain("Fictional holder 2");
     for (let i = 1; i <= 12; i++) expect(r.html).toContain(`${i}. Fictional holder ${i}`);
+    // 11 позицій із фото, показано 10 — підказка, що решта в застосунку (аудит Telegram).
+    expect(r.html).toContain("📷 Фото — перші 10 з 11 позицій; решта — у застосунку");
+    expect(render(payload({}, 10)).html).not.toContain("📷 Фото — перші");
     // Без фото — поле photos відсутнє (відправник надсилає лише текст).
     expect(render({ ...many, items: many.items.map((i) => ({ ...i, imageUrl: null })) }).photos).toBeUndefined();
+  });
+
+  it("more lines than the card holds: «… and N more» and the total counts every unit (audit finding)", () => {
+    const capped = payload({ omittedLines: 5, omittedUnits: 7 }, PICKING_CARD_LIMITS.items);
+    const units = capped.items.reduce((s, i) => s + i.quantity, 0) + 7;
+    const r = render(capped);
+    expect(r.html).toContain(`Товари — усього ${units} шт.:`);
+    expect(r.html).toContain("… та ще 5 поз. — повний перелік у застосунку");
+    expect(render(capped, "en").html).toContain("… and 5 more lines — the full list is in the app");
+    // Звичайна картка — без полів і без рядка «ще».
+    const plain = payload();
+    expect("omittedLines" in plain).toBe(false);
+    expect(render(plain).html).not.toContain("та ще");
   });
 
   it("captions stay ≤ 1024 even for maximal catalog texts; HTML is escaped everywhere", () => {

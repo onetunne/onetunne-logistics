@@ -22,6 +22,10 @@
  *
  * Обмеження: коробки мають лише ВНУТРІШНІ габарити (зовнішні не зберігаються) — вони передаються перевізнику з
  * округленням до сантиметра вгору.
+ *
+ * Звідки тара (tareSource): "box" — вага коробки-матеріалу задана; "box_unknown" — коробку вибрано, але її вага не
+ * задана (у розрахунку — 0 г); "template" — тара типової (шаблонної) упаковки з налаштувань. Справжній перевізник не
+ * отримує ні шаблонних габаритів, ні шаблонної / невідомої тари (shipments/real-data.ts).
  */
 import { effectiveLineQuantity } from "~/modules/inventory/quantities";
 import type { BoxSelectionItem, SelectBoxReason } from "./box-selection";
@@ -69,12 +73,19 @@ export interface ParcelOrderFields {
   parcelHeightMm: number | null;
 }
 
+/** Звідки тара посилки (див. опис модуля). */
+export type ParcelTareSource = "box" | "box_unknown" | "template";
+
 export interface ChosenParcelPackage {
   pkg: PackageSpec;
   source: ParcelSource;
   /** Коробка-матеріал, з якої взято габарити/тару (null — ручні габарити без коробки або типова упаковка). */
   boxMaterialId: string | null;
+  tareSource: ParcelTareSource;
 }
+
+const boxTareSource = (tare: number | null | undefined): ParcelTareSource =>
+  typeof tare === "number" && Number.isSafeInteger(tare) && tare >= 0 ? "box" : "box_unknown";
 
 const mmToCm = (mm: number) => Math.ceil(mm / 10);
 const positive = (v: number | null | undefined): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
@@ -130,6 +141,7 @@ export function chooseParcelPackage(
       },
       source: "manual",
       boxMaterialId: manualBox?.materialId ?? null,
+      tareSource: manualBox ? boxTareSource(manualBox.tareWeightGrams) : "template",
     };
   }
   if (manualBox && !(positive(manualBox.innerLengthMm) && positive(manualBox.innerWidthMm) && positive(manualBox.innerHeightMm))) {
@@ -138,6 +150,7 @@ export function chooseParcelPackage(
       pkg: { ...defaultPkg, code: manualBox.code, tareWeightGrams: manualBox.tareWeightGrams ?? 0 },
       source: "manual_box_default_dims",
       boxMaterialId: manualBox.materialId,
+      tareSource: boxTareSource(manualBox.tareWeightGrams),
     };
   }
   if (box && positive(box.innerLengthMm) && positive(box.innerWidthMm) && positive(box.innerHeightMm)) {
@@ -151,9 +164,10 @@ export function chooseParcelPackage(
       },
       source: box.source,
       boxMaterialId: box.materialId,
+      tareSource: boxTareSource(box.tareWeightGrams),
     };
   }
-  return { pkg: { ...defaultPkg }, source: "default_package", boxMaterialId: null };
+  return { pkg: { ...defaultPkg }, source: "default_package", boxMaterialId: null, tareSource: "template" };
 }
 
 /**

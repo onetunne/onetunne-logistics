@@ -20,6 +20,7 @@ export const BULK_BLOCK_CODES = [
   "blocked.automation_paused",
   "blocked.shipper_incomplete",
   "blocked.validation",
+  "blocked.substitute_data",
   "blocked.in_progress",
   // orders.resync — результати requestShopifyResync, крім queued.
   "blocked.demo",
@@ -84,6 +85,7 @@ const WAYBILL_BLOCK_CODES: Readonly<Record<BlockedReason, BulkBlockCode>> = {
   in_progress: "blocked.in_progress",
   shopify_lines_pending: "blocked.shopify_lines_pending",
   fulfilled_in_shopify: "blocked.fulfilled_in_shopify",
+  substitute_data: "blocked.substitute_data",
 };
 
 export function waybillBlockCode(reason: BlockedReason): BulkBlockCode {

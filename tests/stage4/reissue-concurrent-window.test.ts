@@ -15,6 +15,7 @@ import { reissueWaybill, type ReissueResult } from "~/modules/shipments/reissue.
 import { cancelWaybill, createWaybill } from "~/modules/shipments/waybill.server";
 import type { ServiceContext } from "~/server/types";
 import { createTestEnv, OWNER, type TestEnv } from "../helpers";
+import { giveRealWaybillData } from "../helpers/real-waybill-data";
 
 const hook = vi.hoisted(() => ({ beforeLoadOrder: null as null | (() => Promise<void>) }));
 vi.mock("~/modules/orders/repository.server", async (importOriginal) => {
@@ -94,6 +95,8 @@ afterAll(async () => {
 async function withWaybill(number: string) {
   const id = await env.orderId(number);
   await validateOrderById(ctx, id);
+  // Справжній перевізник (mode "live") — лише справжні дані: коробка з габаритами й тарою, номер виробника.
+  await giveRealWaybillData(env, id);
   const r = await createWaybill(ctx, id);
   if (r.kind !== "created") throw new Error(`waybill for ${number}: ${r.kind}`);
   return { id, shipment: r.shipment };

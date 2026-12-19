@@ -240,6 +240,34 @@ describe("bot «🚨 Problems» (demo)", () => {
     expect((await owner.tap("pr:i:not-a-uuid", null)).outcome).toBe("invalid");
   });
 
+  it("the card masks the waybill number in the help text unless personal data is shown on request (audit finding)", async () => {
+    const order1005 = (await env.orderId("#1005"))!;
+    const [row] = await env.handle.db
+      .insert(issues)
+      .values({
+        orderId: order1005,
+        code: "CARRIER_SHIPMENT_DELETED",
+        severity: "error",
+        params: { carrier: "Nova Post", waybill: "20450000987654" },
+        fingerprint: `${order1005}:CARRIER_SHIPMENT_DELETED:`,
+      })
+      .returning({ id: issues.id });
+    try {
+      await setPolicy(env, { personalData: "off", allowStaff: true });
+      await owner.tap(`pr:i:${row!.id}`, null);
+      const masked = plain((await owner.latest()).html);
+      expect(masked).toContain("накладну •••7654 видалено");
+      expect(masked).not.toContain("20450000987654");
+
+      await setPolicy(env, { personalData: "on_request", allowStaff: true });
+      await owner.tap(`pr:i:${row!.id}`, null);
+      expect(plain((await owner.latest()).html)).toContain("накладну 20450000987654 видалено");
+    } finally {
+      await setPolicy(env, { personalData: "on_request", allowStaff: true });
+      await env.handle.db.delete(issues).where(eq(issues.id, row!.id));
+    }
+  });
+
   it("✅ Resolved → confirmation → Confirm → resolveProblem: resolved by the bot user, history + audit; a second confirmation → «already closed»", async () => {
     await owner.tap(`pr:i:${fx.noWaybill}:ok`, null);
     const confirmA = await owner.last();

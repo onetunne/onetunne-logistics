@@ -309,7 +309,7 @@ describe("bot orders: lists, search, card", () => {
     }
   });
 
-  it("«New (24 h)» uses the new-order notification rule: no cancelled, no imported, no order placed > 3 days before it appeared", async () => {
+  it("«New (24 h)» uses the new-order notification rule: no cancelled, no imported, no order placed > 14 days before it appeared", async () => {
     const now = h.time.now();
     const hour = 3600_000;
     const insert = async (number: string, values: { status?: "paid" | "cancelled"; placedAt: Date; createdAt: Date }) => {
@@ -321,13 +321,13 @@ describe("bot orders: lists, search, card", () => {
     };
     await insert("#7801", { placedAt: new Date(now.getTime() - hour), createdAt: new Date(now.getTime() - hour) });
     await insert("#7802", { status: "cancelled", placedAt: new Date(now.getTime() - hour), createdAt: new Date(now.getTime() - hour) });
-    // Імпорт старого замовлення: оформлене 10 діб тому, у застосунку — щойно.
-    await insert("#7803", { placedAt: new Date(now.getTime() - 240 * hour), createdAt: new Date(now.getTime() - hour) });
+    // Імпорт старого замовлення: оформлене 20 діб тому, у застосунку — щойно.
+    await insert("#7803", { placedAt: new Date(now.getTime() - 480 * hour), createdAt: new Date(now.getTime() - hour) });
     // Імпорт (аудит shopify.order_imported) свіжого замовлення — теж не «нове» (як сповіщення).
     const imported = await insert("#7804", { placedAt: new Date(now.getTime() - 2 * hour), createdAt: new Date(now.getTime() - hour) });
     await env.handle.db.insert(auditLog).values({ actorType: "system", actorId: "system", action: "shopify.order_imported", entityType: "order", entityId: imported, details: {} });
-    // Оформлене 2 доби тому й отримане зараз (у межах 3 діб) — нове.
-    await insert("#7805", { placedAt: new Date(now.getTime() - 48 * hour), createdAt: new Date(now.getTime() - hour) });
+    // Оформлене 5 діб тому й оплачене (отримане) зараз — оплата переказом, у межах 14 діб — нове.
+    await insert("#7805", { placedAt: new Date(now.getTime() - 120 * hour), createdAt: new Date(now.getTime() - hour) });
 
     const seen: string[] = [];
     let page = 0;

@@ -51,6 +51,15 @@ export function localizeParams(
     if (typeof value === "string") out[key] = localizeCountry(value, locale);
   }
   if (typeof out.month === "string" && ISO_MONTH_PARAM.test(out.month.trim())) out.month = formatMonthYear(out.month, locale);
+  // Коди «не справжніх даних» накладної (shipments/real-data.ts) → пояснення з підказкою, що зробити.
+  if (typeof out.substitutes === "string") {
+    out.substitutes = out.substitutes
+      .split(",")
+      .map((c) => c.trim())
+      .filter(Boolean)
+      .map((c) => (hasKey(`waybill.substitute.${c}`) ? t(`waybill.substitute.${c}`) : c))
+      .join("; ");
+  }
   if (typeof out.fields === "string") {
     out.fields = out.fields
       .split(",")

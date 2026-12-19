@@ -105,6 +105,13 @@ describe("settings", () => {
     const r2 = await processPaidOrder(ctx, a);
     expect(r2.validated).toBe(true);
     expect(r2.waybill?.kind).toBe("created");
+    // Тестове замовлення Shopify в автоматичному режимі — лише перевірка, без накладної.
+    const testOrder = await insertSimulatedOrder(ctx);
+    await ctx.db.update(orders).set({ shopifyTest: true }).where(eq(orders.id, testOrder));
+    const rt = await processPaidOrder(ctx, testOrder);
+    expect(rt.validated).toBe(true);
+    expect(rt.waybill).toBeNull();
+    expect(await ctx.db.select().from(shipments).where(eq(shipments.orderId, testOrder))).toHaveLength(0);
     await updateSetting(ctx.db, OWNER, "automation", { mode: "manual", globalPause: false });
     const b = await insertSimulatedOrder(ctx);
     expect((await processPaidOrder(ctx, b)).validated).toBe(false);

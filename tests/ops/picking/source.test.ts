@@ -167,7 +167,7 @@ describe("picking source and picking_card delivery (production mode)", () => {
     expect(await cards()).toHaveLength(2);
   });
 
-  it("which orders get a card: paid / review / correction and the packing queue with a waybill; not imported, not old, not cancelled or shipped, not fulfilled in Shopify, not without shippable lines", async () => {
+  it("which orders get a card: paid / review / correction and the packing queue with a waybill, also paid days after checkout; not imported, not old, not cancelled or shipped, not fulfilled in Shopify, not without shippable lines", async () => {
     const t0 = nextDay();
     await pass(env, "production", t0);
     const at = plus(t0, MIN_MS);
@@ -180,7 +180,9 @@ describe("picking source and picking_card delivery (production mode)", () => {
     ]);
     const imported = await insertOrder(env, { createdAt: at });
     await env.handle.db.insert(auditLog).values({ actorId: "system", actorType: "system", action: "shopify.order_imported", entityType: "order", entityId: imported.id, details: {}, createdAt: at });
-    const old = await insertOrder(env, { createdAt: at, placedAt: plus(at, -4 * 24 * 60 * MIN_MS) });
+    const old = await insertOrder(env, { createdAt: at, placedAt: plus(at, -15 * 24 * 60 * MIN_MS) });
+    // Оплата переказом через 5 діб після оформлення (у застосунку — з моменту оплати): картка є.
+    const latePaid = await insertOrder(env, { createdAt: at, placedAt: plus(at, -5 * 24 * 60 * MIN_MS) });
     const cancelled = await insertOrder(env, { createdAt: at, status: "cancelled" });
     const shipped = await insertOrder(env, { createdAt: at, status: "handed_to_carrier" });
     const fulfilled = await insertOrder(env, { createdAt: at });
@@ -196,9 +198,9 @@ describe("picking source and picking_card delivery (production mode)", () => {
 
     await pass(env, "production", plus(t0, 2 * MIN_MS));
     const got = new Set((await outbox(env, { linkId: links.staff, kind: "picking_card" })).map((x) => x.dedupeKey));
-    for (const o of [...yes, partial]) expect(got.has(`picking:${o.id}`), o.number).toBe(true);
+    for (const o of [...yes, partial, latePaid]) expect(got.has(`picking:${o.id}`), o.number).toBe(true);
     for (const o of [imported, old, cancelled, shipped, fulfilled, noLines, digital, refunded]) expect(got.has(`picking:${o.id}`), o.number).toBe(false);
-    expect(got.size).toBe(yes.length + 1);
+    expect(got.size).toBe(yes.length + 2);
   });
 
   it("payload: catalog title / variant / SKU, effective quantity, real https photo (cdn.shopify.com → width=800), kit, box and note codes", async () => {
@@ -426,7 +428,11 @@ describe("picking card payload helpers (pure)", () => {
     ]);
     expect(p.notes).toEqual(expect.arrayContaining(["customer_note", "box_by_weight_only"]));
     const many: typeof card = { ...card, items: Array.from({ length: PICKING_CARD_LIMITS.items + 5 }, (_, i) => ({ ...card.items[0]!, lineId: card.items[0]!.lineId.replace(/.{4}$/, String(1000 + i)) })) };
-    expect(pickingCardPayload(many)!.items).toHaveLength(PICKING_CARD_LIMITS.items);
+    const cappedPayload = pickingCardPayload(many)!;
+    expect(cappedPayload.items).toHaveLength(PICKING_CARD_LIMITS.items);
+    // Відкинуті позиції — кількість позицій і штук (картка показує «… та ще 5 поз.» і правильне «усього»).
+    expect(cappedPayload).toMatchObject({ omittedLines: 5, omittedUnits: 5 * card.items[0]!.quantity });
+    expect("omittedLines" in p).toBe(false);
     expect(pickingCardPayload({ ...card, items: [] })).toBeNull();
     // Строга схема: жодних полів покупця / цін.
     const withExtra = { ...p, customerName: "Fictional" } as unknown as PickingCardPayload;

@@ -86,7 +86,14 @@ export async function registerShopWebhooks(shop: string) {
   const { assertShopAllowed } = await import("~/modules/shopify-sync/store-binding.server");
   await assertShopAllowed((await getProductionRuntime()).handle.db, shop);
   const shopify = await getShopify();
-  const { session } = await shopify.unauthenticated.admin(shop);
+  const { offlineSessionError } = await import("~/integrations/shopify/admin-client.server");
+  let session: Awaited<ReturnType<typeof shopify.unauthenticated.admin>>["session"];
+  try {
+    ({ session } = await shopify.unauthenticated.admin(shop));
+  } catch (e) {
+    // Збій оновлення токена бібліотека кидає як Response — у журнал завдання йде зрозуміла помилка (admin-client.server.ts).
+    throw offlineSessionError(e);
+  }
   return shopify.registerWebhooks({ session });
 }
 

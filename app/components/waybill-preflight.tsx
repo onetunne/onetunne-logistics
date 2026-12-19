@@ -4,6 +4,7 @@
  */
 import { useHref } from "~/components/shell";
 import { useLocale, useT } from "~/i18n";
+import { localizeParams } from "~/i18n/localize";
 import { formatMoney, formatWeight } from "~/lib/format";
 import type { WaybillPreflight } from "~/modules/shipments/preflight.server";
 import { Badge, Button, Disclosure, KeyValueList, Stack, Text } from "~/ui";
@@ -41,7 +42,7 @@ export function WaybillPreflightPanel({ preflight, canOpenSettings }: { prefligh
             <Stack as="li" key={c.key} direction="horizontal" gap={2} align="start" wrap={false}>
               <span aria-hidden="true">{c.ok ? "✓" : "✗"}</span>
               <Text variant="body-sm" tone={c.ok ? "default" : "critical"}>
-                {t(c.ok ? `order.preflight.check.${c.key}` : `order.preflight.check.${c.key}.fail`, checkParams(c.params, t))}
+                {t(c.ok ? `order.preflight.check.${c.key}` : `order.preflight.check.${c.key}.fail`, checkParams(c.params, t, locale))}
               </Text>
             </Stack>
           ))}
@@ -130,8 +131,7 @@ export function WaybillPreflightPanel({ preflight, canOpenSettings }: { prefligh
   );
 }
 
-function checkParams(params: Record<string, string | number> | undefined, t: ReturnType<typeof useT>): Record<string, string | number> {
-  if (!params) return {};
-  // Статус замовлення — перекладений текст, а не код.
-  return typeof params.status === "string" ? { ...params, status: t(`status.${params.status}`) } : params;
+function checkParams(params: Record<string, string | number> | undefined, t: ReturnType<typeof useT>, locale: ReturnType<typeof useLocale>) {
+  // Статус замовлення, поля відправника й коди «не справжніх даних» — перекладений текст, а не коди.
+  return localizeParams(params, t, locale) ?? {};
 }

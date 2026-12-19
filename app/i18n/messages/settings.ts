@@ -107,13 +107,13 @@ const messages: MessageModule = {
     "settings.packaging.description": "Упаковка та дільник об’ємної ваги, за якими розраховується вага в накладних.",
     "settings.packaging.defaultPackage": "Упаковка за замовчуванням",
     "settings.packaging.defaultPackageHelp":
-      "Використовується, якщо для замовлення не вибрано коробку: під час пакування коробку обирає працівник або застосунок підбирає її за габаритами й вагою (Склад → Пакувальні матеріали).",
+      "Шаблон лише для демо й попередніх розрахунків. У справжню накладну шаблонні габарити й вага упаковки не потрапляють: потрібна коробка з «Склад → Пакувальні матеріали» (працівник вибирає її під час пакування або застосунок підбирає за габаритами товарів) чи виміряна й зважена посилка.",
     "settings.packaging.volumetricDivisor": "Дільник об’ємної ваги",
     "settings.packaging.volumetricDivisorHelp":
       "Об’ємна вага = Д × Ш × В (см) / дільник. Оплачувана вага — більша з фактичної та об’ємної.",
     "settings.packaging.divisorUnit": "см³/кг",
     "settings.packaging.packagesTitle": "Доступні упаковки",
-    "settings.packaging.packagesReadOnly": "Перелік упаковок поки лише для перегляду.",
+    "settings.packaging.packagesReadOnly": "Шаблонні упаковки — лише для перегляду. Справжні коробки (габарити й вага тари) — у «Склад → Пакувальні матеріали».",
     "settings.packaging.col.name": "Упаковка",
     "settings.packaging.col.dimensions": "Розміри (Д × Ш × В)",
     "settings.packaging.col.tare": "Вага тари",
@@ -334,13 +334,13 @@ const messages: MessageModule = {
     "settings.packaging.description": "The package and volumetric divisor used to calculate waybill weights.",
     "settings.packaging.defaultPackage": "Default package",
     "settings.packaging.defaultPackageHelp":
-      "Used when no box is chosen for the order: during packing the worker picks a box or the app selects one by dimensions and weight (Warehouse → Packaging materials).",
+      "A template for the demo and estimates only. Template dimensions and packaging weight never go into a real waybill: a box from “Warehouse → Packaging materials” (picked by the worker while packing or selected by the app from product dimensions) or a measured and weighed parcel is needed.",
     "settings.packaging.volumetricDivisor": "Volumetric weight divisor",
     "settings.packaging.volumetricDivisorHelp":
       "Volumetric weight = L × W × H (cm) / divisor. Chargeable weight is the greater of actual and volumetric.",
     "settings.packaging.divisorUnit": "cm³/kg",
     "settings.packaging.packagesTitle": "Available packages",
-    "settings.packaging.packagesReadOnly": "The package list is read-only for now.",
+    "settings.packaging.packagesReadOnly": "Template packages are view-only. Real boxes (dimensions and tare weight) live in “Warehouse → Packaging materials”.",
     "settings.packaging.col.name": "Package",
     "settings.packaging.col.dimensions": "Dimensions (L × W × H)",
     "settings.packaging.col.tare": "Tare weight",

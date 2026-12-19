@@ -61,7 +61,7 @@ const messages: MessageModule = {
     // Митні документи
     "settings.customs.title": "Митні документи",
     "settings.customs.description":
-      "Значення за замовчуванням для комерційного інвойсу й митних даних міжнародних відправлень.",
+      "Умови поставки й тип інвойсу для міжнародних відправлень. Митні дані кожного товару — у самому товарі.",
     "settings.customs.incoterm": "Умови поставки (Incoterms)",
     "settings.customs.incoterm.DAP": "DAP — мита й податки сплачує одержувач",
     "settings.customs.incoterm.DDP": "DDP — мита й податки сплачує відправник",
@@ -81,17 +81,12 @@ const messages: MessageModule = {
     "settings.customs.registrationAddressHelp":
       "Nova Post вимагає адресу реєстрації одержувача для посилок до Німеччини, Словаччини, Угорщини й Франції. Застосунок не знає адреси реєстрації клієнта, тому за замовчуванням накладну до цих країн створити не вдасться: запит зупиняється до надсилання, менеджер бачить помилку. Якщо дозволити, замість адреси реєстрації передається адреса доставки із замовлення — перевірте, що це прийнятно для вашого договору з Nova Post.",
     "settings.customs.hsTitle": "Коди УКТ ЗЕД (HS)",
-    "settings.customs.defaultsTitle": "Опис і матеріал за замовчуванням",
-    "settings.customs.defaultsNote":
-      "Підставляються в інвойс і накладну для товарів, у яких у картці не вказано митний опис або матеріал. Опис і матеріал товару мають пріоритет.",
-    "settings.customs.defaultDescription": "Опис англійською",
-    "settings.customs.defaultDescriptionHelp": "Наприклад: Tuning parts. Порожньо — товар без митного опису потрапить у «Проблеми».",
-    "settings.customs.defaultDescriptionLocal": "Опис українською",
-    "settings.customs.defaultDescriptionLocalHelp": "Наприклад: Тюнінг.",
-    "settings.customs.defaultMaterial": "Матеріал англійською",
-    "settings.customs.defaultMaterialHelp": "Наприклад: steel.",
-    "settings.customs.defaultMaterialLocal": "Матеріал українською",
-    "settings.customs.defaultMaterialLocalHelp": "Наприклад: сталь.",
+    "settings.customs.productDataTitle": "Митні дані — лише з товару",
+    "settings.customs.productDataNote":
+      "Опис англійською, матеріал, код HS, країна походження й вага беруться лише з товару (Shopify або «Інше → Товари»). Нічого не підставляється замість відсутнього: товар без митного опису потрапляє в «Проблеми», і накладна для нього не створюється.",
+    "settings.customs.manufacturerConfirm": "Підтверджую: ці товари виробляємо ми самі (номер виробника для митниці ЄС = номер товару в магазині)",
+    "settings.customs.manufacturerConfirmHelp":
+      "З 01.11.2026 митниця ЄС вимагає для кожного товару номер виробника. Без цього підтвердження накладні на продаж до країн ЄС не створюються: номер виробника не вигадується.",
     "settings.customs.hsNote":
       "Nova Post приймає лише коди з 8–10 цифр (УКТ ЗЕД). 6-значні коди HS, які зазвичай вносять у Shopify, перевізник відхиляє. Змінити код: у Shopify відкрийте товар (або варіант) → блок запасів (Inventory) або доставки → «Код HS» (Harmonized System code).",
 
@@ -416,7 +411,7 @@ const messages: MessageModule = {
     "settings.error.ioss": "IOSS: IM and 10 digits, e.g. IM1234567890.",
 
     "settings.customs.title": "Customs documents",
-    "settings.customs.description": "Defaults for the commercial invoice and customs data of international shipments.",
+    "settings.customs.description": "Delivery terms and invoice type for international shipments. Each product's customs data lives in the product itself.",
     "settings.customs.incoterm": "Delivery terms (Incoterms)",
     "settings.customs.incoterm.DAP": "DAP — the recipient pays duties and taxes",
     "settings.customs.incoterm.DDP": "DDP — the sender pays duties and taxes",
@@ -436,17 +431,12 @@ const messages: MessageModule = {
     "settings.customs.registrationAddressHelp":
       "Nova Post requires the recipient's registered address for parcels to Germany, Slovakia, Hungary and France. The app does not know the customer's registered address, so by default a waybill to these countries cannot be created: the request is stopped before it is sent and the manager sees an error. If you allow it, the order's shipping address is sent instead of the registered address — check that this is acceptable under your Nova Post contract.",
     "settings.customs.hsTitle": "UKTZED (HS) codes",
-    "settings.customs.defaultsTitle": "Default description and material",
-    "settings.customs.defaultsNote":
-      "Used in the invoice and waybill for products whose card has no customs description or material. The product's own description and material take priority.",
-    "settings.customs.defaultDescription": "Description in English",
-    "settings.customs.defaultDescriptionHelp": "For example: Tuning parts. If empty, a product without a customs description goes to Problems.",
-    "settings.customs.defaultDescriptionLocal": "Description in Ukrainian",
-    "settings.customs.defaultDescriptionLocalHelp": "For example: Тюнінг.",
-    "settings.customs.defaultMaterial": "Material in English",
-    "settings.customs.defaultMaterialHelp": "For example: steel.",
-    "settings.customs.defaultMaterialLocal": "Material in Ukrainian",
-    "settings.customs.defaultMaterialLocalHelp": "For example: сталь.",
+    "settings.customs.productDataTitle": "Customs data comes from the product only",
+    "settings.customs.productDataNote":
+      "The English description, material, HS code, country of origin and weight are taken only from the product (Shopify or “More → Products”). Nothing is substituted for missing data: a product without a customs description goes to Problems, and no waybill is created for it.",
+    "settings.customs.manufacturerConfirm": "I confirm: we manufacture these products ourselves (the manufacturer number for EU customs = the shop's item number)",
+    "settings.customs.manufacturerConfirmHelp":
+      "From 1 November 2026 EU customs require the manufacturer's number for every product. Without this confirmation no sale waybills to EU countries are created: the manufacturer number is never made up.",
     "settings.customs.hsNote":
       "Nova Post accepts only 8–10 digit codes (UKTZED). The 6-digit HS codes usually entered in Shopify are rejected by the carrier. To change a code: in Shopify open the product (or variant) → the Inventory or Shipping block → “HS code” (Harmonized System code).",
 

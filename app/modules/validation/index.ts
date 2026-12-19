@@ -87,11 +87,6 @@ export interface ValidationOptions {
    * і в країні доставки, вважається неоднозначним (рішення менеджера).
    */
   originCountry?: string | null;
-  /**
-   * Власник задав митний опис за замовчуванням (Налаштування → Митні документи): товар без власного опису не є
-   * помилкою — в інвойс і накладну піде опис за замовчуванням.
-   */
-  defaultCustomsDescription?: boolean;
 }
 
 function alternateCountries(options: ValidationOptions): string[] {
@@ -227,7 +222,7 @@ export function validateOrder(
     ...validateAddress(fixed.shipping, rules),
     ...validateShippingPhone(fixed.shipping.phone, country, rules, alternateCountries(options)),
     ...validateEmail(fixed.email, country, rules, options),
-    ...validateProducts(fixed.items, { defaultCustomsDescription: options.defaultCustomsDescription === true }),
+    ...validateProducts(fixed.items),
   ];
   return { issues, autoFixes, blocking: issues.some((i) => i.severity === "error") };
 }

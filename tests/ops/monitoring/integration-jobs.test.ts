@@ -11,6 +11,7 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { issues, jobs, messengerLinks, messengerOutbox, orders } from "~/db/schema";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
+import { claimJob, enqueueJob, failJob, JOB_SUPERSEDED_ERROR_PREFIX } from "~/modules/jobs/queue.server";
 import { runJobsOnce } from "~/modules/jobs/worker.server";
 import { INTEGRATION_FAILURE_THRESHOLD, INTEGRATION_WINDOW_HOURS, loadIntegrationHealth } from "~/modules/monitoring/detector.server";
 import { MONITORING_DETECT_INTERVAL_MS, MONITORING_JOB } from "~/modules/monitoring/jobs";
@@ -136,6 +137,30 @@ describe("integration errors", () => {
     expect(await integrationIssue(env, "telegram")).toMatchObject({ level: 1, params: { count: 3 } });
     const health = await loadIntegrationHealth(env.handle.db, NOW);
     expect(health.find((h) => h.integration === "telegram")?.count).toBe(3);
+  });
+
+  it("a recurring Shopify job that fails every run (its next run already queued) opens the issue; retired failed rows do not", async () => {
+    // Періодичне завдання спершу ставить наступний запуск, тож його збій завершується як «замінене» (failed), а не
+    // dead / queued. Раніше такі збої не рахувались — завдання могло падати щогодини без жодної тривоги.
+    const type = "shopify.fulfillment_refresh";
+    for (const hoursAgo of [5, 3, 1]) {
+      const when = at(NOW, -hoursAgo * HOUR);
+      await enqueueJob(env.handle.db, type, {}, { dedupeKey: type, runAt: when });
+      const job = (await claimJob(env.handle.db, "w", when))!;
+      expect(job.type).toBe(type);
+      await enqueueJob(env.handle.db, type, {}, { dedupeKey: type, runAt: at(when, HOUR) });
+      expect(await failJob(env.handle.db, job, "ShopifyApiError: Shopify request failed (503)", true, when)).toBe("superseded");
+      const [row] = await env.handle.db.select().from(jobs).where(eq(jobs.id, job.id));
+      expect(row).toMatchObject({ status: "failed", lastError: `${JOB_SUPERSEDED_ERROR_PREFIX}ShopifyApiError: Shopify request failed (503)` });
+      // Наступний запуск (у черзі) «виконується» далі в циклі — прибираємо, щоб наступна ітерація поставила свій.
+      await env.handle.db.delete(jobs).where(and(eq(jobs.type, type), eq(jobs.status, "queued")));
+    }
+    // Рядки failed, що не є збоєм (повтор «мертвих» власником, відновлення копії): не рахуються.
+    await addJob(env, { type: "shopify.sync_order", status: "failed", lastError: "Error: fictional failure", at: at(NOW, -1 * HOUR) });
+    await addJob(env, { type: "inventory.push", status: "failed", lastError: "backup.restored", at: at(NOW, -1 * HOUR) });
+    expect((await loadIntegrationHealth(env.handle.db, NOW)).find((h) => h.integration === "shopify")?.count).toBe(3);
+    expect((await detect(env, NOW)).opened).toBe(1);
+    expect(await integrationIssue(env, "shopify")).toMatchObject({ code: "INTEGRATION_ERROR", level: 1, params: { count: 3 } });
   });
 });
 

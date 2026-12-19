@@ -557,6 +557,28 @@ async function settleShopifyChangedIssue(tx: DbOrTx, orderId: string, appliedFie
     .where(eq(issues.id, open.id));
 }
 
+/**
+ * Поля контактів/адреси з відкритої проблеми SHOPIFY_ORDER_CHANGED: зміни Shopify, про які вже повідомлено, але які ще
+ * не застосовано (накладна, неперенесені правки). Знімок (orders.shopify_contact_snapshot) уже містить нове значення
+ * Shopify, тож без цього наступне читання сприйняло б різницю як зміну застосунку: поле зникло б із проблеми, а
+ * після скасування накладної нова накладна пішла б зі старими даними. Закрита / відхилена менеджером проблема —
+ * рішення людини: такі поля знову порівнюються зі знімком.
+ */
+async function pendingShopifyContactFields(tx: DbOrTx, orderId: string): Promise<Set<string>> {
+  const [open] = await tx
+    .select({ params: issues.params })
+    .from(issues)
+    .where(and(eq(issues.fingerprint, `${orderId}:SHOPIFY_ORDER_CHANGED:`), eq(issues.status, "open")));
+  const raw = typeof open?.params?.fields === "string" ? open.params.fields : "";
+  const contact = new Set(CONTACT_FIELDS.map((f) => f.field));
+  return new Set(
+    raw
+      .split(",")
+      .map((f) => f.trim())
+      .filter((f) => contact.has(f)),
+  );
+}
+
 async function settleFulfilledOutsideIssue(tx: DbOrTx, orderId: string) {
   const now = new Date();
   await tx
@@ -646,6 +668,8 @@ async function applyOrderInTx(tx: Tx, ctx: ServiceContext, m: MappedOrder, mode:
     shopifyContactSnapshot: contactSnapshotOf(m),
     // Етап 6: Order.test (уже отримуване) — тестові замовлення фінанси не враховують без includeTestOrders (§2.5).
     shopifyTest: m.test,
+    // Коментар до замовлення в застосунку не редагується — актуальний з Shopify (картка комплектації, «Коментар клієнта»).
+    note: m.note,
   };
 
   if (!existing) {
@@ -708,7 +732,12 @@ async function applyOrderInTx(tx: Tx, ctx: ServiceContext, m: MappedOrder, mode:
     (c) => c.from !== c.to,
   );
   const appSide = await fieldsUnchangedInShopify(tx, existing, differing);
+  // Повідомлені, але не застосовані зміни Shopify лишаються змінами Shopify, доки їх не застосовано / не відхилено.
+  const pendingContact = await pendingShopifyContactFields(tx, existing.id);
+  for (const f of pendingContact) appSide.delete(f);
   const changes = differing.filter((c) => !appSide.has(c.field));
+  // Shopify знову збігається із застосунком у полі, про яке повідомлялося, — ця частина проблеми вже не діє.
+  const matchedAgain = [...pendingContact].filter((f) => !differing.some((c) => c.field === f));
   const lineDiff = await diffLineItems(tx, existing.id, m);
   const open = existing.status !== "cancelled" && !isShipped(existing.status);
   // Нове виконання фізичних товарів у Shopify: змінився статус виконання або (за того самого часткового) Shopify уперше
@@ -730,9 +759,9 @@ async function applyOrderInTx(tx: Tx, ctx: ServiceContext, m: MappedOrder, mode:
   if (!lineDiff.changed) await backfillLineDetails(tx, lineDiff.stored, m);
   if (changes.length === 0 && !lineDiff.changed && !fulfilledOutside) {
     // Позиції Shopify знову збігаються зі збереженими — неперенесених змін позицій більше немає.
+    await settleShopifyChangedIssue(tx, existing.id, [...matchedAgain, ...(pendingBefore ? ["lineItems"] : [])]);
     if (!pendingBefore) return { result: shippedQtyApplied > 0 ? ("updated" as const) : ("unchanged" as const), orderId: existing.id, process: false };
     await setLinesPending(tx, existing.id, null);
-    await settleShopifyChangedIssue(tx, existing.id, ["lineItems"]);
     return { result: "updated" as const, orderId: existing.id, process: false };
   }
 
@@ -784,7 +813,7 @@ async function applyOrderInTx(tx: Tx, ctx: ServiceContext, m: MappedOrder, mode:
   if (linesPendingNow && !pendingBefore) await setLinesPending(tx, existing.id, new Date());
   else if (linesSettled) await setLinesPending(tx, existing.id, null);
   if (reported.length > 0) await openSyncIssue(tx, existing.id, "SHOPIFY_ORDER_CHANGED", { fields: reported.join(", ") });
-  else await settleShopifyChangedIssue(tx, existing.id, [...history.map((h) => h.field), ...(linesSettled ? ["lineItems"] : [])]);
+  else await settleShopifyChangedIssue(tx, existing.id, [...history.map((h) => h.field), ...matchedAgain, ...(linesSettled ? ["lineItems"] : [])]);
   if (fulfilledOutside) await openSyncIssue(tx, existing.id, "SHOPIFY_FULFILLED_OUTSIDE_APP", { status: m.fulfillmentStatus ?? "" });
   // Якщо замовлення вже перевірялося — перевіряємо повторно з новими даними.
   if (history.length > 0 && existing.status !== "paid") await validateOrderInTx(tx, { ...ctx, actor: SYSTEM_ACTOR }, existing.id, "after_edit");
@@ -988,13 +1017,19 @@ export async function importOrdersPage(
 // ---------------------------------------------------------------------------
 
 /**
+ * Код регіону Shopify (MailingAddress.provinceCode): "TX", "ON", "13" або з префіксом країни ("JP-13"). Застосунок
+ * зберігає саме код, коли Shopify його повідомив (mappers.ts), тож такий код можна повернути в Shopify без змін.
+ */
+const PROVINCE_CODE_RE = /^[A-Z0-9]{1,3}(?:-[A-Z0-9]{1,3})?$/;
+
+/**
  * Вхід для orderUpdate. Усі поля адреси передаються явно (порожнє → null): інакше при зміні країни
  * в Shopify лишався б старий регіон/індекс попередньої країни, і Shopify відхиляв би країну та індекс.
- * Регіон передається лише як код (provinceCode, напр. "TX", "ON"); назва регіону без коду → null.
+ * Регіон передається лише як код (provinceCode, напр. "TX", "ON", "JP-13"); назва регіону без коду → null.
  */
 export function buildOrderUpdateInput(order: OrderRow) {
   const a = shippingAddressOf(order);
-  const provinceCode = a.province && /^[A-Z0-9]{1,3}$/.test(a.province) ? a.province : null;
+  const provinceCode = a.province && PROVINCE_CODE_RE.test(a.province) ? a.province : null;
   return {
     id: order.shopifyOrderId,
     email: order.email,

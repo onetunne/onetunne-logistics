@@ -6,6 +6,9 @@
  * (CreateShipmentRequest.customs + customsItems) і перевірки повноти митних даних.
  *
  * Дані не вигадуються: відсутні HS-код/країна походження/опис позначаються в `missing`.
+ * Митні дані позицій — ЛИШЕ з товару (Shopify або «Товари»): описи й матеріал «за замовчуванням» із налаштувань не
+ * підставляються (рішення власника 2026-12-19), номер виробника для митниці ЄС — лише з підтвердженням власника
+ * (customs.manufacturerConfirmed). Назва товару замість опису — лише для показу (друк), не для перевізника.
  */
 import { addMoney, fromMinor, isDecimalString, multiplyMoney, toMinor } from "~/lib/money";
 import { effectiveLineQuantity } from "~/modules/inventory/quantities";
@@ -87,11 +90,13 @@ export interface InvoiceLine {
   position: number;
   sku: string | null;
   title: string;
-  /** Митний опис англійською (або назва товару, якщо опису немає — тоді є в missing). */
+  /** Митний опис англійською (або назва товару, якщо опису немає — тоді є в missing). Для показу. */
   description: string;
+  /** Митний опис англійською ЛИШЕ з даних товару (null — немає): саме він іде перевізнику. */
+  customsDescription: string | null;
   descriptionLocal: string | null;
   material: string | null;
-  /** Матеріал українською (лише з налаштування «Матеріал за замовчуванням», коли в товарі матеріалу немає). */
+  /** Матеріал українською: у даних товару такого поля немає, а «матеріал за замовчуванням» більше не підставляється. */
   materialLocal?: string | null;
   hsCode: string | null;
   countryOfOrigin: string | null;
@@ -107,6 +112,11 @@ export interface InvoiceLine {
   productId: string | null;
   /** Звідки productId: SKU або номер варіанта Shopify (показується в перевірці перед створенням). */
   productIdSource: "sku" | "shopify_variant" | null;
+  /**
+   * Номер виробника (NS-PID, митниця ЄС): = productId лише коли власник підтвердив, що товари виробляє сам магазин
+   * (customs.manufacturerConfirmed); інакше null — накладна до ЄС не створюється (дані не вигадуються).
+   */
+  manufacturerProductId: string | null;
   /** GTIN / EAN зі штрихкоду варіанта — лише коректний (gtinOf), інакше null. */
   gtin: string | null;
 }
@@ -255,13 +265,7 @@ export function buildCommercialInvoice(input: {
 }): CommercialInvoice {
   const { order, items, settings } = input;
   const s = settings.shipper;
-  // Опис і матеріал за замовчуванням (налаштування власника) — лише коли в товарі їх немає; товар має пріоритет.
-  const defaults = {
-    description: clean(settings.customs.defaultDescription),
-    descriptionLocal: clean(settings.customs.defaultDescriptionLocal),
-    material: clean(settings.customs.defaultMaterial),
-    materialLocal: clean(settings.customs.defaultMaterialLocal),
-  };
+  const manufacturerConfirmed = settings.customs.manufacturerConfirmed === true;
   const missing: CommercialInvoice["missing"] = [];
   // Лише одиниці, що відправляються (ті самі, що пакуються й зважуються): повернені/видалені не декларуються.
   const shipped = shippedInvoiceLines(items, order.subtotal);
@@ -271,26 +275,28 @@ export function buildCommercialInvoice(input: {
     const hsCode = normalizeHsCode(v?.hsCode ?? "") ?? null;
     const origin = clean(v?.countryOfOrigin)?.toUpperCase() ?? null;
     const ownDescription = clean(v?.customsDescription);
-    const description = ownDescription ?? defaults.description;
     const ownMaterial = clean(v?.material);
     const weight = v?.weightGrams && v.weightGrams > 0 ? v.weightGrams : null;
     if (!hsCode) missing.push({ position, field: "hsCode" });
     if (!origin) missing.push({ position, field: "countryOfOrigin" });
-    if (!description) missing.push({ position, field: "customsDescription" });
+    if (!ownDescription) missing.push({ position, field: "customsDescription" });
     if (weight === null) missing.push({ position, field: "weight" });
     const sku = clean(v?.sku) ?? clean(item.sku);
     const variantNumber = shopifyVariantNumber(v?.shopifyVariantId);
+    const productId = sku ?? variantNumber;
     return {
       position,
       sku,
-      productId: sku ?? variantNumber,
+      productId,
       productIdSource: sku ? "sku" : variantNumber ? "shopify_variant" : null,
+      manufacturerProductId: manufacturerConfirmed ? productId : null,
       gtin: gtinOf(v?.barcode),
       title: item.title,
-      description: description ?? item.title,
-      descriptionLocal: clean(v?.customsDescriptionLocal) ?? (ownDescription ? null : defaults.descriptionLocal),
-      material: ownMaterial ?? defaults.material,
-      materialLocal: ownMaterial ? null : defaults.materialLocal,
+      description: ownDescription ?? item.title,
+      customsDescription: ownDescription,
+      descriptionLocal: clean(v?.customsDescriptionLocal),
+      material: ownMaterial,
+      materialLocal: null,
       hsCode,
       countryOfOrigin: origin,
       quantity,
@@ -364,7 +370,8 @@ export function toCustomsDeclaration(invoice: CommercialInvoice): CustomsDeclara
 export function toCustomsItems(invoice: CommercialInvoice): CustomsItem[] {
   return invoice.lines.map((l) => ({
     sku: l.sku,
-    description: l.description,
+    // Лише опис товару: немає — порожньо (перевізник отримає відмову до запиту; назву товару не підставляємо).
+    description: l.customsDescription ?? "",
     descriptionLocal: l.descriptionLocal,
     hsCode: l.hsCode ?? "",
     countryOfOrigin: l.countryOfOrigin ?? "",
@@ -375,8 +382,8 @@ export function toCustomsItems(invoice: CommercialInvoice): CustomsItem[] {
     materialLocal: l.materialLocal ?? null,
     producerAndModel: null,
     merchantProductId: l.productId,
-    // ONE TUNNE — виробник своїх товарів: номер виробника збігається з номером у магазині (як у прикладі Nova Post).
-    manufacturerProductId: l.productId,
+    // Номер виробника = номер у магазині лише з підтвердженням власника «товари виробляємо самі» (customs.manufacturerConfirmed).
+    manufacturerProductId: l.manufacturerProductId,
     gtin: l.gtin,
   }));
 }
@@ -424,7 +431,9 @@ export function withSentCustomsData(invoice: CommercialInvoice, sent: SentCustom
       productId: sentProductId ?? line.productId,
       productIdSource: sentProductId ? (sentProductId === clean(item.sku) ? "sku" : "shopify_variant") : line.productIdSource,
       gtin: "gtin" in item ? clean(item.gtin) : line.gtin,
+      manufacturerProductId: "manufacturerProductId" in item ? clean(item.manufacturerProductId) : line.manufacturerProductId,
       description: clean(item.description) ?? line.description,
+      customsDescription: clean(item.description),
       descriptionLocal: clean(item.descriptionLocal),
       material: clean(item.material),
       materialLocal: clean(item.materialLocal),

@@ -37,6 +37,7 @@ import {
 import { CARRIER_TIMEOUT_MS, createWaybill, STALE_CREATING_MS } from "~/modules/shipments/waybill.server";
 import type { ServiceContext } from "~/server/types";
 import { createTestEnv, OWNER, type TestEnv } from "../helpers";
+import { giveRealWaybillData } from "../helpers/real-waybill-data";
 import { validatePaidOrders } from "../stage7/bulk/helpers";
 import { cloneOrders, FakeCarrierBackend, StrictCarrier, strictRegistry, waitFor } from "./duplicates/helpers";
 
@@ -95,6 +96,8 @@ describe("stuck «creating» waybills: read-only reconcile job", () => {
 
   /** Натискання «Створити накладну», після якого процес «загинув» посеред запиту: запис creating лишається. */
   async function startStuck(orderId: string, adapter: CarrierAdapter) {
+    // Справжній перевізник (mode "live") — лише справжні дані: коробка з габаритами й тарою, номер виробника.
+    await giveRealWaybillData(env, orderId);
     void createWaybill({ ...env.ctx(OWNER), carriers: createCarrierRegistry([adapter], adapter.code) }, orderId, { source: "manual" }).catch(
       () => undefined,
     );

@@ -32,7 +32,8 @@ import { updateSetting, getSetting } from "~/modules/settings/settings.server";
 import { createSyncHandlers } from "~/modules/shopify-sync/handlers.server";
 import { JOB } from "~/modules/shopify-sync/jobs";
 import { handleShopifyWebhook } from "~/modules/shopify-sync/webhooks.server";
-import { currentShop, recordInstallation, startOrdersImport } from "~/modules/shopify-sync/sync.server";
+import { currentShop, recordInstallation, startOrdersImport, upsertOrder } from "~/modules/shopify-sync/sync.server";
+import { mapOrder } from "~/modules/shopify-sync/mappers";
 import {
   STORE_DATA_TABLES,
   STORE_KEPT_TABLES,
@@ -40,6 +41,7 @@ import {
   assertShopAllowed,
   boundShop,
   compareWithShopify,
+  comparisonTimeZone,
   defaultImportSince,
   listArchives,
   paidOrdersQuery,
@@ -74,7 +76,7 @@ function adminFor(shop: string): AdminGraphql {
       const exact = (n: number) => ({ count: n, precision: "EXACT" });
       const variants = [...store.products.values()].reduce((s, p) => s + p.variants.nodes.length, 0);
       return {
-        shop: { name: "Main", myshopifyDomain: shop, currencyCode: "EUR", primaryDomain: { host: "example.com" } },
+        shop: { name: "Main", myshopifyDomain: shop, currencyCode: "EUR", ianaTimezone: "Europe/Kyiv", primaryDomain: { host: "example.com" } },
         allOrders: exact(store.orders.size + 1),
         paidOrders: exact(store.orders.size),
         products: exact(store.products.size),
@@ -274,6 +276,17 @@ describe("switching to the main store", () => {
     expect(install?.scopes).toBe("read_all_orders,read_inventory,read_products,write_orders");
     expect(paidOrdersQuery("2026-01-01")).toContain("financial_status:paid");
     await expect(compareWithShopify(h.db, adminFor(NEW), "01.01.2026")).rejects.toThrow();
+
+    // Той самий набір, що й «Оплачені» Shopify: скасоване неоплачене (застосунок його зберігає) не рахується; межа дня —
+    // у часовому поясі магазину (01.01 00:30 за Києвом = 31.12 22:30 UTC — уже «від 01.01»).
+    await upsertOrder(ctx, mapOrder(gqlOrder(8801, { displayFinancialStatus: "VOIDED", cancelledAt: "2026-02-01T11:00:00Z", processedAt: "2026-02-01T10:00:00Z", createdAt: "2026-02-01T10:00:00Z" })), "import");
+    await upsertOrder(ctx, mapOrder(gqlOrder(8802, { processedAt: "2025-12-31T22:30:00Z", createdAt: "2025-12-31T22:30:00Z" })), "import");
+    await upsertOrder(ctx, mapOrder(gqlOrder(8803, { processedAt: "2025-12-31T21:30:00Z", createdAt: "2025-12-31T21:30:00Z" })), "import");
+    expect((await compareWithShopify(h.db, adminFor(NEW), "2026-01-01")).local.orders).toBe(4);
+    expect(comparisonTimeZone("Europe/Kyiv")).toBe("Europe/Kyiv");
+    expect(comparisonTimeZone("America/Argentina/Buenos_Aires")).toBe("America/Argentina/Buenos_Aires");
+    expect(comparisonTimeZone("x'; drop table orders; --")).toBe("UTC");
+    expect(comparisonTimeZone(null)).toBe("UTC");
   });
 });
 

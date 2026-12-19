@@ -27,7 +27,15 @@ interface GraphqlResponseLike {
   headers?: { get(name: string): string | null };
 }
 
-type RawGraphql = (query: string, options?: { variables?: Record<string, unknown> }) => Promise<GraphqlResponseLike>;
+type RawGraphql = (query: string, options?: { variables?: Record<string, unknown>; signal?: AbortSignal }) => Promise<GraphqlResponseLike>;
+
+/**
+ * Найдовше очікування відповіді Shopify на один запит GraphQL (мс). Без межі завислий запит (fetch Node чекає заголовків
+ * до 5 хв, тіла — ще до 5 хв між частинами) тримав би завдання черги, а всередині транзакції — і з'єднання з базою та
+ * блокування рядків (аудит стабільності перед запуском). Звичайна відповідь — секунди; після межі — повторювана помилка
+ * TIMEOUT (завдання повториться з паузою; мутації, що могли застосуватись, звіряються самі: трек-номер, @idempotent).
+ */
+export const SHOPIFY_GRAPHQL_TIMEOUT_MS = 60_000;
 
 interface GraphqlErrorEntry {
   message: string;
@@ -120,13 +128,18 @@ function thrownGraphqlBody(e: unknown): { errors: GraphqlErrorEntry[]; extension
  * Обгортка над `admin.graphql` бібліотеки Shopify: розбір помилок і класифікація для повторів; запитувана/фактична
  * вартість (extensions.cost) понад QUERY_COST_WARN_THRESHOLD — попередження в журналі (лише назва операції й числа).
  */
-export function wrapAdminGraphql(raw: RawGraphql): AdminGraphql {
+export function wrapAdminGraphql(raw: RawGraphql, opts: { timeoutMs?: number } = {}): AdminGraphql {
+  const timeoutMs = opts.timeoutMs ?? SHOPIFY_GRAPHQL_TIMEOUT_MS;
   const fn: AdminGraphql = async <T>(query: string, variables?: Record<string, unknown>): Promise<T> => {
     const operation = operationNameOf(query);
+    const signal = AbortSignal.timeout(timeoutMs);
     let response: GraphqlResponseLike;
     try {
-      response = await raw(query, variables ? { variables } : undefined);
+      response = await raw(query, variables ? { variables, signal } : { signal });
     } catch (e) {
+      if (signal.aborted) {
+        throw new ShopifyApiError(`Shopify request timed out after ${Math.round(timeoutMs / 1000)} s`, true, "TIMEOUT");
+      }
       const thrown = thrownGraphqlBody(e);
       if (thrown) {
         logQueryCost(operation, thrown.extensions?.cost);
@@ -155,6 +168,26 @@ export async function adminClientFor(shop: string): Promise<AdminGraphql> {
   await assertShopAllowed((await getProductionRuntime()).handle.db, shop);
   const { getShopify } = await import("~/shopify.server");
   const shopify = await getShopify();
-  const { admin } = await shopify.unauthenticated.admin(shop);
-  return wrapAdminGraphql(admin.graphql as unknown as RawGraphql);
+  let admin: { graphql: unknown };
+  try {
+    ({ admin } = await shopify.unauthenticated.admin(shop));
+  } catch (e) {
+    throw offlineSessionError(e);
+  }
+  return wrapAdminGraphql(admin.graphql as RawGraphql);
+}
+
+/**
+ * Бібліотека Shopify (helpers/refresh-token) при збої оновлення офлайн-токена кидає НЕ Error, а Response зі статусом 500:
+ * підклас InvalidRefreshTokenResponse — токен оновлення недійсний (Shopify відповів 401 invalid_request), звичайний
+ * Response — будь-який інший збій (мережа, 5xx). Без перетворення в журналі й jobs.last_error було «[object Response]»
+ * (аудит стабільності). Обидва випадки повторювані: після того як власник відкриє застосунок у Shopify Admin, вхід
+ * (token exchange) збереже нову офлайн-сесію, і завдання пройдуть. Інші помилки — без змін.
+ */
+export function offlineSessionError(e: unknown): unknown {
+  if (!(e instanceof Response)) return e;
+  if (e.constructor?.name === "InvalidRefreshTokenResponse") {
+    return new ShopifyApiError("Shopify access token can no longer be refreshed: open the app in Shopify admin to renew access", true, "TOKEN_REFRESH_INVALID");
+  }
+  return new ShopifyApiError(`Shopify access token refresh failed (HTTP ${e.status})`, true, "TOKEN_REFRESH_FAILED");
 }

@@ -131,6 +131,9 @@ export async function releaseJob(db: DbOrTx, job: JobRow): Promise<boolean> {
   return rows.length > 0;
 }
 
+/** Початок last_error невдалої спроби, яку замінило нове завдання з тим самим dedupeKey (failJob → "superseded"). */
+export const JOB_SUPERSEDED_ERROR_PREFIX = "superseded: ";
+
 export function backoffMs(attempts: number): number {
   return Math.min(BASE_BACKOFF_MS * 2 ** Math.max(0, attempts - 1), MAX_BACKOFF_MS);
 }
@@ -138,7 +141,10 @@ export function backoffMs(attempts: number): number {
 /**
  * Невдала спроба. retryable=false або вичерпано спроби → dead.
  * Якщо поки завдання виконувалося, у черзі з'явилося нове з тим самим dedupeKey — це завдання
- * завершується як failed (нове виконає ту саму роботу зі свіжими даними).
+ * завершується як failed (нове виконає ту саму роботу зі свіжими даними), last_error — з префіксом
+ * JOB_SUPERSEDED_ERROR_PREFIX. Так завершуються збої ПЕРІОДИЧНИХ завдань (обробник спершу ставить наступний запуск):
+ * детектор INTEGRATION_ERROR рахує їх за префіксом (інакше завдання, що щогодини падає, ніколи не дало б тривоги — аудит
+ * стабільності перед запуском); інші failed (повтор «мертвих», відновлення копії, старі невідомі типи) — не збої.
  * "lost" — завдання вже не наше (його перехопив інший обробник): стан не змінено.
  */
 export async function failJob(
@@ -167,7 +173,7 @@ export async function failJob(
     if (dup) {
       const rows = await db
         .update(jobs)
-        .set({ status: "failed", lastError: message, lockedAt: null, lockedBy: null, updatedAt: now })
+        .set({ status: "failed", lastError: `${JOB_SUPERSEDED_ERROR_PREFIX}${message}`.slice(0, 500), lockedAt: null, lockedBy: null, updatedAt: now })
         .where(mine)
         .returning({ id: jobs.id });
       return rows.length > 0 ? "superseded" : "lost";

@@ -21,7 +21,8 @@ import { initializeInventory } from "~/modules/inventory/opening.server";
 import { startPacking } from "~/modules/packing/packing.server";
 import { loadOrderRow } from "~/modules/orders/repository.server";
 import { confirmShippedOutsideApp, shippedOutsideAvailable, shippedOutsideState } from "~/modules/orders/shipped-outside.server";
-import { validateOrderById } from "~/modules/orders/workflow.server";
+import { dismissIssue, validateOrderById } from "~/modules/orders/workflow.server";
+import { closeDataIssuesOfShippedOrders } from "~/modules/problems/shipped-orders.server";
 import { updateSetting } from "~/modules/settings/settings.server";
 import { reissueWaybill } from "~/modules/shipments/reissue.server";
 import { cancelWaybillDetailed, createWaybill } from "~/modules/shipments/waybill.server";
@@ -202,6 +203,70 @@ describe("Shopify line changes while a waybill is active (inventory-2, regressio
   });
 });
 
+describe("Shopify contact changes reported while the order cannot take them (audit: lost city)", () => {
+  it("a reported address change is kept when a second Shopify change follows and is applied after the waybill is cancelled", async () => {
+    await shopifyHas(order(9210, { lineItems: lines(line(9210, 2)) }));
+    const shipment = await readyWaybill(9210);
+    const base = store.orders.get(gid(9210))!;
+    const oldCity = (await orderRow(9210)).shipCity;
+    const moved = { ...base.shippingAddress!, city: "Fictional New City" };
+    expect((await shopifyHas(order(9210, { minutes: 5, lineItems: lines(line(9210, 2)), shippingAddress: moved }))).result).toBe("conflict_reported");
+    const issueFields = async () =>
+      String((await openIssues(9210)).find((i) => i.code === "SHOPIFY_ORDER_CHANGED")?.params?.fields ?? "")
+        .split(", ")
+        .filter(Boolean)
+        .sort();
+    expect(await issueFields()).toEqual(["shipping.city"]);
+
+    // Друга зміна в Shopify (позиції; знімок уже містить нове місто) — місто з проблеми не зникає.
+    expect((await shopifyHas(order(9210, { minutes: 6, lineItems: lines(line(9210, 2, 1)), shippingAddress: moved }))).result).toBe(
+      "conflict_reported",
+    );
+    expect(await issueFields()).toEqual(["lineItems", "shipping.city"]);
+    // І наступне читання без нових змін нічого не губить.
+    await shopifyHas(order(9210, { minutes: 7, lineItems: lines(line(9210, 2, 1)), shippingAddress: moved, note: "fictional note" }));
+    expect(await issueFields()).toEqual(["lineItems", "shipping.city"]);
+    expect((await orderRow(9210)).shipCity).toBe(oldCity);
+    expect((await orderRow(9210)).note).toBe("fictional note");
+
+    // Після скасування накладної повторне читання застосовує обидві зміни й закриває проблему.
+    await cancelWaybillDetailed(ctx, shipment.id, { purpose: "correction" });
+    await runQueuedOrderSync(9210);
+    expect((await orderRow(9210)).shipCity).toBe("Fictional New City");
+    expect((await lineRows(9210))[0]).toMatchObject({ currentQuantity: 1 });
+    const [changed] = await h.db
+      .select()
+      .from(issues)
+      .where(and(eq(issues.orderId, (await orderRow(9210)).id), eq(issues.code, "SHOPIFY_ORDER_CHANGED")));
+    expect(changed).toMatchObject({ status: "resolved", resolution: "shopify_applied" });
+    const history = await h.db
+      .select()
+      .from(orderChanges)
+      .where(and(eq(orderChanges.orderId, (await orderRow(9210)).id), eq(orderChanges.field, "shipping.city")));
+    expect(history.map((c) => [c.newValue, c.source])).toEqual([["Fictional New City", "shopify_sync"]]);
+  });
+
+  it("Shopify reverting a reported field closes that part of the problem; a dismissed problem is not reopened by the next read", async () => {
+    await shopifyHas(order(9211, { lineItems: lines(line(9211, 1)) }));
+    await readyWaybill(9211);
+    const base = store.orders.get(gid(9211))!;
+    const moved = { ...base.shippingAddress!, city: "Fictional Other City" };
+    await shopifyHas(order(9211, { minutes: 5, lineItems: lines(line(9211, 1)), shippingAddress: moved }));
+    expect((await openIssues(9211)).map((i) => i.code)).toContain("SHOPIFY_ORDER_CHANGED");
+    // Shopify повернув старе місто — проблему закрито системою.
+    await shopifyHas(order(9211, { minutes: 6, lineItems: lines(line(9211, 1)), shippingAddress: base.shippingAddress }));
+    expect((await openIssues(9211)).map((i) => i.code)).not.toContain("SHOPIFY_ORDER_CHANGED");
+
+    // Знову змінено → менеджер відхилив попередження → наступні читання без нових змін його не відкривають.
+    await shopifyHas(order(9211, { minutes: 7, lineItems: lines(line(9211, 1)), shippingAddress: moved }));
+    const [open] = (await openIssues(9211)).filter((i) => i.code === "SHOPIFY_ORDER_CHANGED");
+    expect(open).toBeDefined();
+    await h.db.update(issues).set({ status: "dismissed", resolvedAt: new Date() }).where(eq(issues.id, open!.id));
+    await shopifyHas(order(9211, { minutes: 8, lineItems: lines(line(9211, 1)), shippingAddress: moved }));
+    expect((await openIssues(9211)).map((i) => i.code)).not.toContain("SHOPIFY_ORDER_CHANGED");
+  });
+});
+
 describe("variant deleted in Shopify (regressions-2)", () => {
   it("keeps the local variant link, the reservation and the order state", async () => {
     await shopifyHas(order(9301, { lineItems: lines(line(9301, 1)) }));
@@ -277,6 +342,48 @@ describe("orders fulfilled in Shopify outside the app (inventory-3/5, regression
     // Повтор нічого не змінює.
     expect(await confirmShippedOutsideApp(ctx, o.id)).toEqual({ kind: "already_shipped" });
     expect(await balance(h.db, item)).toMatchObject({ onHand: before.onHand - 1, reserved: before.reserved });
+  });
+
+  it("closes the order's data-check errors (they can no longer be fixed); a cancellation after shipment can be dismissed by hand", async () => {
+    // Помилка перевірки даних: відсутнє місто (замовлення «Потребує виправлення»).
+    const base = order(9410, { lineItems: lines(line(9410, 1)) });
+    await shopifyHas({ ...base, shippingAddress: { ...base.shippingAddress!, city: null } });
+    const o = await orderRow(9410);
+    await validateOrderById(ctx, o.id, "manual");
+    expect((await orderRow(9410)).status).toBe("needs_correction");
+    const dataIssues = (await openIssues(9410)).filter((i) => i.severity === "error" && !i.code.startsWith("SHOPIFY_"));
+    expect(dataIssues.length).toBeGreaterThan(0);
+    await shopifyHas({ ...order(9410, { minutes: 5, displayFulfillmentStatus: "FULFILLED", lineItems: lines(line(9410, 1)) }), shippingAddress: { ...base.shippingAddress!, city: null } });
+    expect(await confirmShippedOutsideApp({ ...ctx, actor: MANAGER }, o.id)).toMatchObject({ kind: "confirmed" });
+    for (const d of dataIssues) {
+      const [after] = await h.db.select().from(issues).where(eq(issues.id, d.id));
+      expect(after).toMatchObject({ status: "resolved", resolution: "order_shipped", resolvedBy: MANAGER.id });
+    }
+    expect((await openIssues(9410)).filter((i) => !i.code.startsWith("SHOPIFY_"))).toHaveLength(0);
+
+    // Скасування в Shopify після відправлення — помилка, яку менеджер закриває після рішення (повернення тощо).
+    await shopifyHas({
+      ...order(9410, { minutes: 6, displayFulfillmentStatus: "FULFILLED", cancelledAt: at(6), lineItems: lines(line(9410, 1)) }),
+      shippingAddress: { ...base.shippingAddress!, city: null },
+    });
+    const [cancelled] = (await openIssues(9410)).filter((i) => i.code === "SHOPIFY_CANCELLED_AFTER_SHIPMENT");
+    expect(cancelled).toMatchObject({ severity: "error" });
+    await dismissIssue({ ...ctx, actor: MANAGER }, cancelled!.id);
+    expect((await h.db.select().from(issues).where(eq(issues.id, cancelled!.id)))[0]).toMatchObject({ status: "dismissed" });
+  });
+
+  it("the daily purge closes data-check errors of orders already shipped before this fix", async () => {
+    const base = order(9411, { lineItems: lines(line(9411, 1)) });
+    await shopifyHas({ ...base, shippingAddress: { ...base.shippingAddress!, city: null } });
+    const o = await orderRow(9411);
+    await validateOrderById(ctx, o.id, "manual");
+    const open = (await openIssues(9411)).filter((i) => !i.code.startsWith("SHOPIFY_"));
+    expect(open.length).toBeGreaterThan(0);
+    // Як до виправлення: замовлення відправлене, помилки відкриті.
+    await h.db.update(orders).set({ status: "handed_to_carrier" }).where(eq(orders.id, o.id));
+    expect(await closeDataIssuesOfShippedOrders(h.db)).toBeGreaterThanOrEqual(open.length);
+    expect((await openIssues(9411)).filter((i) => !i.code.startsWith("SHOPIFY_"))).toHaveLength(0);
+    expect(await closeDataIssuesOfShippedOrders(h.db)).toBe(0);
   });
 
   it("is refused when Shopify does not show the order fulfilled or when an app waybill is active", async () => {
@@ -372,7 +479,10 @@ describe("partial fulfillment of items that need no shipping (gift cards, digita
     await upsertProduct(h.db, mapProduct(gqlProduct(2)), "EUR");
     await updateSetting(h.db, OWNER, "automation", { mode: "auto", globalPause: false });
     try {
-      const r = await shopifyHas(order(9601, { displayFulfillmentStatus: "PARTIALLY_FULFILLED", lineItems: lines(holder(9601, 1), giftCard(9601)) }));
+      // Справжнє (не тестове) замовлення: тестові замовлення Shopify автоматично накладної не отримують (processPaidOrder).
+      const r = await shopifyHas(
+        order(9601, { test: false, displayFulfillmentStatus: "PARTIALLY_FULFILLED", lineItems: lines(holder(9601, 1), giftCard(9601)) }),
+      );
       expect(r.result).toBe("created");
     } finally {
       await updateSetting(h.db, OWNER, "automation", { mode: "semi", globalPause: false });

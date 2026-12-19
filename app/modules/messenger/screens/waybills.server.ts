@@ -75,6 +75,7 @@ const BLOCKED_REASONS: ReadonlySet<string> = new Set<BlockedReason | "waybill_ac
   "in_progress",
   "shopify_lines_pending",
   "fulfilled_in_shopify",
+  "substitute_data",
   "waybill_active",
 ]);
 

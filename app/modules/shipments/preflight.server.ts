@@ -7,16 +7,15 @@
  * Не гарантує, що перевізник прийме накладну: частину правил (довідники, договір, тарифи) перевіряє лише сам
  * перевізник під час створення. Без персональних даних у результаті (лише країна/місто одержувача).
  */
-import { randomUUID } from "node:crypto";
 import { isOrderFulfilledInShopify } from "~/domain/order-status";
 import { requirePermission } from "~/domain/permissions";
 import { EU_COUNTRY_CODES, NOVA_POST_CODE, NOVA_POST_DIVISION_NUMBER_PATTERN } from "~/integrations/carriers/nova-post/mapping";
 import type { CarrierErrorDetail } from "~/integrations/carriers/types";
 import { loadCountryRules, loadLineItems, loadOrderRow, toValidationInput } from "~/modules/orders/repository.server";
 import { validationOptions } from "~/modules/orders/workflow.server";
-import { isParcelWeightOwnerVerified, planParcelBox } from "~/modules/packaging/parcel.server";
 import { getSettings } from "~/modules/settings/settings.server";
-import { buildShipmentRequest, findActiveShipment, missingShipperFields, referenceFor } from "~/modules/shipments/waybill.server";
+import { requiresRealData, substituteDataParams, substituteDataProblems } from "~/modules/shipments/real-data";
+import { dryRunShipmentRequest, findActiveShipment, missingShipperFields } from "~/modules/shipments/waybill.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import { validateOrder } from "~/modules/validation";
 import type { ServiceContext } from "~/server/types";
@@ -29,6 +28,8 @@ export const PREFLIGHT_CHECKS = [
   "shipper",
   "division",
   "validation",
+  /** Лише для справжнього перевізника: у запиті немає шаблонів і підстановок (shipments/real-data.ts). */
+  "realData",
   "carrierRules",
 ] as const;
 export type PreflightCheckKey = (typeof PREFLIGHT_CHECKS)[number];
@@ -120,10 +121,11 @@ export async function preflightWaybill(ctx: ServiceContext, orderId: string): Pr
   checks.push({ key: "validation", ok: !check.blocking, params: { count: check.issues.filter((i) => i.severity === "error").length } });
 
   // Той самий запит, що й createWaybill (коробка, вага, митні позиції); reference — тимчасовий (нічого не записується).
-  const parcelPlan = await planParcelBox(ctx.db, order, items);
-  const request = buildShipmentRequest(order, items, settings, referenceFor(order, 1, randomUUID()), ctx.now(), parcelPlan, {
-    manualWeightOwnerVerified: await isParcelWeightOwnerVerified(ctx.db, order),
-  });
+  const request = await dryRunShipmentRequest(ctx.db, order, items, settings, ctx.now());
+  if (adapter && requiresRealData(adapter)) {
+    const substitutes = substituteDataProblems(request);
+    checks.push({ key: "realData", ok: substitutes.length === 0, params: substituteDataParams(substitutes) });
+  }
   let carrierProblems: WaybillPreflight["carrierProblems"] = [];
   if (adapter?.validateShipmentRequest) {
     carrierProblems = problemsOf(await adapter.validateShipmentRequest(request));

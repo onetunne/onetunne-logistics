@@ -570,16 +570,35 @@ export interface CountComparison {
   grantedScopes: string[] | null;
 }
 
+/** Фінансові статуси, які порівнюються (як в імпорті): paid, partially_refunded, refunded. */
+export const COMPARED_FINANCIAL_STATUSES = ["paid", "partially_refunded", "refunded"] as const;
+
 /** Оплачені (як у імпорті: paid, partially_refunded, refunded) замовлення від дати — рядок пошуку Shopify. */
 export function paidOrdersQuery(since: string): string {
-  return `created_at:>=${since} AND (financial_status:paid OR financial_status:partially_refunded OR financial_status:refunded)`;
+  return `created_at:>=${since} AND (${COMPARED_FINANCIAL_STATUSES.map((s) => `financial_status:${s}`).join(" OR ")})`;
+}
+
+/** Часовий пояс магазину для межі дня (IANA, напр. Europe/Kyiv); невідомий / дивний → UTC. */
+export function comparisonTimeZone(tz: string | null | undefined): string {
+  return typeof tz === "string" && /^[A-Za-z]+(?:[/_+-][A-Za-z0-9]+)*$/.test(tz) && tz.length <= 64 ? tz : "UTC";
 }
 
 /** Кількості в Shopify (лише читання) проти бази застосунку. */
 export async function compareWithShopify(db: DbOrTx, admin: AdminGraphql, since: string): Promise<CountComparison> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(since)) throw new DomainError("shopify.invalidDate", 400);
   const data = await admin<GqlShopOverview>(SHOP_OVERVIEW_QUERY, { ordersQuery: `created_at:>=${since}`, paidQuery: paidOrdersQuery(since) });
-  const [ordersN] = await db.select({ n: count() }).from(orders).where(sql`${orders.placedAt} >= ${since}::date`);
+  // Той самий набір, що й «Оплачені» Shopify: ті самі фінансові статуси (застосунок зберігає й скасовані неоплачені) і
+  // межа дня в часовому поясі магазину (пошук Shopify), а не о 00:00 UTC.
+  const tz = comparisonTimeZone(data.shop.ianaTimezone);
+  const [ordersN] = await db
+    .select({ n: count() })
+    .from(orders)
+    .where(
+      and(
+        sql`(${orders.placedAt} at time zone ${tz})::date >= ${since}::date`,
+        inArray(orders.financialStatus, [...COMPARED_FINANCIAL_STATUSES]),
+      ),
+    );
   const [productsN] = await db.select({ n: count() }).from(products).where(ne(products.status, "DELETED"));
   const [variantsN] = await db
     .select({ n: count() })

@@ -7,13 +7,17 @@
  *   (dedupe bulk:<id>). Остаточна невдача (dead) → операція failed «job_dead», решта елементів — skipped «error».
  *   jobs.last_error пише обробник черги через jobErrorMessage (без SQL і параметрів).
  * - commands.purge: щодня — журнал команд (purgeCommandJournal, S7-1) і масові операції (purgeBulkOperations):
- *   180 днів; прострочені перегляди → expired. Ланцюжок: спершу планує наступне (dedupe), потім очищає.
+ *   180 днів; прострочені перегляди → expired; старі завершені завдання черги й оброблені події Shopify
+ *   (jobs/retention.server.ts: 30 днів, найновіше на тип / тему лишається); проблеми перевірки даних відправлених
+ *   замовлень закриваються (problems/shipped-orders.server.ts). Ланцюжок: спершу планує наступне (dedupe), потім очищає.
  */
 import type { Db } from "~/db/client.server";
 import { logger } from "~/lib/logger.server";
 import { purgeCommandJournal } from "~/modules/commands/journal.server";
 import { BULK_CHUNK_DEADLINE_MS, BULK_CHUNK_SIZE } from "~/modules/commands/limits";
 import { enqueueJob } from "~/modules/jobs/queue.server";
+import { purgeFinishedJobs, purgeProcessedWebhooks } from "~/modules/jobs/retention.server";
+import { closeDataIssuesOfShippedOrders } from "~/modules/problems/shipped-orders.server";
 import type { JobHandlers } from "~/modules/jobs/worker.server";
 import { JOB } from "~/modules/shopify-sync/jobs";
 import type { ServiceContext } from "~/server/types";
@@ -67,7 +71,10 @@ export function createBulkJobHandlers(deps: { db: Db; serviceContext: () => Serv
         await scheduleCommandsPurge(deps.db, { now });
         const journal = await purgeCommandJournal(deps.db, now);
         const bulk = await purgeBulkOperations(deps.db, now);
-        logger.info("commands.purged", { journal, bulkDeleted: bulk.deleted, bulkExpired: bulk.expired });
+        const oldJobs = await purgeFinishedJobs(deps.db, now);
+        const oldWebhooks = await purgeProcessedWebhooks(deps.db, now);
+        const shippedIssues = await closeDataIssuesOfShippedOrders(deps.db, now);
+        logger.info("commands.purged", { journal, bulkDeleted: bulk.deleted, bulkExpired: bulk.expired, oldJobs, oldWebhooks, shippedIssues });
       },
     },
   };

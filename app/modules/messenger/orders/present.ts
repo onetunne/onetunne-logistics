@@ -59,6 +59,10 @@ export function blockedReasonText(
   if (reason === "status") {
     return t("bot.waybills.blocked.status", { status: typeof params.status === "string" ? statusLabel(t, params.status) : "—" });
   }
+  if (reason === "substitute_data") {
+    const substitutes = localizeParams({ substitutes: String(params.substitutes ?? "") }, t, locale)?.substitutes;
+    return t("bot.waybills.blocked.substitute_data", { substitutes: String(substitutes ?? "") });
+  }
   return t(`bot.waybills.blocked.${reason}`);
 }
 

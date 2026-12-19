@@ -557,7 +557,7 @@ function hsCode(raw: string | null | undefined, path: string, problems: RequestP
  * компанія) і для C2C з причиною «Selling»; sPid — лише якщо GTIN/EAN існує. Для країн поза ЄС правило не діє —
  * поля не надсилаються (документація не каже, що вони там допустимі).
  */
-interface EuProductIdRule {
+export interface EuProductIdRule {
   /** Відправлення з-поза ЄС до країни ЄС: поля надсилаються, якщо відомі. */
   send: boolean;
   /** mPid і nsPid обов'язкові (немає → відмова до запиту з поясненням). */
@@ -566,6 +566,24 @@ interface EuProductIdRule {
 
 const EU_PID_REQUIRED =
   "EU customs (from 1 November 2026) require the product's item number for shipments to EU countries: set the SKU of this product variant in Shopify";
+/** nsPid — номер виробника: застосунок не вигадує його (лише з підтвердження власника «товари виробляємо самі»). */
+const EU_NSPID_REQUIRED =
+  "EU customs (from 1 November 2026) require the manufacturer's item number for shipments to EU countries: confirm in Settings → Customs documents that your shop manufactures these products";
+
+/**
+ * Правило ідентифікаторів товару для митниці ЄС — одне джерело для тіла запиту й перевірки «лише справжні дані»
+ * (modules/shipments/real-data.ts): ввезення з-поза ЄС до країни ЄС; B2C (відправник — компанія) — завжди,
+ * C2C — коли причина «Selling».
+ */
+export function euProductIdRule(req: Pick<CreateShipmentRequest, "sender" | "recipient" | "customs">): EuProductIdRule {
+  const senderCountry = (req.sender.address.countryCode ?? "").trim().toUpperCase();
+  const recipientCountry = (req.recipient.address.countryCode ?? "").trim().toUpperCase();
+  const importToEu = senderCountry !== recipientCountry && EU_COUNTRY_CODES.has(recipientCountry) && !EU_COUNTRY_CODES.has(senderCountry);
+  return {
+    send: importToEu,
+    required: importToEu && (Boolean(req.sender.company?.trim()) || req.customs?.exportReason === "sale"),
+  };
+}
 
 function buildInvoice(
   req: CreateShipmentRequest,
@@ -607,7 +625,7 @@ function buildInvoice(
       ...(euPids.send
         ? {
             mPid: text(item.merchantProductId, `${path}.mPid`, problems, { required: euPids.required, requiredMessage: EU_PID_REQUIRED, max: 50 }),
-            nsPid: text(item.manufacturerProductId, `${path}.nsPid`, problems, { required: euPids.required, requiredMessage: EU_PID_REQUIRED, max: 50 }),
+            nsPid: text(item.manufacturerProductId, `${path}.nsPid`, problems, { required: euPids.required, requiredMessage: EU_NSPID_REQUIRED, max: 50 }),
             sPid: text(item.gtin, `${path}.sPid`, problems, { max: 30 }),
           }
         : {}),
@@ -715,11 +733,7 @@ export function buildCreateShipmentBody(req: CreateShipmentRequest, settings: No
   const recipient = party(req.recipient, "recipient", problems, { ioss: false, emailRequired: international, regionRequired });
   const tenDigitHs = HS_CODE_10_DIGIT_COUNTRIES.has(senderCountry) || HS_CODE_10_DIGIT_COUNTRIES.has(recipientCountry);
   // Митниця ЄС: ввезення з-поза ЄС до країни ЄС. B2C (відправник — компанія) — завжди; C2C — коли причина «Selling».
-  const importToEu = international && toEu && !EU_COUNTRY_CODES.has(senderCountry);
-  const euPids: EuProductIdRule = {
-    send: importToEu,
-    required: importToEu && (Boolean(req.sender.company?.trim()) || req.customs?.exportReason === "sale"),
-  };
+  const euPids = euProductIdRule(req);
   const invoice = international && req.customs ? buildInvoice(req, req.customs, totalParcelGrams, toEu, tenDigitHs, euPids, problems) : undefined;
 
   if (problems.details.length > 0) {
