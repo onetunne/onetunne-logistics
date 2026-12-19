@@ -1,12 +1,12 @@
 /**
  * Імпорт / експорт налаштувань одним файлом (JSON) — лише власник.
  *
- * Навіщо: власник один раз завантажує свої дані (відправник, митниця, Nova Post, упаковка, склад, коробки),
- * а потім може зберегти резервну копію. Дані НЕ потрапляють у код чи GitHub — лише в базу через звичайні
+ * Навіщо: власник один раз завантажує свої дані (відправник, митниця, Nova Post, упаковка, склад, коробки, митні дані
+ * й вага товарів — розділ `products`, transfer-products.server.ts), а потім може зберегти резервну копію. Дані НЕ потрапляють у код чи GitHub — лише в базу через звичайні
  * сервіси (`updateSetting` з історією версій і журналом, `createMaterial` / `updateMaterial`).
  *
  * Правила:
- * - лише роль owner + settings.manage (+ warehouse.adjust для коробок);
+ * - лише роль owner + settings.manage (+ warehouse.adjust для коробок, orders.edit для товарів);
  * - файл ≤ SETTINGS_FILE_MAX_BYTES, формат `onetunne-logistics-settings` версії 1;
  * - кожен розділ — ЧАСТКОВИЙ: поля, яких немає у файлі, лишаються як були;
  * - усе перевіряється ДО запису; одна помилка — нічого не записано;
@@ -18,6 +18,15 @@ import { z } from "zod";
 import { PACKAGING_MATERIAL_KINDS, packagingMaterials, stockItems } from "~/db/schema";
 import { ForbiddenError, requirePermission, type Actor } from "~/domain/permissions";
 import { createMaterial, updateMaterial } from "~/modules/packaging/materials.server";
+import {
+  applyProductChanges,
+  exportProductOverrides,
+  loadLiveCatalog,
+  parseProductEntries,
+  planProductChanges,
+  SETTINGS_FILE_MAX_PRODUCTS,
+  type PlannedProductChange,
+} from "./transfer-products.server";
 import { materialInputSchema } from "~/modules/packaging/schemas";
 import type { ServiceContext } from "~/server/types";
 import { settingsSchemas, type AllSettings, type SettingsKey } from "./schema";
@@ -25,8 +34,8 @@ import { loadSettings, updateSetting } from "./settings.server";
 
 export const SETTINGS_FILE_FORMAT = "onetunne-logistics-settings";
 export const SETTINGS_FILE_VERSION = 1;
-/** Ліміт розміру файлу налаштувань (байти). */
-export const SETTINGS_FILE_MAX_BYTES = 64 * 1024;
+/** Ліміт розміру файлу налаштувань (байти): налаштування, коробки й до SETTINGS_FILE_MAX_PRODUCTS рядків товарів. */
+export const SETTINGS_FILE_MAX_BYTES = 256 * 1024;
 /** Найбільша кількість коробок / матеріалів в одному файлі. */
 export const SETTINGS_FILE_MAX_MATERIALS = 100;
 
@@ -37,7 +46,7 @@ export type TransferKey = (typeof TRANSFER_KEYS)[number];
 /** Поля, які файл не змінює (підтвердження власника робиться лише кнопкою на сторінці). */
 const PROTECTED_FIELDS: Partial<Record<TransferKey, readonly string[]>> = {
   novaPost: ["tariffConfirmation"],
-  customs: ["recipientRegistrationAddressConfirmed"],
+  customs: ["recipientRegistrationAddressConfirmed", "manufacturerConfirmed"],
   warehouse: ["shopifyPush", "externalShopifyChanges"],
 };
 
@@ -53,6 +62,7 @@ const fileSchema = z.object({
     .strict()
     .default({}),
   materials: z.array(partial).max(SETTINGS_FILE_MAX_MATERIALS).default([]),
+  products: z.array(partial).max(SETTINGS_FILE_MAX_PRODUCTS).default([]),
 });
 
 export interface TransferIssue {
@@ -74,6 +84,12 @@ export type TransferImportResult =
       materialsCreated: string[];
       materialsUpdated: string[];
       materialsUnchanged: string[];
+      /** Варіанти товарів зі зміненими митними даними / вагою / габаритами (розділ products). */
+      productsUpdated: number;
+      /** Варіанти товарів з файлу, що вже мали ті самі значення. */
+      productsUnchanged: number;
+      /** Замовлення з цими товарами, перевірені повторно після зміни. */
+      ordersRevalidated: number;
       /** Поля, які файл намагався змінити, але вони змінюються лише кнопкою на сторінці (проігноровано). */
       ignoredFields: string[];
     }
@@ -143,6 +159,7 @@ export async function importSettingsFile(ctx: ServiceContext, text: string): Pro
   if (!parsedFile.ok) return parsedFile;
   const { file } = parsedFile;
   if (file.materials.length > 0) requirePermission(ctx.actor, "warehouse.adjust");
+  if (file.products.length > 0) requirePermission(ctx.actor, "orders.edit");
 
   const issues: TransferIssue[] = [];
   const ignoredFields: string[] = [];
@@ -224,6 +241,13 @@ export async function importSettingsFile(ctx: ServiceContext, text: string): Pro
     plannedMaterials.push({ code: m.code, input, existing });
   }
 
+  // Товари: розбір і пошук у каталозі застосунку — теж ДО будь-якого запису.
+  let plannedProducts: PlannedProductChange[] = [];
+  if (file.products.length > 0) {
+    const entries = parseProductEntries(file.products, issues);
+    if (entries.length > 0) plannedProducts = planProductChanges(await loadLiveCatalog(ctx.db), entries, issues);
+  }
+
   if (issues.length > 0) return { ok: false, issues: issues.slice(0, 30) };
 
   const changed: TransferKey[] = [];
@@ -258,10 +282,23 @@ export async function importSettingsFile(ctx: ServiceContext, text: string): Pro
     }
   }
 
-  return { ok: true, changed, unchanged, materialsCreated, materialsUpdated, materialsUnchanged, ignoredFields };
+  const productResult = await applyProductChanges(ctx, plannedProducts);
+
+  return {
+    ok: true,
+    changed,
+    unchanged,
+    materialsCreated,
+    materialsUpdated,
+    materialsUnchanged,
+    productsUpdated: productResult.updated,
+    productsUnchanged: productResult.unchanged,
+    ordersRevalidated: productResult.ordersRevalidated,
+    ignoredFields,
+  };
 }
 
-/** Експорт (резервна копія) — ті самі розділи й коробки, без собівартості та підтверджень. */
+/** Експорт (резервна копія) — ті самі розділи, коробки й дані товарів, без собівартості та підтверджень. */
 export async function exportSettingsFile(ctx: ServiceContext): Promise<string> {
   assertOwner(ctx.actor);
   const { values } = await loadSettings(ctx.db);
@@ -293,6 +330,7 @@ export async function exportSettingsFile(ctx: ServiceContext): Promise<string> {
       exportedAt: ctx.now().toISOString(),
       settings: out,
       materials,
+      products: await exportProductOverrides(ctx.db),
     },
     null,
     2,

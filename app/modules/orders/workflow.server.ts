@@ -1,4 +1,4 @@
-import { customsOverridesInputSchema, type OverrideField } from "~/modules/products/customs-overrides";
+import { customsOverridesInputSchema, type CustomsOverrides, type OverrideField } from "~/modules/products/customs-overrides";
 import { and, eq, inArray, like, notInArray, notLike, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DbOrTx, Tx } from "~/db/client.server";
@@ -541,26 +541,44 @@ export async function updateVariantCustomsData(
     Object.entries(input).map(([k, v]) => [k, v === null || v === undefined ? "" : String(v)]),
   );
   const overrides = customsOverridesInputSchema.parse(asText);
-  const clean = Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined));
+  const clean: CustomsOverrides = Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined));
   const affected = await ctx.db.transaction(async (tx) => {
     const [variant] = await tx.select().from(productVariants).where(eq(productVariants.id, variantId)).for("update");
     if (!variant) throw new NotFoundError("variant");
-    await tx
-      .update(productVariants)
-      .set({ customsOverrides: Object.keys(clean).length > 0 ? clean : null, updatedAt: ctx.now() })
-      .where(eq(productVariants.id, variantId));
-    await writeAudit(tx, ctx.actor, "product.customs_updated", { type: "variant", id: variantId }, {
-      fields: Object.keys(clean),
-    });
-    const rows = await tx
-      .selectDistinct({ id: orders.id })
-      .from(orderLineItems)
-      .innerJoin(orders, eq(orderLineItems.orderId, orders.id))
-      .where(and(eq(orderLineItems.variantId, variantId), inArray(orders.status, [...VALIDATABLE_STATUSES])));
-    return rows.map((r) => r.id);
+    return writeVariantOverridesInTx(tx, ctx, variantId, clean, { fields: Object.keys(clean) });
   });
+  return { revalidated: await revalidateOrdersAfterVariantEdit(ctx, affected) };
+}
+
+/**
+ * Записує перевизначення варіанта цілком (порожньо → null) з рядком журналу й повертає id замовлень із цим товаром,
+ * які ще можна перевіряти. Рядок варіанта викликач уже заблокував (FOR UPDATE). Після коміту —
+ * `revalidateOrdersAfterVariantEdit`. Спільне для сторінки «Товари» й імпорту файлу налаштувань.
+ */
+export async function writeVariantOverridesInTx(
+  tx: Tx,
+  ctx: ServiceContext,
+  variantId: string,
+  clean: CustomsOverrides,
+  audit: { fields: string[]; via?: "settings_import" },
+): Promise<string[]> {
+  await tx
+    .update(productVariants)
+    .set({ customsOverrides: Object.keys(clean).length > 0 ? clean : null, updatedAt: ctx.now() })
+    .where(eq(productVariants.id, variantId));
+  await writeAudit(tx, ctx.actor, "product.customs_updated", { type: "variant", id: variantId }, audit);
+  const rows = await tx
+    .selectDistinct({ id: orders.id })
+    .from(orderLineItems)
+    .innerJoin(orders, eq(orderLineItems.orderId, orders.id))
+    .where(and(eq(orderLineItems.variantId, variantId), inArray(orders.status, [...VALIDATABLE_STATUSES])));
+  return rows.map((r) => r.id);
+}
+
+/** Повторна перевірка замовлень після зміни даних товару (кожне — окремою транзакцією, без накладних). */
+export async function revalidateOrdersAfterVariantEdit(ctx: ServiceContext, orderIds: readonly string[]): Promise<number> {
   let revalidated = 0;
-  for (const id of affected) {
+  for (const id of new Set(orderIds)) {
     try {
       await ctx.db.transaction((tx) => validateOrderInTx(tx, ctx, id, "variant_edit"));
       revalidated++;
@@ -569,7 +587,7 @@ export async function updateVariantCustomsData(
       if (!(e instanceof DomainError)) throw e;
     }
   }
-  return { revalidated };
+  return revalidated;
 }
 
 export async function countOrdersWithStatus(db: DbOrTx, status: OrderStatus): Promise<number> {

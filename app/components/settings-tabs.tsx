@@ -173,13 +173,18 @@ function TransferResult({ data }: { data: TransferActionData }) {
   const r = data.transfer;
   if (!r) return <ActionBanner data={data.ok ? { ok: true, message: data.message ?? "settingsTabs.transfer.done" } : { ok: false, error: data.error ?? "error.generic" }} />;
   const section = (k: string) => t(`settingsTabs.section.${k}`);
+  const issuePlace = (where: string) => {
+    const row = /^products\[(\d+)\]$/.exec(where);
+    if (row) return t("settingsTabs.transfer.productRow", { n: Number(row[1]) + 1 });
+    return where.startsWith("materials") || where === "file" ? where : section(where);
+  };
   if (!r.ok) {
     return (
       <Banner tone="critical" title={t("settingsTabs.transfer.failed")}>
         <ul>
           {r.issues.map((i, n) => (
             <li key={n}>
-              <strong>{i.where.startsWith("materials") || i.where === "file" ? i.where : section(i.where)}</strong>
+              <strong>{issuePlace(i.where)}</strong>
               {i.field ? ` · ${i.field}` : ""}: {i.code.startsWith("settings.transfer.issue.") ? t(i.code) : i.code}
             </li>
           ))}
@@ -187,7 +192,7 @@ function TransferResult({ data }: { data: TransferActionData }) {
       </Banner>
     );
   }
-  const nothing = r.changed.length === 0 && r.materialsCreated.length === 0 && r.materialsUpdated.length === 0;
+  const nothing = r.changed.length === 0 && r.materialsCreated.length === 0 && r.materialsUpdated.length === 0 && r.productsUpdated === 0;
   return (
     <Banner tone={nothing ? "info" : "success"} title={nothing ? t("settingsTabs.transfer.nothing") : t("settingsTabs.transfer.done")}>
       <ul>
@@ -195,6 +200,9 @@ function TransferResult({ data }: { data: TransferActionData }) {
         {r.unchanged.length > 0 ? <li>{t("settingsTabs.transfer.unchanged", { list: r.unchanged.map(section).join(", ") })}</li> : null}
         {r.materialsCreated.length > 0 ? <li>{t("settingsTabs.transfer.boxesCreated", { count: r.materialsCreated.length })}</li> : null}
         {r.materialsUpdated.length > 0 ? <li>{t("settingsTabs.transfer.boxesUpdated", { count: r.materialsUpdated.length })}</li> : null}
+        {r.productsUpdated > 0 ? <li>{t("settingsTabs.transfer.productsUpdated", { count: r.productsUpdated })}</li> : null}
+        {r.productsUnchanged > 0 ? <li>{t("settingsTabs.transfer.productsUnchanged", { count: r.productsUnchanged })}</li> : null}
+        {r.ordersRevalidated > 0 ? <li>{t("settingsTabs.transfer.ordersRevalidated", { count: r.ordersRevalidated })}</li> : null}
         {r.ignoredFields.length > 0 ? <li>{t("settingsTabs.transfer.ignored", { list: r.ignoredFields.join(", ") })}</li> : null}
       </ul>
     </Banner>

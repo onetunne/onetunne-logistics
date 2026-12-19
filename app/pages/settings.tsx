@@ -432,8 +432,8 @@ function checkoutConnectionState(
 
 // ---------------------------------------------------------------- action
 
-/** Межа тіла запиту «Налаштувань» (файл налаштувань ≤ 64 КБ + поля форми). */
-const SETTINGS_BODY_MAX_BYTES = 256 * 1024;
+/** Межа тіла запиту «Налаштувань» (файл налаштувань ≤ SETTINGS_FILE_MAX_BYTES + поля форми). */
+const SETTINGS_BODY_MAX_BYTES = 2 * SETTINGS_FILE_MAX_BYTES;
 
 export async function action({ request }: ActionFunctionArgs): Promise<SettingsActionResult> {
   const ctx = await getRequestContext(request);
