@@ -397,7 +397,8 @@ tests/            unit + інтеграційні тести (PGlite)
   `[skip render]` (інакше автодеплой робочого сервера); «Save, rebuild and deploy» у Render теж розгортає останній коміт гілки.
 - **Лише справжні дані в накладній** (`modules/shipments/real-data.ts`): для `carrier.mode === "live"` накладна не створюється
   з підстановкою (`SUBSTITUTE_DATA_CODES`: шаблонна упаковка, коробка без розмірів, невідома тара при розрахунковій вазі,
-  митний опис відсутній, номер виробника ЄС без `customs.manufacturerConfirmed`). Одна функція — createWaybill (до `creating`),
+  митний опис відсутній, матеріал товару відсутній — Nova Post підставила б власний, номер виробника ЄС без
+  `customs.manufacturerConfirmed`). Одна функція — createWaybill (до `creating`),
   переоформлення (до скасування), preflight. НІКОЛИ не повертати значень «за замовчуванням» для митних даних, матеріалу чи
   упаковки (`DEPRECATED_CUSTOMS_FIELDS`); нова підстановка → новий код + переклад + тест. Тести з живим перевізником —
   хелпер `tests/helpers/real-waybill-data.ts`.

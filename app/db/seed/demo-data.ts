@@ -16,6 +16,8 @@ export interface DemoVariantSeed {
   hsCode: string | null;
   countryOfOrigin: string | null;
   customsDescription: string | null;
+  /** Основний матеріал англійською (вигаданий, демо). Без нього накладна справжнього перевізника не створюється. */
+  material: string | null;
   inventoryAvailable: number;
   /**
    * Етап 5: габарити одиниці в упаковці виробника, мм (довжина, ширина, висота) — для автоматичного підбору коробки.
@@ -40,8 +42,8 @@ export const DEMO_PRODUCTS: DemoProductSeed[] = [
     handle: "phone-holder-pro",
     imageUrl: "/demo-images/phone-holder.svg",
     variants: [
-      { key: "holder-black", title: "Чорний", sku: "OT-PH-BLK", barcode: "4820000000017", color: "Чорний", model: null, price: "29.00", weightGrams: 120, hsCode: "8714.10", countryOfOrigin: "UA", customsDescription: "Phone holder for electric scooter", inventoryAvailable: 42 },
-      { key: "holder-white", title: "Білий", sku: "OT-PH-WHT", barcode: "4820000000024", color: "Білий", model: null, price: "29.00", weightGrams: 120, hsCode: "8714.10", countryOfOrigin: "UA", customsDescription: "Phone holder for electric scooter", inventoryAvailable: 7, dimsMm: [160, 90, 45] },
+      { key: "holder-black", title: "Чорний", sku: "OT-PH-BLK", barcode: "4820000000017", color: "Чорний", model: null, price: "29.00", weightGrams: 120, hsCode: "8714.10", countryOfOrigin: "UA", customsDescription: "Phone holder for electric scooter", material: "Aluminium", inventoryAvailable: 42 },
+      { key: "holder-white", title: "Білий", sku: "OT-PH-WHT", barcode: "4820000000024", color: "Білий", model: null, price: "29.00", weightGrams: 120, hsCode: "8714.10", countryOfOrigin: "UA", customsDescription: "Phone holder for electric scooter", material: "Aluminium", inventoryAvailable: 7, dimsMm: [160, 90, 45] },
     ],
   },
   {
@@ -50,8 +52,8 @@ export const DEMO_PRODUCTS: DemoProductSeed[] = [
     handle: "rear-fender",
     imageUrl: "/demo-images/fender.svg",
     variants: [
-      { key: "fender-x", title: "Model X", sku: "OT-FK-X", barcode: "4820000000031", color: null, model: "Model X", price: "34.50", weightGrams: 350, hsCode: "871410", countryOfOrigin: "UA", customsDescription: "Rear fender for electric scooter", inventoryAvailable: 18 },
-      { key: "fender-s", title: "Model S", sku: "OT-FK-S", barcode: "4820000000048", color: null, model: "Model S", price: "34.50", weightGrams: 340, hsCode: "871410", countryOfOrigin: "UA", customsDescription: "Rear fender for electric scooter", inventoryAvailable: 3, dimsMm: [280, 140, 60] },
+      { key: "fender-x", title: "Model X", sku: "OT-FK-X", barcode: "4820000000031", color: null, model: "Model X", price: "34.50", weightGrams: 350, hsCode: "871410", countryOfOrigin: "UA", customsDescription: "Rear fender for electric scooter", material: "Plastic", inventoryAvailable: 18 },
+      { key: "fender-s", title: "Model S", sku: "OT-FK-S", barcode: "4820000000048", color: null, model: "Model S", price: "34.50", weightGrams: 340, hsCode: "871410", countryOfOrigin: "UA", customsDescription: "Rear fender for electric scooter", material: "Plastic", inventoryAvailable: 3, dimsMm: [280, 140, 60] },
     ],
   },
   {
@@ -60,8 +62,8 @@ export const DEMO_PRODUCTS: DemoProductSeed[] = [
     handle: "silicone-grips",
     imageUrl: "/demo-images/grips.svg",
     variants: [
-      { key: "grips-black", title: "Чорні", sku: "OT-GR-BLK", barcode: "4820000000055", color: "Чорний", model: null, price: "14.90", weightGrams: 90, hsCode: "871410", countryOfOrigin: "UA", customsDescription: "Silicone handlebar grips", inventoryAvailable: 60 },
-      { key: "grips-gray", title: "Сірі", sku: "OT-GR-GRY", barcode: "4820000000062", color: "Сірий", model: null, price: "14.90", weightGrams: 90, hsCode: "871410", countryOfOrigin: "UA", customsDescription: "Silicone handlebar grips", inventoryAvailable: 25, dimsMm: [130, 40, 40] },
+      { key: "grips-black", title: "Чорні", sku: "OT-GR-BLK", barcode: "4820000000055", color: "Чорний", model: null, price: "14.90", weightGrams: 90, hsCode: "871410", countryOfOrigin: "UA", customsDescription: "Silicone handlebar grips", material: "Silicone", inventoryAvailable: 60 },
+      { key: "grips-gray", title: "Сірі", sku: "OT-GR-GRY", barcode: "4820000000062", color: "Сірий", model: null, price: "14.90", weightGrams: 90, hsCode: "871410", countryOfOrigin: "UA", customsDescription: "Silicone handlebar grips", material: "Silicone", inventoryAvailable: 25, dimsMm: [130, 40, 40] },
     ],
   },
   {
@@ -70,7 +72,7 @@ export const DEMO_PRODUCTS: DemoProductSeed[] = [
     handle: "handlebar-bag-mini",
     imageUrl: "/demo-images/bag.svg",
     variants: [
-      { key: "bag-black", title: "Чорна", sku: "OT-BG-BLK", barcode: "4820000000079", color: "Чорний", model: null, price: "39.00", weightGrams: 250, hsCode: "420292", countryOfOrigin: "UA", customsDescription: "Textile handlebar bag", inventoryAvailable: 12 },
+      { key: "bag-black", title: "Чорна", sku: "OT-BG-BLK", barcode: "4820000000079", color: "Чорний", model: null, price: "39.00", weightGrams: 250, hsCode: "420292", countryOfOrigin: "UA", customsDescription: "Textile handlebar bag", material: "Polyester", inventoryAvailable: 12 },
     ],
   },
   {
@@ -79,7 +81,7 @@ export const DEMO_PRODUCTS: DemoProductSeed[] = [
     handle: "led-light-set",
     imageUrl: "/demo-images/light.svg",
     variants: [
-      { key: "light-std", title: "Стандарт", sku: "OT-LT-STD", barcode: "4820000000086", color: null, model: null, price: "24.90", weightGrams: 180, hsCode: "851210", countryOfOrigin: "UA", customsDescription: "LED lighting set for scooter", inventoryAvailable: 30 },
+      { key: "light-std", title: "Стандарт", sku: "OT-LT-STD", barcode: "4820000000086", color: null, model: null, price: "24.90", weightGrams: 180, hsCode: "851210", countryOfOrigin: "UA", customsDescription: "LED lighting set for scooter", material: "Plastic", inventoryAvailable: 30 },
     ],
   },
   {
@@ -89,7 +91,7 @@ export const DEMO_PRODUCTS: DemoProductSeed[] = [
     imageUrl: "/demo-images/tire.svg",
     variants: [
       // Навмисно без HS-коду та митного опису — демонструє проблему з даними товару.
-      { key: "tire-std", title: "Стандарт", sku: "OT-TR-1025", barcode: "4820000000093", color: null, model: "10x2.5", price: "27.00", weightGrams: 900, hsCode: null, countryOfOrigin: "UA", customsDescription: null, inventoryAvailable: 9 },
+      { key: "tire-std", title: "Стандарт", sku: "OT-TR-1025", barcode: "4820000000093", color: null, model: "10x2.5", price: "27.00", weightGrams: 900, hsCode: null, countryOfOrigin: "UA", customsDescription: null, material: null, inventoryAvailable: 9 },
     ],
   },
 ];

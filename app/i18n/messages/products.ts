@@ -10,7 +10,7 @@ const messages: MessageModule = {
     "products.info.demo":
       "У демо роль «даних Shopify» виконують вигадані демо-дані товару. Змінені тут значення мають пріоритет над ними; порожнє поле у формі — повернення до демо-значення.",
     "products.filters.searchPlaceholder": "Назва товару, варіант, SKU або штрихкод",
-    "products.filters.missingOnly": "Лише з неповними митними даними (HS-код, країна походження, опис англійською або вага)",
+    "products.filters.missingOnly": "Лише з неповними митними даними (HS-код, країна походження, опис англійською, матеріал або вага)",
     "products.missingCount": "Варіантів з неповними митними даними: {count}",
     "products.list.caption": "Варіанти товарів",
     "products.list.range": "{from}–{to} з {total}",
@@ -77,7 +77,7 @@ const messages: MessageModule = {
     "products.info.demo":
       "In the demo, made-up demo product data plays the role of “Shopify data”. Values changed here take priority over it; an empty form field reverts to the demo value.",
     "products.filters.searchPlaceholder": "Product title, variant, SKU or barcode",
-    "products.filters.missingOnly": "Only with incomplete customs data (HS code, country of origin, English description or weight)",
+    "products.filters.missingOnly": "Only with incomplete customs data (HS code, country of origin, English description, material or weight)",
     "products.missingCount": "Variants with incomplete customs data: {count}",
     "products.list.caption": "Product variants",
     "products.list.range": "{from}–{to} of {total}",

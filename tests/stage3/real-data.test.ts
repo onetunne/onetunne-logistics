@@ -79,7 +79,7 @@ const real: RealDataInput = {
   recipient: party("DE"),
   customs: null,
   customsItems: [
-    { sku: "A-1", description: "Mirror", hsCode: "8714100000", countryOfOrigin: "UA", quantity: 1, weightGrams: 100, unitValue: { amount: "10.00", currency: "EUR" }, merchantProductId: "A-1", manufacturerProductId: "A-1" },
+    { sku: "A-1", description: "Mirror", material: "Steel", hsCode: "8714100000", countryOfOrigin: "UA", quantity: 1, weightGrams: 100, unitValue: { amount: "10.00", currency: "EUR" }, merchantProductId: "A-1", manufacturerProductId: "A-1" },
   ],
   parcelSource: "manual_box",
   parcelWeightSource: "computed",
@@ -102,12 +102,17 @@ describe("substituteDataProblems (pure)", () => {
     expect(substituteDataProblems({ ...real, parcelSource: "manual", parcelTareSource: "template", parcelWeightSource: "manual" })).toEqual([]);
     const item = real.customsItems[0]!;
     expect(substituteDataProblems({ ...real, customsItems: [{ ...item, description: "  " }] })).toEqual(["customs_description_missing"]);
+    // Без матеріалу Nova Post підставила б власне значення (не дані власника) — так само заборонено.
+    expect(substituteDataProblems({ ...real, customsItems: [{ ...item, material: null }] })).toEqual(["customs_material_missing"]);
+    expect(substituteDataProblems({ ...real, customsItems: [{ ...item, material: " " }] })).toEqual(["customs_material_missing"]);
+    // Лише місцева назва матеріалу без англійської — англійське поле перевізник заповнив би сам.
+    expect(substituteDataProblems({ ...real, customsItems: [{ ...item, material: null, materialLocal: "сталь" }] })).toEqual(["customs_material_missing"]);
     expect(substituteDataProblems({ ...real, customsItems: [{ ...item, manufacturerProductId: null }] })).toEqual(["manufacturer_unconfirmed"]);
     const all = substituteDataProblems({
       ...real,
       parcelSource: "default_package",
       parcelTareSource: "template",
-      customsItems: [{ ...item, description: "", manufacturerProductId: null }],
+      customsItems: [{ ...item, description: "", material: "", manufacturerProductId: null }],
     });
     expect(all).toEqual(SUBSTITUTE_DATA_CODES.filter((c) => c !== "parcel_box_without_dimensions"));
   });
@@ -221,6 +226,32 @@ describe("createWaybill / preflight / reissue with a live carrier", () => {
     expect(r).toMatchObject({ kind: "blocked", reason: "validation" });
     expect(carrier.requests.filter((q) => q.orderNumber === "#1002")).toHaveLength(0);
     expect(await env.handle.db.select().from(shipments).where(and(eq(shipments.orderId, id), eq(shipments.carrierCode, carrier.code)))).toEqual([]);
+  });
+
+  it("a product without material: blocked before any record or carrier call (Nova Post would substitute its own value)", async () => {
+    const id = await env.orderId("#1009"); // чисте замовлення, країна без індексів
+    await validateOrderById(ctx, id);
+    await giveRealWaybillData(env, id);
+    const db = env.handle.db;
+    const [line] = await db.select({ variantId: orderLineItems.variantId }).from(orderLineItems).where(eq(orderLineItems.orderId, id)).limit(1);
+    const variantId = line!.variantId!;
+    const [before] = await db.select({ material: productVariants.material }).from(productVariants).where(eq(productVariants.id, variantId));
+    expect(before?.material).toBeTruthy();
+    const ready = await preflightWaybill(ctx, id);
+    expect(ready?.checks.find((c) => c.key === "realData")).toMatchObject({ ok: true });
+    await db.update(productVariants).set({ material: null }).where(eq(productVariants.id, variantId));
+    try {
+      const p = await preflightWaybill(ctx, id);
+      expect(p?.checks.find((c) => c.key === "realData")).toEqual({ key: "realData", ok: false, params: { substitutes: "customs_material_missing" } });
+      const r = await createWaybill(ctx, id);
+      expect(r).toEqual({ kind: "blocked", reason: "substitute_data", params: { substitutes: "customs_material_missing" } });
+      expect(carrier.requests.filter((q) => q.orderNumber === "#1009")).toHaveLength(0);
+      expect(await db.select().from(shipments).where(eq(shipments.orderId, id))).toEqual([]);
+    } finally {
+      await db.update(productVariants).set({ material: before!.material }).where(eq(productVariants.id, variantId));
+    }
+    // Матеріал знову є — та сама перевірка пропускає.
+    expect((await preflightWaybill(ctx, id))?.checks.find((c) => c.key === "realData")).toMatchObject({ ok: true });
   });
 
   it("the demo test carrier is not restricted (demo data is made up by definition)", async () => {

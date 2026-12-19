@@ -49,7 +49,11 @@ function escapeLike(value: string): string {
 
 /** Текстове поле не задане ні в застосунку, ні в Shopify. Ключ — константа коду (не дані користувача). */
 function missingText(
-  column: typeof productVariants.hsCode | typeof productVariants.countryOfOrigin | typeof productVariants.customsDescription,
+  column:
+    | typeof productVariants.hsCode
+    | typeof productVariants.countryOfOrigin
+    | typeof productVariants.customsDescription
+    | typeof productVariants.material,
   key: OverrideField,
 ): SQL {
   return sql`((${productVariants.customsOverrides} ->> ${sql.raw(`'${key}'`)}) is null and coalesce(btrim(${column}), '') = '')`;
@@ -60,6 +64,8 @@ export function missingCustomsCondition(): SQL {
     missingText(productVariants.hsCode, "hsCode"),
     missingText(productVariants.countryOfOrigin, "countryOfOrigin"),
     missingText(productVariants.customsDescription, "customsDescription"),
+    // Матеріал — обов'язковий для накладної справжнього перевізника (shipments/real-data.ts: customs_material_missing).
+    missingText(productVariants.material, "material"),
     sql`((${productVariants.customsOverrides} -> 'weightGrams') is null and ${productVariants.weightGrams} is null)`,
   )!;
 }

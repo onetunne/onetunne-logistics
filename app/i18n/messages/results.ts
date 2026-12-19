@@ -25,6 +25,8 @@ const messages: MessageModule = {
     "waybill.substitute.parcel_tare_unknown":
       "невідома вага упаковки (зважте посилку або вкажіть вагу коробки в «Склад → Пакувальні матеріали»)",
     "waybill.substitute.customs_description_missing": "у товару немає митного опису англійською (Shopify або «Інше → Товари»)",
+    "waybill.substitute.customs_material_missing":
+      "у товару не вказано матеріал (Shopify або «Інше → Товари»); без нього Nova Post підставила б власне значення",
     "waybill.substitute.manufacturer_unconfirmed":
       "для митниці ЄС потрібне підтвердження «ці товари виробляємо ми самі» («Налаштування → Митні документи»)",
     "result.waybill.blocked.in_progress": "Накладна вже створюється. Зачекайте кілька секунд і оновіть сторінку.",
@@ -98,6 +100,8 @@ const messages: MessageModule = {
     "waybill.substitute.parcel_tare_unknown":
       "the packaging weight is unknown (weigh the parcel or set the box weight in “Warehouse → Packaging materials”)",
     "waybill.substitute.customs_description_missing": "a product has no English customs description (Shopify or “More → Products”)",
+    "waybill.substitute.customs_material_missing":
+      "a product has no material (Shopify or “More → Products”); without it Nova Post would substitute its own value",
     "waybill.substitute.manufacturer_unconfirmed":
       "EU customs need the “we manufacture these products ourselves” confirmation (“Settings → Customs documents”)",
     "result.waybill.blocked.in_progress": "The waybill is being created. Wait a few seconds and refresh.",

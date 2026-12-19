@@ -268,7 +268,7 @@ describe("launch readiness (demo database)", () => {
     expect(variants.length).toBeGreaterThan(2);
     await db
       .update(productVariants)
-      .set({ hsCode: "61091000", countryOfOrigin: "UA", customsDescription: "Cotton T-shirt", weightGrams: 200, customsOverrides: {}, removedAt: null })
+      .set({ hsCode: "61091000", countryOfOrigin: "UA", customsDescription: "Cotton T-shirt", material: "Cotton", weightGrams: 200, customsOverrides: {}, removedAt: null })
       .where(inArray(productVariants.id, variants.map((v) => v.id)));
     let r = await loadChecked(requestCtx(env));
     expect(find(r, "products.customs")).toMatchObject({ state: "ok", params: { count: 0, total: variants.length } });
@@ -285,6 +285,16 @@ describe("launch readiness (demo database)", () => {
     expect(find(r, "products.hsLength")).toMatchObject({ state: "todo", params: { count: 1, digits: 8 } });
     expect(find(r, "products.customs")).toMatchObject({ state: "todo", params: { count: 1, total: variants.length } });
     expect(find(r, "products.customs").href).toBe("products?missing=1");
+
+    // Матеріал — теж обов'язковий (без нього Nova Post підставила б власне значення); перевизначення застосунку достатньо.
+    const before = Number(find(r, "products.customs").params.count);
+    await db.update(productVariants).set({ material: null }).where(eq(productVariants.id, variants[0]!.id));
+    r = await loadChecked(requestCtx(env));
+    expect(find(r, "products.customs").params.count).toBe(before + 1);
+    await db.update(productVariants).set({ customsOverrides: { material: "Steel" } }).where(eq(productVariants.id, variants[0]!.id));
+    r = await loadChecked(requestCtx(env));
+    expect(find(r, "products.customs").params.count).toBe(before);
+    await db.update(productVariants).set({ material: "Cotton", customsOverrides: {} }).where(eq(productVariants.id, variants[0]!.id));
 
     // Архівний товар Shopify не продається — його варіанти (і їхні пропуски) не рахуються.
     const archivedProduct = variants[1]!.productId;

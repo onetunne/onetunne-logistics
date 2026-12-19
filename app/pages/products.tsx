@@ -346,7 +346,8 @@ function VariantItem({
     {
       key: "material",
       label: t("field.variant.material"),
-      value: e.material ? value(["material"], <span>{e.material}</span>, row.shopify.material) : missing(),
+      // Обов'язковий для накладної справжнього перевізника (без нього Nova Post підставляє власне значення).
+      value: e.material ? value(["material"], <span>{e.material}</span>, row.shopify.material) : missing(true),
     },
     {
       key: "weight",

@@ -186,6 +186,7 @@ async function insertDemoCatalog(db: Db): Promise<DemoCatalog> {
           hsCode: v.hsCode,
           countryOfOrigin: v.countryOfOrigin,
           customsDescription: v.customsDescription,
+          material: v.material,
           imageUrl: p.imageUrl,
           inventoryAvailable: v.inventoryAvailable,
         })

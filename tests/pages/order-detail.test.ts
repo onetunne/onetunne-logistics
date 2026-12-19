@@ -277,7 +277,8 @@ describe("order detail actions", () => {
   it("staff saves all customs fields as app overrides; empty fields revert to the product values", async () => {
     const id = await orderIdOf("#1001");
     const variant = (await load(id, "staff")).items.find((i) => i.variant)?.variant;
-    expect(variant).toMatchObject({ overriddenFields: [], overrides: {}, material: null, lengthMm: null });
+    // Демо-товар має матеріал у Shopify (метаполе) — перевизначення застосунку його замінює, порожнє поле повертає.
+    expect(variant).toMatchObject({ overriddenFields: [], overrides: {}, material: "Aluminium", lengthMm: null });
     const variantId = variant?.id ?? "";
     const fields = {
       intent: "updateVariant",
@@ -286,7 +287,7 @@ describe("order detail actions", () => {
       countryOfOrigin: "",
       customsDescription: "",
       customsDescriptionLocal: "Тримач телефону",
-      material: "Aluminium",
+      material: "Steel",
       weightGrams: "",
       lengthMm: "120",
       widthMm: "80",
@@ -294,14 +295,15 @@ describe("order detail actions", () => {
     };
     expect(await act(id, fields, "staff")).toMatchObject({ ok: true, message: "result.product.updated" });
     const saved = (await load(id)).items.find((i) => i.variant?.id === variantId)?.variant;
-    expect(saved).toMatchObject({ hsCode: "87141000", material: "Aluminium", lengthMm: 120, weightGrams: variant?.weightGrams });
+    expect(saved).toMatchObject({ hsCode: "87141000", material: "Steel", lengthMm: 120, weightGrams: variant?.weightGrams });
+    expect(saved?.shopify?.material).toBe("Aluminium");
     expect(saved?.shopify?.hsCode).toBe(variant?.hsCode);
     expect(saved?.overriddenFields.sort()).toEqual(["customsDescriptionLocal", "heightMm", "hsCode", "lengthMm", "material", "widthMm"]);
 
     const cleared = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, k === "intent" || k === "variantId" ? v : ""]));
     expect(await act(id, cleared, "staff")).toMatchObject({ ok: true });
     const reverted = (await load(id)).items.find((i) => i.variant?.id === variantId)?.variant;
-    expect(reverted).toMatchObject({ hsCode: variant?.hsCode, material: null, lengthMm: null, overriddenFields: [] });
+    expect(reverted).toMatchObject({ hsCode: variant?.hsCode, material: "Aluminium", lengthMm: null, overriddenFields: [] });
   });
 });
 

@@ -108,9 +108,9 @@ const messages: MessageModule = {
     "readiness.customs.countries.info": "За {days} дн. замовлень не було.",
 
     "readiness.products.customs.title": "Митні дані товарів",
-    "readiness.products.customs.ok": "У всіх {total} варіантів активних товарів є HS-код, країна походження, митний опис і вага.",
+    "readiness.products.customs.ok": "У всіх {total} варіантів активних товарів є HS-код, країна походження, митний опис, матеріал і вага.",
     "readiness.products.customs.todo":
-      "Без митних даних: {count} з {total} варіантів (HS-код, країна походження, опис англійською або вага). Такі замовлення потрапляють у «Проблеми».",
+      "Без митних даних: {count} з {total} варіантів (HS-код, країна походження, опис англійською, матеріал або вага). Без них накладна не створюється.",
     "readiness.products.customs.info": "Активних товарів ще немає.",
     "readiness.products.hsLength.title": "HS-коди для Nova Post",
     "readiness.products.hsLength.ok": "Усі HS-коди мають щонайменше {digits} цифр.",
@@ -255,9 +255,9 @@ const messages: MessageModule = {
     "readiness.customs.countries.info": "There were no orders in {days} days.",
 
     "readiness.products.customs.title": "Product customs data",
-    "readiness.products.customs.ok": "All {total} variants of active products have an HS code, country of origin, customs description and weight.",
+    "readiness.products.customs.ok": "All {total} variants of active products have an HS code, country of origin, customs description, material and weight.",
     "readiness.products.customs.todo":
-      "No customs data: {count} of {total} variants (HS code, country of origin, English description or weight). Such orders go to “Problems”.",
+      "No customs data: {count} of {total} variants (HS code, country of origin, English description, material or weight). Without them no waybill is created.",
     "readiness.products.customs.info": "There are no active products yet.",
     "readiness.products.hsLength.title": "HS codes for Nova Post",
     "readiness.products.hsLength.ok": "All HS codes have at least {digits} digits.",
