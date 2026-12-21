@@ -272,7 +272,14 @@ describe("launch readiness (demo database)", () => {
       .where(inArray(productVariants.id, variants.map((v) => v.id)));
     let r = await loadChecked(requestCtx(env));
     expect(find(r, "products.customs")).toMatchObject({ state: "ok", params: { count: 0, total: variants.length } });
-    expect(find(r, "products.hsLength")).toMatchObject({ state: "ok" });
+    expect(find(r, "products.hsLength")).toMatchObject({ state: "ok", params: { withHs: variants.length, total: variants.length } });
+
+    // Жодного HS-коду — не «Готово», а пояснення (коди рахує пункт «Митні дані товарів»).
+    await db.update(productVariants).set({ hsCode: null }).where(inArray(productVariants.id, variants.map((v) => v.id)));
+    r = await loadChecked(requestCtx(env));
+    expect(find(r, "products.hsLength")).toMatchObject({ state: "info", params: { withHs: 0, count: 0 } });
+    expect(find(r, "products.customs")).toMatchObject({ state: "todo", params: { count: variants.length } });
+    await db.update(productVariants).set({ hsCode: "61091000" }).where(inArray(productVariants.id, variants.map((v) => v.id)));
 
     await db.update(productVariants).set({ hsCode: "610910" }).where(eq(productVariants.id, variants[0]!.id));
     await db.update(productVariants).set({ customsDescription: null }).where(eq(productVariants.id, variants[1]!.id));

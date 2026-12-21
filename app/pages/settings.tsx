@@ -66,6 +66,8 @@ import { storeStatus, type CountComparison, type StoreStatus } from "~/modules/s
 import type { DimensionDefinitionView } from "~/modules/shopify-sync/dimensions.server";
 import { ShopifyStoreSection, ShopifyStoreUnavailable } from "~/components/shopify-store-section";
 import { NovaPostDivisionPicker } from "~/components/nova-post-division-picker";
+import { NovaPostReviewSection } from "~/components/nova-post-review";
+import { applyNovaPostReviewPlan, runNovaPostWaybillReview, type WaybillReviewOutcome } from "~/modules/carrier-review/nova-post-review.server";
 import { BoxesCard, DimensionsCard, HistoryCard, LinkCard, SettingsTabs, TransferCards } from "~/components/settings-tabs";
 import {
   loadBoxOverview,
@@ -131,6 +133,8 @@ const INTENTS = [
   "saveNovaPost",
   "saveCheckoutRates",
   "checkNovaPost",
+  "reviewNovaPost",
+  "applyNovaPostReview",
   "confirmTariffs",
   "revokeTariffs",
   "previewRates",
@@ -180,6 +184,8 @@ export type SettingsActionResult = ActionResult & {
   definitions?: DimensionDefinitionView[];
   transfer?: TransferImportResult;
   exportJson?: string;
+  waybillReview?: WaybillReviewOutcome;
+  reviewApplied?: { applied: boolean; rows: number };
 };
 
 type CapabilityFlags = Pick<CarrierCapabilities, "rates" | "documents" | "tracking" | "createShipment" | "cancelShipment">;
@@ -467,6 +473,8 @@ type IntentResult = ActionResult & {
   definitions?: DimensionDefinitionView[];
   transfer?: TransferImportResult;
   exportJson?: string;
+  waybillReview?: WaybillReviewOutcome;
+  reviewApplied?: { applied: boolean; rows: number };
 };
 
 async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): Promise<IntentResult> {
@@ -627,6 +635,20 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
         ...(outcome.check.authorized ? { message: "settings.novaPost.check.done" } : { error: "settings.novaPost.check.authFailed" }),
         connectionCheck: outcome.check,
       } as IntentResult;
+    }
+    case "reviewNovaPost": {
+      // Звірка з накладними кабінету: лише читання Nova Post (GET), нічого не створюється й не змінюється.
+      const outcome = await runNovaPostWaybillReview(ctx);
+      if (!outcome.ok) return { ok: false, error: outcome.reason === "not_configured" ? "npReview.notConfigured" : "npReview.fetchFailedShort", waybillReview: outcome };
+      return { ok: true, message: "npReview.done", waybillReview: outcome };
+    }
+    case "applyNovaPostReview": {
+      const outcome = await applyNovaPostReviewPlan(ctx, formString(form, "plan"));
+      if ("reason" in outcome) return { ok: false, error: "npReview.apply.invalid" };
+      if (!outcome.applied) return { ok: true, message: "npReview.apply.nothing", reviewApplied: { applied: false, rows: 0 } };
+      return outcome.transfer.ok
+        ? { ok: true, message: "settingsTabs.transfer.done", transfer: outcome.transfer, reviewApplied: { applied: true, rows: outcome.rows } }
+        : { ok: false, error: "settingsTabs.transfer.failed", transfer: outcome.transfer, reviewApplied: { applied: true, rows: outcome.rows } };
     }
     case "confirmTariffs":
     case "revokeTariffs": {
@@ -1045,6 +1067,9 @@ export default function SettingsPage() {
               confirm={sectionProps("confirmTariffs")}
               revoke={sectionProps("revokeTariffs")}
             />
+          ) : null}
+          {data.novaPost ? (
+            <NovaPostReviewSection editable={data.can.manage} review={sectionProps("reviewNovaPost")} apply={sectionProps("applyNovaPostReview")} />
           ) : null}
           <TrackingSection data={data} {...sectionProps("saveTracking")} />
           {data.checkoutRates ? (

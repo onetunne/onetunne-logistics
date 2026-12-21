@@ -61,6 +61,16 @@ const EXPORT_REASONS: Record<ExportReason, "ForPersonalPurposes" | "Selling" | "
   other: "Other",
 };
 
+/** Причина експорту застосунку → значення Nova Post (invoice.exportReason). */
+export function novaPostExportReason(reason: ExportReason): (typeof EXPORT_REASONS)[ExportReason] {
+  return EXPORT_REASONS[reason];
+}
+
+/** Тип інвойсу застосунку → значення Nova Post (invoice.type). */
+export function novaPostInvoiceType(type: "commercial" | "proforma"): "Invoice" | "ProformaInvoice" {
+  return type === "proforma" ? "ProformaInvoice" : "Invoice";
+}
+
 /** Ліміт IOSS (ЄС): посилки з внутрішньою вартістю до 150 EUR. */
 const IOSS_MAX_EUR_MINOR = 15000n;
 /** Макс. значення сум у інвойсі (документація: Max 9999999.99). */
@@ -635,7 +645,7 @@ function buildInvoice(
   return compact({
     customerNumber: text(customs.invoiceNumber, "invoice.customerNumber", problems, { required: true, max: 50 }),
     customerCreatedAt: invoiceDateTime(customs.invoiceDate, problems),
-    type: customs.invoiceType === "proforma" ? "ProformaInvoice" : "Invoice",
+    type: novaPostInvoiceType(customs.invoiceType),
     incoterm: customs.incoterm,
     exportReason: EXPORT_REASONS[customs.exportReason],
     // exportReasonId не передаємо: зіставлення id → причина не документоване («Possible values: 1»).

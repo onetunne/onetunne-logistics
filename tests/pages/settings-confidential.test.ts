@@ -181,4 +181,33 @@ describe("confidential settings are sent to the owner only", () => {
     expect(values.novaPost.payerContractNumber).toBe(CONTRACT);
     expect(values.checkoutRates.markupFixed).toBe(MARKUP_FIXED);
   });
+
+  it("the Nova Post waybill review is owner-only; in the demo it makes no requests", async () => {
+    await seed(CONTRACT);
+    const post = async (actor: Actor, intent: string, extra: Record<string, string> = {}) => {
+      setActor(actor);
+      const body = new FormData();
+      body.set("intent", intent);
+      for (const [k, v] of Object.entries(extra)) body.set(k, v);
+      const request = new Request("http://localhost/demo/settings?tab=carriers", { method: "POST", body });
+      return page.action({ request, params: {}, context: {} } as never).then(
+        (r) => ({ ok: true as const, r: r as { ok?: boolean; error?: string; waybillReview?: unknown } }),
+        (e: unknown) => ({ ok: false as const, e }),
+      );
+    };
+    for (const [intent, extra] of [["reviewNovaPost", {}], ["applyNovaPostReview", { plan: "[]" }]] as const) {
+      const outcome = await post(MANAGER, intent, extra);
+      if (outcome.ok) expect(outcome.r.ok).not.toBe(true);
+    }
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const owner = await post(OWNER, "reviewNovaPost");
+      expect(owner.ok && owner.r).toMatchObject({ ok: false, error: "npReview.notConfigured", waybillReview: { ok: false, reason: "not_configured" } });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    // Loader власника — блок звірки є у вкладці перевізників (рендер блоку — tests/carriers/nova-post-review-render).
+    expect((await load(OWNER)).novaPost).not.toBeNull();
+  });
 });

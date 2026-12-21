@@ -1,0 +1,290 @@
+/**
+ * «Налаштування → Nova Post → Звірка з вашими накладними Nova Post» (власник).
+ * Дані — з дії сторінки settings.tsx (intent reviewNovaPost / applyNovaPostReview); Nova Post лише читається.
+ */
+import { Form } from "react-router";
+import { ActionBanner } from "~/components/action-banner";
+import { TransferResult, type TransferActionData } from "~/components/settings-tabs";
+import { useLocale, useT, type TFunction } from "~/i18n";
+import { countryName, formatWeight } from "~/lib/format";
+import type { ReviewCount, ReviewFillField, ReviewSettingRow, ReviewVerdict } from "~/modules/carrier-review/nova-post-review";
+import type { WaybillReviewOutcome } from "~/modules/carrier-review/nova-post-review.server";
+import { Badge, Banner, Button, Card, ConfirmSubmitButton, DataTable, KeyValueList, Stack, Text, type BadgeTone } from "~/ui";
+
+export type NovaPostReviewActionData =
+  | (TransferActionData & { waybillReview?: WaybillReviewOutcome; reviewApplied?: { applied: boolean; rows: number } })
+  | undefined;
+
+const FIELDS: readonly ReviewFillField[] = ["hsCode", "countryOfOrigin", "customsDescription", "customsDescriptionLocal", "material"];
+
+const VERDICT_TONE: Record<ReviewVerdict, BadgeTone> = { match: "success", differs: "critical", mixed: "warning", no_data: "outline" };
+
+function counts(list: readonly ReviewCount[], render: (v: string) => string = (v) => v): string {
+  return list.length === 0 ? "—" : list.map((c) => `${render(c.value)} (${c.n})`).join(", ");
+}
+
+/** Дата з відповіді Nova Post («2026-12-20 14:33:00» або ISO) → лише дата. */
+function dayOf(value: string | null): string {
+  if (!value) return "—";
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : value.slice(0, 10);
+}
+
+function theirsText(t: TFunction, row: ReviewSettingRow): string {
+  if (row.theirs.length === 0) return "—";
+  if (row.sensitive) return row.theirs.map((c) => `${t(`npReview.compare.${c.value === "same" ? "same" : "different"}`)} (${c.n})`).join(", ");
+  return counts(row.theirs);
+}
+
+function oursText(t: TFunction, row: ReviewSettingRow): string {
+  if (row.sensitive) return row.oursFilled ? t("npReview.ours.filled") : t("npReview.ours.empty");
+  return row.ours ?? t("npReview.ours.empty");
+}
+
+export function NovaPostReviewSection({
+  editable,
+  review,
+  apply,
+}: {
+  editable: boolean;
+  review: { result: NovaPostReviewActionData; pending: boolean };
+  apply: { result: NovaPostReviewActionData; pending: boolean };
+}) {
+  const t = useT();
+  const locale = useLocale();
+  const outcome = review.result?.waybillReview;
+  const ok = outcome && outcome.ok ? outcome : null;
+
+  return (
+    <Card title={t("npReview.title")} description={t("npReview.description")}>
+      <Stack gap={4}>
+        {editable ? (
+          <Form method="post">
+            <input type="hidden" name="intent" value="reviewNovaPost" />
+            <Button type="submit" loading={review.pending}>
+              {t("npReview.run")}
+            </Button>
+          </Form>
+        ) : (
+          <Text tone="subdued">{t("settings.ownerOnly")}</Text>
+        )}
+        {apply.result ? (
+          apply.result.reviewApplied && !apply.result.reviewApplied.applied ? (
+            <Banner tone="info">{t("npReview.apply.nothing")}</Banner>
+          ) : apply.result.transfer ? (
+            <TransferResult data={apply.result} />
+          ) : (
+            <ActionBanner data={apply.result.ok ? { ok: true, message: apply.result.message ?? "npReview.apply.nothing" } : { ok: false, error: apply.result.error ?? "error.generic" }} />
+          )
+        ) : null}
+        {outcome && !outcome.ok ? (
+          <Banner tone="critical">
+            {outcome.reason === "not_configured"
+              ? t("npReview.notConfigured")
+              : t("npReview.fetchFailed", { status: outcome.status ?? "—", error: outcome.error || "—" })}
+          </Banner>
+        ) : null}
+        {ok ? <ReviewResult outcome={ok} editable={editable} applyPending={apply.pending} t={t} locale={locale} /> : null}
+      </Stack>
+    </Card>
+  );
+}
+
+function ReviewResult({
+  outcome,
+  editable,
+  applyPending,
+  t,
+  locale,
+}: {
+  outcome: Extract<WaybillReviewOutcome, { ok: true }>;
+  editable: boolean;
+  applyPending: boolean;
+  t: TFunction;
+  locale: ReturnType<typeof useLocale>;
+}) {
+  const { review, fetch, tracking } = outcome;
+  const p = review.products;
+  const planRows = review.plan.length;
+  const fieldsToFill = FIELDS.reduce((sum, f) => sum + p.fill[f], 0);
+  return (
+    <Stack gap={4}>
+      <KeyValueList
+        items={[
+          {
+            key: "read",
+            label: t("npReview.read"),
+            value: t("npReview.readValue", { read: review.shipments.read, total: fetch.total ?? "—", considered: review.shipments.considered }),
+          },
+          { key: "period", label: t("npReview.period"), value: `${dayOf(review.shipments.from)} – ${dayOf(review.shipments.to)}` },
+          { key: "countries", label: t("npReview.countries"), value: counts(review.countries, (c) => countryName(c, locale)) },
+          { key: "statuses", label: t("npReview.statuses"), value: counts(review.statuses) },
+          { key: "services", label: t("npReview.services"), value: counts(review.services) },
+        ]}
+      />
+      {review.shipments.considered === 0 ? <Banner tone="warning">{t("npReview.noInternational")}</Banner> : null}
+
+      <Stack gap={2}>
+        <Text as="h3" variant="heading-sm">
+          {t("npReview.settings.title")}
+        </Text>
+        <DataTable<ReviewSettingRow>
+          caption={t("npReview.settings.title")}
+          rows={review.settings.filter((r) => r.oursFilled || r.theirs.length > 0)}
+          rowKey={(r) => r.key}
+          columns={[
+            { key: "param", header: t("npReview.col.param"), primary: true, render: (r) => t(`npReview.key.${r.key}`) },
+            { key: "ours", header: t("npReview.col.ours"), render: (r) => oursText(t, r) },
+            { key: "theirs", header: t("npReview.col.theirs"), render: (r) => theirsText(t, r) },
+            { key: "verdict", header: t("npReview.col.verdict"), render: (r) => <Badge tone={VERDICT_TONE[r.verdict]}>{t(`npReview.verdict.${r.verdict}`)}</Badge> },
+          ]}
+        />
+        <Text variant="body-sm" tone="subdued">
+          {t("npReview.settings.help")}
+        </Text>
+      </Stack>
+
+      <Stack gap={2}>
+        <Text as="h3" variant="heading-sm">
+          {t("npReview.products.title")}
+        </Text>
+        <KeyValueList
+          items={[
+            { key: "lines", label: t("npReview.products.lines"), value: t("npReview.products.linesValue", { lines: p.lines, matched: p.matchedLines }) },
+            { key: "hs", label: t("npReview.products.hs"), value: counts(p.hsCodes) },
+            { key: "origin", label: t("npReview.products.origin"), value: counts(p.origins, (c) => `${c} — ${countryName(c, locale)}`) },
+            { key: "material", label: t("npReview.products.material"), value: counts(p.materials) },
+            { key: "materialLocal", label: t("npReview.products.materialLocal"), value: counts(p.materialsLocal) },
+            { key: "producer", label: t("npReview.products.producer"), value: counts(p.producers) },
+            { key: "descriptions", label: t("npReview.products.descriptions"), value: String(p.descriptions) },
+            { key: "variants", label: t("npReview.products.variants"), value: t("npReview.products.variantsValue", { total: p.variants, matched: p.matchedVariants }) },
+          ]}
+        />
+        <DataTable<{ field: ReviewFillField | "weightGrams" }>
+          caption={t("npReview.products.fillTitle")}
+          rows={[...FIELDS.map((field) => ({ field })), { field: "weightGrams" as const }]}
+          rowKey={(r) => r.field}
+          columns={[
+            { key: "field", header: t("npReview.col.field"), primary: true, render: (r) => t(`npReview.field.${r.field}`) },
+            { key: "missing", header: t("npReview.col.missing"), render: (r) => String(p.missing[r.field]) },
+            {
+              key: "fill",
+              header: t("npReview.col.fill"),
+              render: (r) =>
+                r.field === "weightGrams"
+                  ? t("npReview.weightNotFilled")
+                  : p.single[r.field]
+                    ? t("npReview.fillSingle", { n: p.fill[r.field], value: p.single[r.field]! })
+                    : String(p.fill[r.field]),
+            },
+            { key: "conflicts", header: t("npReview.col.conflicts"), render: (r) => (r.field === "weightGrams" ? "—" : String(p.conflicts[r.field])) },
+          ]}
+        />
+        {p.weights.compared > 0 || p.weights.observedForMissing > 0 ? (
+          <Text variant="body-sm" tone="subdued">
+            {t("npReview.weights", { compared: p.weights.compared, differ: p.weights.differ, observed: p.weights.observedForMissing })}
+          </Text>
+        ) : null}
+        {planRows > 0 ? (
+          editable ? (
+            <Form method="post">
+              <input type="hidden" name="intent" value="applyNovaPostReview" />
+              <input type="hidden" name="plan" value={JSON.stringify(review.plan)} />
+              <Stack gap={2}>
+                <Text variant="body-sm">{t("npReview.apply.summary", { rows: planRows, fields: fieldsToFill })}</Text>
+                <div>
+                  <ConfirmSubmitButton
+                    variant="primary"
+                    loading={applyPending}
+                    title={t("npReview.apply.confirmTitle")}
+                    message={t("npReview.apply.confirmMessage", { rows: planRows })}
+                    confirmLabel={t("npReview.apply.button", { rows: planRows })}
+                    cancelLabel={t("common.cancel")}
+                  >
+                    {t("npReview.apply.button", { rows: planRows })}
+                  </ConfirmSubmitButton>
+                </div>
+              </Stack>
+            </Form>
+          ) : null
+        ) : (
+          <Text variant="body-sm" tone="subdued">
+            {t("npReview.apply.none")}
+          </Text>
+        )}
+      </Stack>
+
+      <Stack gap={2}>
+        <Text as="h3" variant="heading-sm">
+          {t("npReview.parcels.title")}
+        </Text>
+        {review.parcels.sizes.length > 0 ? (
+          <DataTable<(typeof review.parcels.sizes)[number]>
+            caption={t("npReview.parcels.title")}
+            rows={review.parcels.sizes}
+            rowKey={(r) => r.size}
+            columns={[
+              { key: "size", header: t("npReview.col.size"), primary: true, render: (r) => r.size },
+              { key: "n", header: t("npReview.col.count"), render: (r) => String(r.n) },
+              { key: "box", header: t("npReview.col.box"), render: (r) => r.box ?? t("npReview.parcels.noBox") },
+            ]}
+          />
+        ) : (
+          <Text tone="subdued">—</Text>
+        )}
+        <Text variant="body-sm" tone="subdued">
+          {review.parcels.weightGrams
+            ? t("npReview.parcels.weights", {
+                count: review.parcels.count,
+                min: formatWeight(review.parcels.weightGrams.min, locale),
+                median: formatWeight(review.parcels.weightGrams.median, locale),
+                max: formatWeight(review.parcels.weightGrams.max, locale),
+                perShipment: counts(review.parcels.perShipment),
+              })
+            : t("npReview.parcels.noWeights")}
+        </Text>
+      </Stack>
+
+      <Stack gap={2}>
+        <Text as="h3" variant="heading-sm">
+          {t("npReview.orders.title")}
+        </Text>
+        {review.orders.withClientOrder === 0 ? (
+          <Text tone="subdued">{t("npReview.orders.noClientOrder")}</Text>
+        ) : review.orders.duplicateRisk > 0 ? (
+          <Banner tone="warning" title={t("npReview.orders.riskTitle", { n: review.orders.duplicateRisk })}>
+            {t("npReview.orders.riskBody", { list: review.orders.duplicateRiskOrders.join(", ") })}
+          </Banner>
+        ) : (
+          <Text tone="subdued">{t("npReview.orders.noRisk", { matched: review.orders.matched, withClientOrder: review.orders.withClientOrder })}</Text>
+        )}
+      </Stack>
+
+      <Stack gap={2}>
+        <Text as="h3" variant="heading-sm">
+          {t("npReview.tracking.title")}
+        </Text>
+        <KeyValueList
+          items={[
+            {
+              key: "test",
+              label: t("npReview.tracking.test"),
+              value: tracking.error
+                ? `${t("settings.novaPost.check.failed")}: ${tracking.error}`
+                : t("npReview.tracking.testValue", {
+                    returned: tracking.returned,
+                    requested: tracking.requested,
+                    statuses: counts(tracking.statuses, (s) => t(`tracking.status.${s}`)),
+                  }),
+            },
+            {
+              key: "undocumented",
+              label: t("npReview.tracking.undocumented"),
+              value: [...new Set([...tracking.undocumented, ...review.tracking.undocumented])].join(", ") || t("npReview.tracking.none"),
+            },
+          ]}
+        />
+      </Stack>
+    </Stack>
+  );
+}

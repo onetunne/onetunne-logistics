@@ -60,6 +60,8 @@ import appNav from "./messages/app-nav";
 import backup from "./messages/backup";
 // «Налаштування → Готовність до запуску».
 import launchReadiness from "./messages/launch-readiness";
+// «Налаштування → Nova Post → Звірка з вашими накладними Nova Post».
+import novaPostReview from "./messages/nova-post-review";
 
 export * from "./types";
 
@@ -118,6 +120,7 @@ export const MESSAGE_MODULES: Record<string, MessageModule> = {
   appNav,
   backup,
   launchReadiness,
+  novaPostReview,
 };
 
 function merge(locale: Locale): Messages {

@@ -113,7 +113,8 @@ const messages: MessageModule = {
       "Без митних даних: {count} з {total} варіантів (HS-код, країна походження, опис англійською, матеріал або вага). Без них накладна не створюється.",
     "readiness.products.customs.info": "Активних товарів ще немає.",
     "readiness.products.hsLength.title": "HS-коди для Nova Post",
-    "readiness.products.hsLength.ok": "Усі HS-коди мають щонайменше {digits} цифр.",
+    "readiness.products.hsLength.ok": "HS-код є у {withHs} з {total} варіантів; усі мають щонайменше {digits} цифр.",
+    "readiness.products.hsLength.info": "HS-кодів у товарах ще немає — їх рахує пункт «Митні дані товарів». Заповнити можна з ваших накладних: «Налаштування → Nova Post → Звірка з вашими накладними».",
     "readiness.products.hsLength.todo": "HS-код коротший за {digits} цифр: {count, plural, one {# варіант} few {# варіанти} many {# варіантів} other {# варіанта}} — Nova Post такий не прийме.",
     "readiness.products.dimensions.title": "Габарити товарів",
     "readiness.products.dimensions.ok": "Габарити є в усіх {total} варіантів — коробка підбирається автоматично.",
@@ -126,7 +127,7 @@ const messages: MessageModule = {
 
     "readiness.warehouse.inventory.title": "Облік складу",
     "readiness.warehouse.inventory.ok": "Облік відкрито: {opened} позицій.",
-    "readiness.warehouse.inventory.todo": "Облік не відкрито для {count, plural, one {# позиції} few {# позицій} many {# позицій} other {# позиції}}: «Склад» → «Ініціалізувати облік» або «Відкрити нові товари» (потрібні фактичні залишки).",
+    "readiness.warehouse.inventory.todo": "Облік не відкрито для {count, plural, one {# позиції} few {# позицій} many {# позицій} other {# позиції}} (усі варіанти, для яких Shopify веде залишки, разом із чернетками й архівними товарами): «Склад» → «Ініціалізувати облік» або «Відкрити нові товари» (потрібні фактичні залишки).",
 
     "readiness.telegram.bot.title": "Telegram-бот",
     "readiness.telegram.bot.ok": "Бот {bot} підключено.",
@@ -260,7 +261,8 @@ const messages: MessageModule = {
       "No customs data: {count} of {total} variants (HS code, country of origin, English description, material or weight). Without them no waybill is created.",
     "readiness.products.customs.info": "There are no active products yet.",
     "readiness.products.hsLength.title": "HS codes for Nova Post",
-    "readiness.products.hsLength.ok": "All HS codes have at least {digits} digits.",
+    "readiness.products.hsLength.ok": "{withHs} of {total} variants have an HS code; all have at least {digits} digits.",
+    "readiness.products.hsLength.info": "No product has an HS code yet — the “Product customs data” item counts them. You can fill them from your waybills: “Settings → Nova Post → Check against your Nova Post waybills”.",
     "readiness.products.hsLength.todo": "HS code shorter than {digits} digits: {count, plural, one {# variant} other {# variants}} — Nova Post will not accept it.",
     "readiness.products.dimensions.title": "Product dimensions",
     "readiness.products.dimensions.ok": "All {total} variants have dimensions — the box is picked automatically.",
@@ -273,7 +275,7 @@ const messages: MessageModule = {
 
     "readiness.warehouse.inventory.title": "Stock tracking",
     "readiness.warehouse.inventory.ok": "Stock tracking is open: {opened} items.",
-    "readiness.warehouse.inventory.todo": "Stock tracking is not open for {count, plural, one {# item} other {# items}}: “Warehouse” → “Initialize accounting” or “Open new products” (actual stock needed).",
+    "readiness.warehouse.inventory.todo": "Stock tracking is not open for {count, plural, one {# item} other {# items}} (every variant Shopify tracks stock for, including draft and archived products): “Warehouse” → “Initialize accounting” or “Open new products” (actual stock needed).",
 
     "readiness.telegram.bot.title": "Telegram bot",
     "readiness.telegram.bot.ok": "The bot {bot} is connected.",

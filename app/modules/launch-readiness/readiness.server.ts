@@ -91,7 +91,7 @@ export const READINESS_CHECKS = {
   },
   products: {
     customs: ["ok", "todo", "info"],
-    hsLength: ["ok", "todo"],
+    hsLength: ["ok", "todo", "info"],
     dimensions: ["ok", "info"],
   },
   packaging: {
@@ -382,6 +382,7 @@ export async function loadLaunchReadiness(ctx: RequestContext): Promise<LaunchRe
       total: count(),
       missingCustoms: sql<number>`count(*) filter (where ${missingCustomsCondition()})`.mapWith(Number),
       shortHs: sql<number>`count(*) filter (where ${hsDigits} between 1 and ${NOVA_POST_MIN_HS_DIGITS - 1})`.mapWith(Number),
+      withHs: sql<number>`count(*) filter (where ${hsDigits} > 0)`.mapWith(Number),
       noDimensions: sql<number>`count(*) filter (where ${productVariants.lengthMm} is null or ${productVariants.widthMm} is null or ${productVariants.heightMm} is null)`.mapWith(Number),
     })
     .from(productVariants)
@@ -390,13 +391,21 @@ export async function loadLaunchReadiness(ctx: RequestContext): Promise<LaunchRe
   const totalVariants = num(variantStats?.total);
   const missingCustoms = num(variantStats?.missingCustoms);
   const shortHs = num(variantStats?.shortHs);
+  const withHs = num(variantStats?.withHs);
   const noDimensions = num(variantStats?.noDimensions);
   if (totalVariants === 0) {
     // Активних товарів ще немає (демо без каталогу або синхронізація не завершена) — один рядок замість трьох.
     c.add("products", "customs", "info", { total: 0 }, "products");
   } else {
     c.add("products", "customs", missingCustoms > 0 ? "todo" : "ok", { count: missingCustoms, total: totalVariants }, "products?missing=1");
-    c.add("products", "hsLength", shortHs > 0 ? "todo" : "ok", { count: shortHs, total: totalVariants, digits: NOVA_POST_MIN_HS_DIGITS }, "products");
+    // Без жодного HS-коду «Готово» було б порожньою правдою: «info» — коди ще не заповнені (їх рахує пункт «Митні дані»).
+    c.add(
+      "products",
+      "hsLength",
+      shortHs > 0 ? "todo" : withHs === 0 ? "info" : "ok",
+      { count: shortHs, withHs, total: totalVariants, digits: NOVA_POST_MIN_HS_DIGITS },
+      "products",
+    );
     c.add("products", "dimensions", noDimensions > 0 ? "info" : "ok", { count: noDimensions, total: totalVariants }, "settings?tab=dimensions");
   }
 

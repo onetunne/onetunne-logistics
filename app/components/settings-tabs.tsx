@@ -159,7 +159,7 @@ export function HistoryCard({ entries, filter }: { entries: HistoryEntry[] | nul
   );
 }
 
-type TransferActionData = {
+export type TransferActionData = {
   ok: boolean;
   message?: string;
   error?: string;
@@ -167,7 +167,7 @@ type TransferActionData = {
   exportJson?: string;
 } | undefined;
 
-function TransferResult({ data }: { data: TransferActionData }) {
+export function TransferResult({ data }: { data: TransferActionData }) {
   const t = useT();
   if (!data) return null;
   const r = data.transfer;

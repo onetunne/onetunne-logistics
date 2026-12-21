@@ -419,6 +419,16 @@ tests/            unit + інтеграційні тести (PGlite)
 - Склад і Telegram: «Зібрано» / «Запаковано» — лише без відкритого «Немає товару» (`assertNoOpenMissingItem`);
   `PACKING_ALERT_CODES` (скасування після пакування — одразу власнику); «нове замовлення» для карток і сповіщень — до 14 днів
   від оформлення (`NEW_ORDER_MAX_AGE_MS`).
+- **«Звірка з накладними Nova Post»** (2026-12-21; «Налаштування → Nova Post», лише власник — `settings.manage` + роль owner):
+  `integrations/carriers/nova-post/shipment-list.ts` (чистий розбір GET /shipments — ЛИШЕ дозволені поля; з recipient —
+  тільки countryCode; note, tracking[], parcel_description, ПІБ / телефони / адреси одержувача НІКОЛИ не читаються),
+  `modules/carrier-review/nova-post-review.ts` (чистий аналіз), `.server.ts` (≤ 3 сторінки по 50, відстеження ≤ 20 номерів
+  адаптером з `allowShipmentCreation: false`; лише GET; журнал і аудит — лише кількості), `components/nova-post-review.tsx`.
+  Правила: реквізити, договір і контакти відправника — лише «збігається / інше»; значення поля товару — лише ОДНЕ (кілька →
+  «різні значення», не заповнюється); «одне для всіх накладних» поширюється на каталог лише якщо рядки належать ≥ 2 різним
+  товарам; матеріал — лише `materialEng`; вага лише показується. План застосовує власник кнопкою (`applyNovaPostReviewPlan`):
+  перед записом звужується до полів, які ДОСІ порожні → імпорт налаштувань (розділ `products`). Замовлення з накладною в
+  кабінеті, яким застосунок ще «потрібна накладна», показуються як ризик дубля. Тести — `tests/carriers/nova-post-review*.test.ts`.
 
 ## Нотатки для наступних етапів
 - Етап 2: Dev Dashboard → Custom Distribution, `shopify app config link`, мінімальні scopes (план у `shopify.app.toml`),

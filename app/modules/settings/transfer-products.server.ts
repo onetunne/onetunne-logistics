@@ -29,6 +29,7 @@ import {
   type OverrideField,
 } from "~/modules/products/customs-overrides";
 import type { ServiceContext } from "~/server/types";
+import { normalizeCatalogName } from "~/lib/catalog-name";
 
 /** Найбільша кількість рядків товарів в одному файлі. */
 export const SETTINGS_FILE_MAX_PRODUCTS = 2000;
@@ -80,16 +81,7 @@ export interface PlannedProductChange {
 const where = (index: number) => `products[${index}]`;
 
 /** Назва для порівняння: без регістру, зайвих пробілів, з однаковими тире й лапками. */
-export function normalizeCatalogName(value: string): string {
-  return value
-    .normalize("NFKC")
-    .replace(/[\u2010-\u2015\u2212]/g, "-")
-    .replace(/[\u2018\u2019\u201A\u201B\u02BC\u0060\u00B4]/g, "'")
-    .replace(/[\u201C\u201D\u201E\u201F\u00AB\u00BB]/g, '"')
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLocaleLowerCase("uk");
-}
+export { normalizeCatalogName };
 
 function stableJson(value: unknown): string {
   if (value && typeof value === "object" && !Array.isArray(value)) {
