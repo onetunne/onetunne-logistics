@@ -59,10 +59,10 @@ function cabinetShipment(i: number, createdAt: string, item: Record<string, unkn
 
 const TYRE = { customerId: "OT-TR-1025", hsCode: "4011.50.00.00", name: "Покришка 10x2.5", nameEng: "Scooter tyre 10x2.5", materialEng: "Rubber", madeInCountryCode: "UA", actualWeight: 900, amount: 1 };
 
-function fakeApi(opts: { lastPage?: number; shipmentsStatus?: number } = {}) {
+function fakeApi(opts: { lastPage?: number; shipmentsStatus?: number; trackingNotFound?: boolean; pages?: Record<string, unknown[]> } = {}) {
   const lastPage = opts.lastPage ?? 3;
   const calls: { method: string; path: string; query: URLSearchParams }[] = [];
-  const pages: Record<string, unknown[]> = {
+  const pages: Record<string, unknown[]> = opts.pages ?? {
     "1": [cabinetShipment(1, "2026-11-01T10:00:00Z", TYRE, { clientOrder: paidOrder }), cabinetShipment(2, "2026-11-02T10:00:00Z", TYRE)],
     "2": [cabinetShipment(3, "2026-12-01T10:00:00Z", { ...TYRE, customerId: "OT-LT-STD", hsCode: "8512.10.00.00", nameEng: "LED light set", name: "Світло LED", materialEng: "Plastic" })],
     [String(lastPage)]: [cabinetShipment(4, "2026-12-15T10:00:00Z", TYRE, { onlineTracking: { tracking_status_code: "4" } })],
@@ -76,10 +76,20 @@ function fakeApi(opts: { lastPage?: number; shipmentsStatus?: number } = {}) {
     if (path === "/clients/authorization") return json(200, { jwt: "eyJa.eyJb.sig" });
     if (method === "GET" && path === "/shipments") {
       if (opts.shipmentsStatus) return json(opts.shipmentsStatus, { errors: { "": "temporarily unavailable" } });
+      const wanted = u.searchParams.getAll("numbers[]");
+      if (wanted.length > 0) {
+        const all = Object.values(pages).flat() as { number: string }[];
+        return json(200, { current_page: 1, last_page: 1, total: wanted.length, items: all.filter((x) => wanted.includes(x.number)) });
+      }
       const page = u.searchParams.get("page") ?? "1";
       return json(200, { current_page: Number(page), last_page: lastPage, per_page: 50, total: lastPage * 50, items: pages[page] ?? [] });
     }
+    if (method === "GET" && path === "/shipments/tracking/history") {
+      const numbers = u.searchParams.getAll("numbers[]");
+      return json(200, { items: numbers.map((n) => ({ id: "1", number: n, history_tracking: [] })) });
+    }
     if (method === "GET" && path === "/shipments/tracking") {
+      if (opts.trackingNotFound) return json(404, { errors: { "": "Shipments not found 20450000000001" } });
       const numbers = u.searchParams.getAll("numbers[]");
       return json(200, {
         currentStatus: numbers.map((n, i) => ({ number: n, statusCode: i === 0 ? "4242" : "4", status: "x", statusDate: "2026-12-16T10:00:00Z" })),
@@ -123,7 +133,13 @@ describe("Nova Post waybill review (server)", () => {
     expect([...new Set(api.calls.map((c) => c.path))].sort()).toEqual(["/clients/authorization", "/shipments", "/shipments/tracking"]);
     const tracked = api.calls.find((c) => c.path === "/shipments/tracking")!.query.getAll("numbers[]");
     expect(tracked[0]).toBe("20450000000004"); // найновіша першою
-    expect(r.tracking).toMatchObject({ requested: 4, returned: 4, undocumented: ["4242"], error: null });
+    expect(r.tracking).toMatchObject({ requested: 4, returned: 4, undocumented: ["4242"], error: null, probes: [] });
+    // Лише форма номерів (без самих номерів).
+    expect(r.tracking.requestedShapes).toEqual([{ value: "99999999999999", n: 4 }]);
+    expect(r.review.orders.shapes).toEqual([{ value: paidOrder.replace(/\d/g, "9"), n: 1 }]);
+    expect(r.appOrders.total).toBeGreaterThan(0);
+    expect(r.appOrders.shapes[0]?.value).toMatch(/^#9+$/);
+    expect(r.review.shipments.eu).toBe(4);
 
     // Ризик дубля: оплачене замовлення без накладної в застосунку, а в кабінеті накладна вже є.
     expect(r.review.orders).toMatchObject({ withClientOrder: 1, matched: 1, duplicateRisk: 1, duplicateRiskOrders: [paidOrder] });
@@ -160,6 +176,55 @@ describe("Nova Post waybill review (server)", () => {
     expect(Number(row?.c ?? 0)).toBe(shipmentsBefore);
     const appliedAudit = await env.handle.db.select().from(auditLog).where(eq(auditLog.action, "nova_post.waybill_review_applied"));
     expect(appliedAudit.at(-1)?.details).toEqual({ rows: r.review.plan.length, ok: true });
+  });
+
+  it("tracking finds nothing → read-only probes explain why; an app order number with a prefix still matches by digits", async () => {
+    // Замовлення застосунку з префіксом у назві («#OT7777»), а в кабінеті — лише цифри «7777».
+    const withWaybill = env.handle.db.select({ id: shipments.orderId }).from(shipments).where(inArray(shipments.status, [...ACTIVE_SHIPMENT_STATUSES]));
+    const [other] = await env.handle.db
+      .select({ id: orders.id, orderNumber: orders.orderNumber })
+      .from(orders)
+      .where(and(eq(orders.status, "paid"), notInArray(orders.id, withWaybill), sql`${orders.orderNumber} <> ${paidOrder}`))
+      .limit(1);
+    if (!other) throw new Error("demo: need a second paid order without a waybill");
+    await env.handle.db.update(orders).set({ orderNumber: "#OT7777" }).where(eq(orders.id, other.id));
+    try {
+      const api = fakeApi({
+        lastPage: 1,
+        trackingNotFound: true,
+        pages: {
+          "1": [
+            cabinetShipment(11, "2026-12-10T10:00:00Z", TYRE, { id: "9011", clientOrder: "7777" }),
+            cabinetShipment(12, "2026-12-11T10:00:00Z", TYRE, { id: "9012" }),
+          ],
+        },
+      });
+      const r = await runNovaPostWaybillReview(env.ctx(OWNER), { apiKey: "k", baseUrl: BASE, fetch: api.fetch });
+      if (!r.ok) throw new Error(`review failed: ${JSON.stringify(r)}`);
+      expect(r.review.orders).toMatchObject({ withClientOrder: 1, matched: 1, duplicateRisk: 1, duplicateRiskOrders: ["#OT7777"], shapes: [{ value: "9999", n: 1 }] });
+
+      // Відстеження: пакет 404 → по одному 404 → 0; тоді пробні запити (лише GET).
+      expect(r.tracking).toMatchObject({ requested: 2, returned: 0, error: null });
+      expect(r.tracking.probes.map((p) => [p.kind, p.status, p.found, p.requested])).toEqual([
+        ["tracking_numbers", 404, 0, 2],
+        ["tracking_ids", 404, 0, 2],
+        ["tracking_history", 200, 2, 2],
+        ["list_numbers", 200, 2, 2],
+      ]);
+      const [byNumbers, , history, list] = r.tracking.probes;
+      // Помилка — без цифр (номер у тексті помилки маскується), ключі відповіді — лише імена.
+      expect(byNumbers?.error).toBe("Shipments not found #");
+      expect(history?.keys).toEqual(["items"]);
+      expect(list?.keys).toEqual(expect.arrayContaining(["items", "total"]));
+      expect(list?.shapes).toEqual([{ value: "99999999999999", n: 2 }]);
+      const idsCall = api.calls.find((c) => c.path === "/shipments/tracking" && c.query.getAll("ids[]").length > 0);
+      expect(idsCall?.query.getAll("ids[]")).toEqual(["9012", "9011"]);
+      expect(api.calls.every((c) => c.method === "GET")).toBe(true);
+      // Жодного номера накладної чи замовлення в результаті проб.
+      expect(JSON.stringify(r.tracking)).not.toMatch(/2045000000001[12]/);
+    } finally {
+      await env.handle.db.update(orders).set({ orderNumber: other.orderNumber }).where(eq(orders.id, other.id));
+    }
   });
 
   it("a plan never overwrites existing values and rejects anything but known fields", async () => {

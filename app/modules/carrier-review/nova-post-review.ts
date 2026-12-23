@@ -19,7 +19,7 @@
 import type { OrderStatus } from "~/domain/order-status";
 import { normalizeCatalogName } from "~/lib/catalog-name";
 import { EU_COUNTRY_CODES } from "~/integrations/carriers/nova-post/mapping";
-import { NOVA_POST_DOCUMENTED_TRACKING_CODES } from "~/integrations/carriers/nova-post/tracking-codes";
+import { mapNovaPostTrackingCode, NOVA_POST_DOCUMENTED_TRACKING_CODES } from "~/integrations/carriers/nova-post/tracking-codes";
 import type { ListedInvoiceItem, ListedShipment } from "~/integrations/carriers/nova-post/shipment-list";
 
 /** HS-код для Nova Post — 8–10 цифр (mapping.ts). */
@@ -191,6 +191,8 @@ export interface NovaPostWaybillReview {
     /** Найраніша й найпізніша дата створення серед розглянутих (як у відповіді). */
     from: string | null;
     to: string | null;
+    /** Розглянутих накладних з одержувачем у країні ЄС (для «Хто сплачує мито (ЄС)»). */
+    eu: number;
   };
   countries: ReviewCount[];
   statuses: ReviewCount[];
@@ -210,8 +212,14 @@ export interface NovaPostWaybillReview {
     /** Замовлення, на які в кабінеті вже є накладна, а застосунок вважає, що накладна ще потрібна. */
     duplicateRisk: number;
     duplicateRiskOrders: string[];
+    /** Формат номерів замовлень у clientOrder (цифра → 9, літера → A): лише форма, без самих номерів. */
+    shapes: ReviewCount[];
+    /** Дати створення накладних із номером замовлення (найраніша / найпізніша). */
+    from: string | null;
+    to: string | null;
   };
-  tracking: { codes: ReviewCount[]; undocumented: string[] };
+  /** Статуси відстеження зі списку накладних (onlineTracking): коди та статуси застосунку. */
+  tracking: { codes: ReviewCount[]; statuses: ReviewCount[]; undocumented: string[] };
 }
 
 // ---------------------------------------------------------------------------------------------------------- допоміжні
@@ -267,6 +275,20 @@ function orderKeys(value: string): string[] {
 export function clientOrderTokens(clientOrder: string | null): string[] {
   if (!clientOrder) return [];
   return [...new Set(clientOrder.split(/[\s,;|]+/).map((t) => t.trim()).filter((t) => t.length >= 3 && t.length <= 64))].slice(0, 5);
+}
+
+/** Найбільша довжина форми значення (довші обрізаються з «…»). */
+export const REVIEW_SHAPE_MAX = 24;
+
+/**
+ * Форма значення без самого значення: цифра → «9», літера (латиниця / кирилиця) → «A», роздільники «#-_/.:» лишаються,
+ * інше → «·». «#1234» → «#9999», «NPLV0000000000» → «AAAA9999999999». Так видно формат номера без номера.
+ */
+export function valueShape(value: string): string {
+  const out = [...value.trim()]
+    .map((c) => (/\d/.test(c) ? "9" : /[A-Za-z\u0400-\u04ff]/.test(c) ? "A" : /[#\-_/.:]/.test(c) ? c : "·"))
+    .join("");
+  return out.length > REVIEW_SHAPE_MAX ? `${out.slice(0, REVIEW_SHAPE_MAX)}…` : out;
 }
 
 function gidNumber(gid: string | null): string | null {
@@ -629,6 +651,8 @@ export function analyzeNovaPostWaybills(input: ReviewInput): NovaPostWaybillRevi
   // ------------------------------------------------------------------------------------------------- відстеження
   const codes = countAll(considered.map((x) => x.trackingCode));
   const documented = new Set(NOVA_POST_DOCUMENTED_TRACKING_CODES);
+  const withOrder = considered.filter((x) => clientOrderTokens(x.clientOrder).length > 0);
+  const withOrderDates = withOrder.map((x) => x.createdAt).filter((d): d is string => d !== null).sort();
 
   return {
     shipments: {
@@ -638,6 +662,7 @@ export function analyzeNovaPostWaybills(input: ReviewInput): NovaPostWaybillRevi
       domestic: live.length - considered.length,
       from: dates[0] ?? null,
       to: dates[dates.length - 1] ?? null,
+      eu: considered.filter((x) => EU_COUNTRY_CODES.has(x.recipientCountry!)).length,
     },
     countries: top(countAll(considered.map((x) => x.recipientCountry)), 40),
     statuses: top(countAll(considered.map((x) => x.status))),
@@ -652,11 +677,18 @@ export function analyzeNovaPostWaybills(input: ReviewInput): NovaPostWaybillRevi
       perShipment: top(countAll(considered.map((x) => (x.parcels.length >= 3 ? "3+" : String(x.parcels.length))))),
     },
     orders: {
-      withClientOrder: considered.filter((x) => clientOrderTokens(x.clientOrder).length > 0).length,
+      withClientOrder: withOrder.length,
       matched: matchedOrders.size,
       duplicateRisk: risky.length,
       duplicateRiskOrders: risky.slice(0, REVIEW_ORDERS_LIMIT),
+      shapes: top(countAll(withOrder.flatMap((x) => clientOrderTokens(x.clientOrder).map(valueShape))), 5),
+      from: withOrderDates[0] ?? null,
+      to: withOrderDates[withOrderDates.length - 1] ?? null,
     },
-    tracking: { codes: top(codes, 20), undocumented: [...codes.keys()].filter((c) => !documented.has(c)).sort() },
+    tracking: {
+      codes: top(codes, 20),
+      statuses: top(countAll(considered.filter((x) => x.trackingCode !== null).map((x) => mapNovaPostTrackingCode(x.trackingCode)))),
+      undocumented: [...codes.keys()].filter((c) => !documented.has(c)).sort(),
+    },
   };
 }

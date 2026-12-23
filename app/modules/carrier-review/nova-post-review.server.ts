@@ -39,12 +39,38 @@ import {
   type ReviewOrder,
   type ReviewPlanRow,
   type ReviewVariant,
+  valueShape,
 } from "./nova-post-review";
 
 /** Розмір сторінки GET /shipments (документація: limit, за замовчуванням 15). */
 export const NOVA_POST_REVIEW_PAGE_SIZE = 50;
 /** Найбільше сторінок за одну звірку: перша + дві з найновішого кінця. */
 export const NOVA_POST_REVIEW_MAX_PAGES = 3;
+
+/** Скільки номерів у кожному пробному запиті, коли відстеження не повернуло жодного номера. */
+export const NOVA_POST_REVIEW_PROBE_SIZE = 5;
+
+/**
+ * Пробні запити (лише GET) для з'ясування, чому відстеження не повернуло номерів:
+ * FullTracking за номерами й за id, BasicTracking (історія) за номерами, список накладних за номерами.
+ */
+export const REVIEW_PROBE_KINDS = ["tracking_numbers", "tracking_ids", "tracking_history", "list_numbers"] as const;
+export type ReviewProbeKind = (typeof REVIEW_PROBE_KINDS)[number];
+
+export interface ReviewTrackingProbe {
+  kind: ReviewProbeKind;
+  /** HTTP-статус; null — запит не відбувся (мережа / таймаут). */
+  status: number | null;
+  requested: number;
+  /** Скільки запитаних номерів є у відповіді (поля `number`). */
+  found: number;
+  /** Імена ключів верхнього рівня відповіді (без значень). */
+  keys: string[];
+  /** Формат номерів у відповіді (valueShape), без самих номерів. */
+  shapes: ReviewCount[];
+  /** Текст помилки без цифр (послідовності цифр → «#»). */
+  error: string | null;
+}
 
 export interface ReviewTrackingTest {
   requested: number;
@@ -53,6 +79,18 @@ export interface ReviewTrackingTest {
   /** Коди статусів, яких немає в документованому переліку застосунку (tracking-codes.ts). */
   undocumented: string[];
   error: string | null;
+  /** Формат запитаних номерів (valueShape). */
+  requestedShapes: ReviewCount[];
+  /** Пробні запити — лише коли відстеження не повернуло жодного номера без помилки. */
+  probes: ReviewTrackingProbe[];
+}
+
+/** Замовлення в застосунку: кількість, період (placed_at) і формат номерів — для пояснення зіставлення з clientOrder. */
+export interface ReviewAppOrders {
+  total: number;
+  from: string | null;
+  to: string | null;
+  shapes: ReviewCount[];
 }
 
 export type WaybillReviewOutcome =
@@ -63,6 +101,7 @@ export type WaybillReviewOutcome =
       review: NovaPostWaybillReview;
       fetch: { total: number | null; lastPage: number | null; pages: number[] };
       tracking: ReviewTrackingTest;
+      appOrders: ReviewAppOrders;
       checkedAt: string;
     };
 
@@ -129,14 +168,105 @@ async function readCabinet(client: NovaPostClient) {
   return { ok: true as const, shipments: [...byKey.values()], total: first.page.total, lastPage, pages };
 }
 
+function shapesOf(values: Iterable<string>, limit: number): ReviewCount[] {
+  const m = new Map<string, number>();
+  for (const v of values) m.set(valueShape(v), (m.get(valueShape(v)) ?? 0) + 1);
+  return [...m.entries()]
+    .map(([value, n]) => ({ value, n }))
+    .sort((a, b) => b.n - a.n || a.value.localeCompare(b.value))
+    .slice(0, limit);
+}
+
+const normWaybill = (v: string) => v.replace(/\s+/g, "").toUpperCase();
+const SAFE_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/;
+
+/** Усі рядкові значення ключів `number` у відповіді (глибина ≤ 4, ≤ 2000 значень) — лише для підрахунку й форми. */
+function numbersIn(body: unknown): string[] {
+  const out: string[] = [];
+  const walk = (v: unknown, depth: number) => {
+    if (out.length >= 2000 || depth > 4 || v === null || typeof v !== "object") return;
+    if (Array.isArray(v)) {
+      for (const x of v.slice(0, 500)) walk(x, depth + 1);
+      return;
+    }
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      if (k === "number" && typeof x === "string" && x.trim() !== "") out.push(x.trim().slice(0, 64));
+      else walk(x, depth + 1);
+    }
+  };
+  walk(body, 0);
+  return out;
+}
+
+/** Текст без цифрових послідовностей (номери накладних, id) і не довший за 160 символів. */
+const maskDigits = (v: string) => v.replace(/\d{3,}/g, "#").slice(0, 160);
+
+/** Повідомлення з документованої форми помилки `{"errors": {"<поле>": "<текст>"}}` (лише рядки). */
+function errorMessages(body: unknown): string | null {
+  const errors = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>).errors : null;
+  if (!errors || typeof errors !== "object") return null;
+  const parts = (Array.isArray(errors) ? errors : Object.values(errors as Record<string, unknown>)).filter((v): v is string => typeof v === "string" && v.trim() !== "");
+  return parts.length > 0 ? parts.slice(0, 3).join("; ") : null;
+}
+
+/** Один пробний GET: статус, скільки запитаних номерів знайдено, ключі й формат номерів відповіді — без значень. */
+async function probe(
+  client: NovaPostClient,
+  kind: ReviewProbeKind,
+  path: string,
+  query: Record<string, string[]>,
+  requestedNumbers: readonly string[],
+): Promise<ReviewTrackingProbe> {
+  const requested = Object.values(query)[0]?.length ?? 0;
+  try {
+    const res = await client.request<unknown>("GET", path, undefined, { query });
+    const body = res.status === 200 ? res.body : null;
+    const numbers = numbersIn(body);
+    const wanted = new Set(requestedNumbers.map(normWaybill));
+    const seen = new Set(numbers.map(normWaybill));
+    return {
+      kind,
+      status: res.status,
+      requested,
+      found: [...wanted].filter((n) => seen.has(n)).length,
+      keys: body && typeof body === "object" ? (Array.isArray(body) ? ["[]"] : Object.keys(body).filter((k) => SAFE_KEY_RE.test(k)).slice(0, 12)) : [],
+      shapes: shapesOf(new Set(numbers), 3),
+      error: res.status === 200 ? null : maskDigits(errorMessages(res.errorBody) ?? res.errorText ?? "") || null,
+    };
+  } catch (e) {
+    return { kind, status: null, requested, found: 0, keys: [], shapes: [], error: maskDigits(errorText(e)) };
+  }
+}
+
+/** Пробні запити, коли відстеження не повернуло жодного номера: ≤ NOVA_POST_REVIEW_PROBE_SIZE найновіших. Лише GET. */
+async function trackingProbes(client: NovaPostClient, sample: readonly ListedShipment[]): Promise<ReviewTrackingProbe[]> {
+  const picked = sample.slice(0, NOVA_POST_REVIEW_PROBE_SIZE);
+  const numbers = picked.map((s) => s.number!).filter(Boolean);
+  const ids = picked.map((s) => s.id).filter((id): id is string => id !== null && /^\d{1,20}$/.test(id));
+  const out: ReviewTrackingProbe[] = [];
+  out.push(await probe(client, "tracking_numbers", "/shipments/tracking", { "numbers[]": numbers }, numbers));
+  if (ids.length > 0) out.push(await probe(client, "tracking_ids", "/shipments/tracking", { "ids[]": ids }, numbers));
+  out.push(await probe(client, "tracking_history", "/shipments/tracking/history", { "numbers[]": numbers }, numbers));
+  out.push(await probe(client, "list_numbers", "/shipments", { "numbers[]": numbers }, numbers));
+  return out;
+}
+
 /** Відстеження найновіших номерів тим самим адаптером, що й робоче опитування (лише GET). */
 async function trackingTest(client: NovaPostClient, ctx: ServiceContext, shipmentsRead: readonly ListedShipment[]): Promise<ReviewTrackingTest> {
-  const numbers = [...shipmentsRead]
+  const newestFirst = [...shipmentsRead]
     .filter((s) => !s.deleted && s.number && s.recipientCountry && s.recipientCountry !== "UA")
     .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))
-    .map((s) => s.number!)
     .slice(0, NOVA_POST_TRACKING_BATCH);
-  const out: ReviewTrackingTest = { requested: numbers.length, returned: 0, statuses: [], undocumented: [], error: null };
+  const numbers = newestFirst.map((s) => s.number!);
+  const out: ReviewTrackingTest = {
+    requested: numbers.length,
+    returned: 0,
+    statuses: [],
+    undocumented: [],
+    error: null,
+    requestedShapes: shapesOf(numbers, 3),
+    probes: [],
+  };
   if (numbers.length === 0) return out;
   const { values } = await loadSettings(ctx.db);
   const adapter = new NovaPostAdapter({ client, settings: async () => values, allowShipmentCreation: false, now: ctx.now });
@@ -153,7 +283,18 @@ async function trackingTest(client: NovaPostClient, ctx: ServiceContext, shipmen
   } catch (e) {
     out.error = errorText(e);
   }
+  if (out.returned === 0 && out.error === null) out.probes = await trackingProbes(client, newestFirst);
   return out;
+}
+
+/** Кількість, період і формат номерів замовлень застосунку (без самих номерів). */
+async function loadAppOrders(db: ServiceContext["db"]): Promise<ReviewAppOrders> {
+  const [agg] = await db
+    .select({ total: sql<number>`count(*)::int`, from: sql<string | null>`min(${orders.placedAt})`, to: sql<string | null>`max(${orders.placedAt})` })
+    .from(orders);
+  const rows = await db.select({ orderNumber: orders.orderNumber }).from(orders).limit(5000);
+  const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : typeof v === "string" ? v : null);
+  return { total: Number(agg?.total ?? 0), from: iso(agg?.from), to: iso(agg?.to), shapes: shapesOf(rows.map((r) => r.orderNumber), 5) };
 }
 
 /** Активні варіанти (як у «Готовності до запуску») з ефективними митними даними. */
@@ -205,6 +346,7 @@ async function loadReviewVariants(db: ServiceContext["db"]): Promise<ReviewVaria
 /** Замовлення, на які посилаються clientOrder прочитаних накладних (номер або id замовлення Shopify). */
 async function loadReviewOrders(db: ServiceContext["db"], shipmentsRead: readonly ListedShipment[]): Promise<ReviewOrder[]> {
   const numbers = new Set<string>();
+  const digitSet = new Set<string>();
   const gids = new Set<string>();
   for (const s of shipmentsRead) {
     for (const token of clientOrderTokens(s.clientOrder)) {
@@ -213,15 +355,25 @@ async function loadReviewOrders(db: ServiceContext["db"], shipmentsRead: readonl
       if (digits.length >= 3) {
         numbers.add(digits);
         numbers.add(`#${digits}`);
+        digitSet.add(digits);
         gids.add(`gid://shopify/Order/${digits}`);
       }
     }
   }
   if (numbers.size === 0) return [];
+  // Ті самі ключі, що й у зіставленні (orderKeys): номер як є, лише цифри (префікс / суфікс назви замовлення
+  // в Shopify, напр. «#OT1234», не заважає), id замовлення Shopify.
+  const orderDigits = sql`regexp_replace(${orders.orderNumber}, '[^0-9]', '', 'g')`;
   const rows = await db
     .select({ id: orders.id, orderNumber: orders.orderNumber, shopifyOrderId: orders.shopifyOrderId, status: orders.status })
     .from(orders)
-    .where(or(inArray(orders.orderNumber, [...numbers]), gids.size > 0 ? inArray(orders.shopifyOrderId, [...gids]) : sql`false`))
+    .where(
+      or(
+        inArray(orders.orderNumber, [...numbers]),
+        digitSet.size > 0 ? sql`${orderDigits} in (${sql.join([...digitSet].map((d) => sql`${d}`), sql`, `)})` : sql`false`,
+        gids.size > 0 ? inArray(orders.shopifyOrderId, [...gids]) : sql`false`,
+      ),
+    )
     .limit(2000);
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.id);
@@ -266,7 +418,7 @@ export async function runNovaPostWaybillReview(ctx: ServiceContext, deps: Waybil
   const { values } = await loadSettings(ctx.db);
   const sh = values.shipper;
   const organization = isOrganizationSender(sh);
-  const [variants, reviewOrders, boxes, tracking] = await Promise.all([
+  const [variants, reviewOrders, boxes, tracking, appOrders] = await Promise.all([
     loadReviewVariants(ctx.db),
     loadReviewOrders(ctx.db, cabinet.shipments),
     ctx.db
@@ -274,6 +426,7 @@ export async function runNovaPostWaybillReview(ctx: ServiceContext, deps: Waybil
       .from(packagingMaterials)
       .where(and(eq(packagingMaterials.active, true), inArray(packagingMaterials.kind, [...BOX_KINDS]))),
     trackingTest(client, ctx, cabinet.shipments),
+    loadAppOrders(ctx.db),
   ]);
   const review = analyzeNovaPostWaybills({
     shipments: cabinet.shipments,
@@ -304,13 +457,16 @@ export async function runNovaPostWaybillReview(ctx: ServiceContext, deps: Waybil
     duplicateRisk: review.orders.duplicateRisk,
     tracked: tracking.returned,
   };
-  logger.info("nova_post.waybill_review", counts);
+  // Пробні запити — лише вид, HTTP-статус і кількість знайдених (без номерів).
+  const probes = tracking.probes.map((p) => `${p.kind}:${p.status ?? "net"}:${p.found}/${p.requested}`).join(",");
+  logger.info("nova_post.waybill_review", probes ? { ...counts, probes } : counts);
   await writeAudit(ctx.db, ctx.actor, "nova_post.waybill_review", { type: "carrier", id: NOVA_POST_CODE }, counts);
   return {
     ok: true,
     review,
     fetch: { total: cabinet.total, lastPage: cabinet.lastPage, pages: cabinet.pages },
     tracking,
+    appOrders,
     checkedAt: ctx.now().toISOString(),
   };
 }

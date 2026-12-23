@@ -14,7 +14,8 @@ import type { WaybillReviewOutcome } from "~/modules/carrier-review/nova-post-re
 
 const SECRET = { phone: "+380500000777", contract: "CN-SECRET-42", tin: "3141592653" };
 
-function sampleOutcome(): WaybillReviewOutcome {
+function sampleOutcome(opts: { orders?: boolean; probes?: boolean } = {}): WaybillReviewOutcome {
+  const withOrders = opts.orders ?? true;
   const s = (i: number, country: string, item: Record<string, unknown>) =>
     readListedShipment({
       id: `u${i}`,
@@ -49,14 +50,30 @@ function sampleOutcome(): WaybillReviewOutcome {
       { id: "1", gid: "gid://shopify/ProductVariant/1", sku: "SKU-A", shopifyProductId: "gid://shopify/Product/1", productId: "p1", productTitle: "Крило", variantTitle: "Default Title", hsCode: null, countryOfOrigin: null, customsDescription: null, customsDescriptionLocal: null, material: null, weightGrams: 340 },
       { id: "2", gid: "gid://shopify/ProductVariant/2", sku: "SKU-B", shopifyProductId: "gid://shopify/Product/2", productId: "p2", productTitle: "Тримач", variantTitle: "Чорний", hsCode: null, countryOfOrigin: "UA", customsDescription: null, customsDescriptionLocal: null, material: null, weightGrams: null },
     ],
-    orders: [{ orderNumber: "#1001", shopifyOrderId: null, status: "paid", hasAppWaybill: false, needsWaybill: true, lines: [] }],
+    orders: withOrders ? [{ orderNumber: "#1001", shopifyOrderId: null, status: "paid", hasAppWaybill: false, needsWaybill: true, lines: [] }] : [],
     boxes: [{ name: "Коробка M", lengthMm: 300, widthMm: 200, heightMm: 100 }],
   });
   return {
     ok: true,
     review,
     fetch: { total: 2, lastPage: 1, pages: [1] },
-    tracking: { requested: 2, returned: 2, statuses: [{ value: "delivered", n: 2 }], undocumented: ["4242"], error: null },
+    tracking: opts.probes
+      ? {
+          requested: 2,
+          returned: 0,
+          statuses: [],
+          undocumented: [],
+          error: null,
+          requestedShapes: [{ value: "99999", n: 2 }],
+          probes: [
+            { kind: "tracking_numbers", status: 404, requested: 2, found: 0, keys: [], shapes: [], error: "Shipments not found" },
+            { kind: "tracking_ids", status: 200, requested: 2, found: 2, keys: ["currentStatus", "detailsTracking"], shapes: [{ value: "99999", n: 2 }], error: null },
+            { kind: "tracking_history", status: null, requested: 2, found: 0, keys: [], shapes: [], error: "unavailable: timeout" },
+            { kind: "list_numbers", status: 200, requested: 2, found: 2, keys: ["items", "total"], shapes: [{ value: "99999", n: 2 }], error: null },
+          ],
+        }
+      : { requested: 2, returned: 2, statuses: [{ value: "delivered", n: 2 }], undocumented: ["4242"], error: null, requestedShapes: [{ value: "99999", n: 2 }], probes: [] },
+    appOrders: { total: 3, from: "2026-10-20T08:00:00.000Z", to: "2026-12-20T08:00:00.000Z", shapes: [{ value: "#9999", n: 3 }] },
     checkedAt: "2026-12-21T12:00:00.000Z",
   };
 }
@@ -97,6 +114,30 @@ describe("Nova Post review block (render)", () => {
       expect(html).toContain("8714109000");
       expect(html).toContain("Коробка M");
       expect(html).toContain(locale === "uk" ? "Заповнити порожні поля (2)" : "Fill empty fields (2)");
+    });
+  }
+
+  for (const locale of ["uk", "en"] as const) {
+    it(`no order matched and tracking found nothing (${locale}): warning instead of «no duplicates», probes shown without numbers`, async () => {
+      const html = await render(locale, { ok: true, message: "npReview.done", waybillReview: sampleOutcome({ orders: false, probes: true }) } as NovaPostReviewActionData);
+      expect(html).not.toMatch(/npReview\./);
+      expect(html).not.toMatch(/\{[a-zA-Z]+\}/);
+      for (const v of Object.values(SECRET)) expect(html).not.toContain(v);
+      // Немає зіставлень → попередження, а не «дублів немає».
+      expect(html).toContain(locale === "uk" ? "Жодну накладну не зіставлено" : "No waybill was matched");
+      expect(html).not.toContain(locale === "uk" ? "Замовлень, для яких застосунок створив би дубль, немає" : "No order would get a duplicate waybill");
+      // Формат номерів, без самих номерів.
+      expect(html).toContain("#9999");
+      expect(html).not.toContain("#1001");
+      expect(html).not.toContain("20451");
+      // Пробні запити: статус, знайдено, поля, помилка; підказка надіслати знімок.
+      expect(html).toContain("HTTP 404");
+      expect(html).toContain("Shipments not found");
+      expect(html).toContain("currentStatus, detailsTracking");
+      expect(html).toContain(locale === "uk" ? "немає відповіді" : "no response");
+      expect(html).toContain(locale === "uk" ? "Відстеження не повернуло жодної накладної" : "Tracking returned no waybills");
+      // Мито ЄС: одна накладна в DE з полем → показується значення, а не «немає даних».
+      expect(html).toContain("Sender (1)");
     });
   }
 

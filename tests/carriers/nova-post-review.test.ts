@@ -5,10 +5,12 @@
  */
 import { describe, expect, it } from "vitest";
 import { readListedShipment, readListedShipmentsPage, type ListedShipment } from "~/integrations/carriers/nova-post/shipment-list";
+import { mapNovaPostTrackingCode } from "~/integrations/carriers/nova-post/tracking-codes";
 import {
   analyzeNovaPostWaybills,
   clientOrderTokens,
   reviewHsCode,
+  valueShape,
   type ReviewInput,
   type ReviewOrder,
   type ReviewSettings,
@@ -366,7 +368,50 @@ describe("analysis: orders, parcels, tracking", () => {
         orders,
       }),
     );
-    expect(r.orders).toEqual({ withClientOrder: 4, matched: 3, duplicateRisk: 2, duplicateRiskOrders: ["#1001", "#1003"] });
+    expect(r.orders).toMatchObject({ withClientOrder: 4, matched: 3, duplicateRisk: 2, duplicateRiskOrders: ["#1001", "#1003"] });
+    // Формат номерів замовлень у накладних (без самих номерів) і період накладних із номером.
+    expect(r.orders.shapes).toEqual([
+      { value: "#9999", n: 2 },
+      { value: "9999", n: 2 },
+    ]);
+    expect(r.orders.from).toBe("2026-12-10T10:00:00.000000Z");
+    expect(JSON.stringify(r.orders.shapes)).not.toMatch(/1001|7777/);
+  });
+
+  it("an app order number with a prefix (#OT1234) matches a cabinet clientOrder with digits only", () => {
+    const r = analyzeNovaPostWaybills(
+      input({
+        shipments: [ship({ clientOrder: "1234" })],
+        orders: [{ orderNumber: "#OT1234", shopifyOrderId: null, status: "paid", hasAppWaybill: false, needsWaybill: true, lines: [] }],
+      }),
+    );
+    expect(r.orders).toMatchObject({ matched: 1, duplicateRisk: 1, duplicateRiskOrders: ["#OT1234"] });
+  });
+
+  it("value shapes hide the value; list statuses map to app statuses; EU waybills are counted", () => {
+    expect(valueShape("#1234")).toBe("#9999");
+    expect(valueShape("NPLV0123456789")).toBe("AAAA9999999999");
+    expect(valueShape(" ОТ-12/3 ")).toBe("AA-99/9");
+    expect(valueShape("a b")).toBe("A·A");
+    expect(valueShape("1".repeat(30))).toBe(`${"9".repeat(24)}…`);
+    const r = analyzeNovaPostWaybills(
+      input({
+        shipments: [
+          ship(),
+          ship({ id: "2", number: "12", recipient: { countryCode: "US" }, onlineTracking: { tracking_status_code: "4242" } }),
+          ship({ id: "3", number: "13", onlineTracking: null }),
+        ],
+      }),
+    );
+    expect(r.shipments.eu).toBe(2);
+    // Накладна без onlineTracking не враховується; коди → статуси застосунку тим самим відображенням, що й відстеження.
+    expect(r.tracking.codes).toEqual([
+      { value: "1", n: 1 },
+      { value: "4242", n: 1 },
+    ]);
+    const expected = [mapNovaPostTrackingCode("1"), mapNovaPostTrackingCode("4242")];
+    expect(r.tracking.statuses.map((c) => c.value).sort()).toEqual([...new Set(expected)].sort());
+    expect(r.tracking.statuses.reduce((sum, c) => sum + c.n, 0)).toBe(2);
   });
 
   it("parcel sizes (any orientation) are matched to boxes; weights and tracking codes are summarized", () => {

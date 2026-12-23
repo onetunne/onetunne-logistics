@@ -20,6 +20,8 @@ const messages: MessageModule = {
     "npReview.noInternational": "Серед прочитаних немає міжнародних накладних з України — порівнювати нічого.",
 
     "npReview.settings.title": "Налаштування: застосунок і ваші накладні",
+    "npReview.settings.noEu": "немає накладних у країни ЄС",
+    "npReview.settings.notReturned": "Nova Post не повертає це поле (накладних у ЄС — {n})",
     "npReview.settings.help":
       "«Інше» — значення в накладних не таке, як у застосунку: перевірте, яке правильне. Договір, реквізити й контакти відправника не показуються — лише «збігається / інше».",
     "npReview.col.param": "Параметр",
@@ -95,12 +97,36 @@ const messages: MessageModule = {
     "npReview.orders.riskTitle": "Замовлень із накладною в кабінеті, але без накладної в застосунку: {n}",
     "npReview.orders.riskBody": "{list}. Не створюйте для них накладну в застосунку — вона вже є в кабінеті Nova Post (вийде дубль).",
     "npReview.orders.noRisk": "Накладних із номером замовлення — {withClientOrder}, знайдено в застосунку — {matched}. Замовлень, для яких застосунок створив би дубль, немає.",
+    "npReview.orders.noneMatchedTitle": "Жодну накладну не зіставлено із замовленням застосунку",
+    "npReview.orders.noneMatchedBody":
+      "Накладних із номером замовлення — {withClientOrder}, знайдено в застосунку — 0. Поки так, ця звірка не захищає від дублів: перед створенням накладної в застосунку перевіряйте замовлення в кабінеті Nova Post.",
+    "npReview.orders.shapes": "Формат номера в накладних",
+    "npReview.orders.dates": "Дати накладних із номером замовлення",
+    "npReview.orders.app": "Замовлення в застосунку",
+    "npReview.orders.appValue": "{total}; з {from} по {to}",
+    "npReview.orders.appShapes": "Формат номера в застосунку",
+    "npReview.orders.noneMatchedHelp":
+      "Формат: 9 — цифра, A — літера (самі номери не показуються). Якщо формати різні або накладні старші за замовлення в застосунку, зіставити їх неможливо.",
 
     "npReview.tracking.title": "Відстеження",
     "npReview.tracking.test": "Перевірка відстеження (найновіші накладні)",
     "npReview.tracking.testValue": "отримано {returned} з {requested}; статуси: {statuses}",
     "npReview.tracking.undocumented": "Коди статусів, невідомі застосунку",
     "npReview.tracking.none": "немає",
+    "npReview.tracking.list": "Статуси в кабінеті (за списком накладних)",
+    "npReview.tracking.shapes": "Формат номерів накладних",
+    "npReview.tracking.probesTitle": "Відстеження не повернуло жодної накладної",
+    "npReview.tracking.probesHelp":
+      "Застосунок зробив кілька пробних запитів (лише читання), їхні результати — вище. Надішліть знімок цього блоку розробнику: без робочого відстеження застосунок не побачить, що посилку передано перевізнику.",
+    "npReview.probe.tracking_numbers": "Проба: відстеження за номерами",
+    "npReview.probe.tracking_ids": "Проба: відстеження за id накладних",
+    "npReview.probe.tracking_history": "Проба: коротке відстеження (історія)",
+    "npReview.probe.list_numbers": "Проба: пошук накладних за номерами",
+    "npReview.probe.value": "HTTP {status}; знайдено {found} з {requested}",
+    "npReview.probe.noResponse": "немає відповіді; знайдено {found} з {requested}",
+    "npReview.probe.keys": "поля відповіді: {keys}",
+    "npReview.probe.shapes": "формат номерів у відповіді: {shapes}",
+    "npReview.probe.error": "помилка: {error}",
   },
   en: {
     "npReview.title": "Check against your Nova Post waybills",
@@ -120,6 +146,8 @@ const messages: MessageModule = {
     "npReview.noInternational": "None of the waybills read is international from Ukraine — nothing to compare.",
 
     "npReview.settings.title": "Settings: the app and your waybills",
+    "npReview.settings.noEu": "no waybills to EU countries",
+    "npReview.settings.notReturned": "Nova Post does not return this field (waybills to the EU — {n})",
     "npReview.settings.help":
       "“Different” — the waybills use another value than the app: check which one is right. The contract, sender IDs and contacts are not shown — only “same / different”.",
     "npReview.col.param": "Setting",
@@ -195,12 +223,36 @@ const messages: MessageModule = {
     "npReview.orders.riskTitle": "Orders with a waybill in the account but none in the app: {n}",
     "npReview.orders.riskBody": "{list}. Do not create a waybill for them in the app — one already exists in your Nova Post account (it would be a duplicate).",
     "npReview.orders.noRisk": "Waybills with an order number — {withClientOrder}, found in the app — {matched}. No order would get a duplicate waybill.",
+    "npReview.orders.noneMatchedTitle": "No waybill was matched to an app order",
+    "npReview.orders.noneMatchedBody":
+      "Waybills with an order number — {withClientOrder}, found in the app — 0. Until this is resolved, this review does not protect against duplicates: before creating a waybill in the app, check the order in your Nova Post account.",
+    "npReview.orders.shapes": "Order number format in waybills",
+    "npReview.orders.dates": "Dates of waybills with an order number",
+    "npReview.orders.app": "Orders in the app",
+    "npReview.orders.appValue": "{total}; from {from} to {to}",
+    "npReview.orders.appShapes": "Order number format in the app",
+    "npReview.orders.noneMatchedHelp":
+      "Format: 9 — a digit, A — a letter (the numbers themselves are not shown). If the formats differ or the waybills are older than the app's orders, they cannot be matched.",
 
     "npReview.tracking.title": "Tracking",
     "npReview.tracking.test": "Tracking check (most recent waybills)",
     "npReview.tracking.testValue": "received {returned} of {requested}; statuses: {statuses}",
     "npReview.tracking.undocumented": "Status codes unknown to the app",
     "npReview.tracking.none": "none",
+    "npReview.tracking.list": "Statuses in the account (from the waybill list)",
+    "npReview.tracking.shapes": "Waybill number format",
+    "npReview.tracking.probesTitle": "Tracking returned no waybills",
+    "npReview.tracking.probesHelp":
+      "The app made a few test requests (read-only); their results are above. Send a screenshot of this block to the developer: without working tracking the app cannot see that a parcel was handed over to the carrier.",
+    "npReview.probe.tracking_numbers": "Probe: tracking by numbers",
+    "npReview.probe.tracking_ids": "Probe: tracking by waybill id",
+    "npReview.probe.tracking_history": "Probe: basic tracking (history)",
+    "npReview.probe.list_numbers": "Probe: find waybills by number",
+    "npReview.probe.value": "HTTP {status}; found {found} of {requested}",
+    "npReview.probe.noResponse": "no response; found {found} of {requested}",
+    "npReview.probe.keys": "response fields: {keys}",
+    "npReview.probe.shapes": "number format in the response: {shapes}",
+    "npReview.probe.error": "error: {error}",
   },
 };
 

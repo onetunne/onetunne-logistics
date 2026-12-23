@@ -103,7 +103,7 @@ function ReviewResult({
   t: TFunction;
   locale: ReturnType<typeof useLocale>;
 }) {
-  const { review, fetch, tracking } = outcome;
+  const { review, fetch, tracking, appOrders } = outcome;
   const p = review.products;
   const planRows = review.plan.length;
   const fieldsToFill = FIELDS.reduce((sum, f) => sum + p.fill[f], 0);
@@ -135,7 +135,17 @@ function ReviewResult({
           columns={[
             { key: "param", header: t("npReview.col.param"), primary: true, render: (r) => t(`npReview.key.${r.key}`) },
             { key: "ours", header: t("npReview.col.ours"), render: (r) => oursText(t, r) },
-            { key: "theirs", header: t("npReview.col.theirs"), render: (r) => theirsText(t, r) },
+            {
+              key: "theirs",
+              header: t("npReview.col.theirs"),
+              // «Хто сплачує мито (ЄС)» без значень: або немає накладних у ЄС, або Nova Post не повертає це поле в списку.
+              render: (r) =>
+                r.key === "payerFeesCustoms" && r.theirs.length === 0
+                  ? review.shipments.eu === 0
+                    ? t("npReview.settings.noEu")
+                    : t("npReview.settings.notReturned", { n: review.shipments.eu })
+                  : theirsText(t, r),
+            },
             { key: "verdict", header: t("npReview.col.verdict"), render: (r) => <Badge tone={VERDICT_TONE[r.verdict]}>{t(`npReview.verdict.${r.verdict}`)}</Badge> },
           ]}
         />
@@ -255,9 +265,33 @@ function ReviewResult({
           <Banner tone="warning" title={t("npReview.orders.riskTitle", { n: review.orders.duplicateRisk })}>
             {t("npReview.orders.riskBody", { list: review.orders.duplicateRiskOrders.join(", ") })}
           </Banner>
+        ) : review.orders.matched === 0 ? (
+          // Нічого не зіставлено — це НЕ «дублів немає»: захист за кабінетом не працює, поки причину не усунуто.
+          <Banner tone="warning" title={t("npReview.orders.noneMatchedTitle")}>
+            {t("npReview.orders.noneMatchedBody", { withClientOrder: review.orders.withClientOrder })}
+          </Banner>
         ) : (
           <Text tone="subdued">{t("npReview.orders.noRisk", { matched: review.orders.matched, withClientOrder: review.orders.withClientOrder })}</Text>
         )}
+        {review.orders.withClientOrder > 0 ? (
+          <KeyValueList
+            items={[
+              { key: "shapes", label: t("npReview.orders.shapes"), value: counts(review.orders.shapes) },
+              { key: "dates", label: t("npReview.orders.dates"), value: `${dayOf(review.orders.from)} – ${dayOf(review.orders.to)}` },
+              {
+                key: "app",
+                label: t("npReview.orders.app"),
+                value: t("npReview.orders.appValue", { total: appOrders.total, from: dayOf(appOrders.from), to: dayOf(appOrders.to) }),
+              },
+              { key: "appShapes", label: t("npReview.orders.appShapes"), value: counts(appOrders.shapes) },
+            ]}
+          />
+        ) : null}
+        {review.orders.withClientOrder > 0 && review.orders.matched === 0 ? (
+          <Text variant="body-sm" tone="subdued">
+            {t("npReview.orders.noneMatchedHelp")}
+          </Text>
+        ) : null}
       </Stack>
 
       <Stack gap={2}>
@@ -278,12 +312,37 @@ function ReviewResult({
                   }),
             },
             {
+              key: "list",
+              label: t("npReview.tracking.list"),
+              value: counts(review.tracking.statuses, (s) => t(`tracking.status.${s}`)),
+            },
+            { key: "shapes", label: t("npReview.tracking.shapes"), value: counts(tracking.requestedShapes) },
+            {
               key: "undocumented",
               label: t("npReview.tracking.undocumented"),
               value: [...new Set([...tracking.undocumented, ...review.tracking.undocumented])].join(", ") || t("npReview.tracking.none"),
             },
+            ...tracking.probes.map((p) => ({
+              key: `probe-${p.kind}`,
+              label: t(`npReview.probe.${p.kind}`),
+              value: [
+                p.status === null
+                  ? t("npReview.probe.noResponse", { found: p.found, requested: p.requested })
+                  : t("npReview.probe.value", { status: p.status, found: p.found, requested: p.requested }),
+                p.keys.length > 0 ? t("npReview.probe.keys", { keys: p.keys.join(", ") }) : null,
+                p.shapes.length > 0 ? t("npReview.probe.shapes", { shapes: counts(p.shapes) }) : null,
+                p.error ? t("npReview.probe.error", { error: p.error }) : null,
+              ]
+                .filter(Boolean)
+                .join("; "),
+            })),
           ]}
         />
+        {tracking.probes.length > 0 ? (
+          <Banner tone="warning" title={t("npReview.tracking.probesTitle")}>
+            {t("npReview.tracking.probesHelp")}
+          </Banner>
+        ) : null}
       </Stack>
     </Stack>
   );
