@@ -34,6 +34,8 @@ const T_UK = makeT("uk");
 
 /** Вигаданий перевізник із відстеженням (у демо тестовий перевізник статусів через API не віддає). */
 class FictionalTrackingCarrier implements CarrierAdapter {
+  /** null — перевізник поки не знає накладної. */
+  answer: Partial<TrackingSnapshot> | null = {};
   readonly code = "trk";
   readonly displayName = "Fictional tracking carrier";
   readonly mode = "test" as const;
@@ -59,6 +61,8 @@ class FictionalTrackingCarrier implements CarrierAdapter {
     return { cancelled: false };
   }
   async getTracking(numbers: string[]): Promise<TrackingSnapshot[]> {
+    const answer = this.answer;
+    if (!answer) return [];
     return numbers.map((n) => ({
       waybillNumber: n,
       status: "created" as const,
@@ -66,6 +70,7 @@ class FictionalTrackingCarrier implements CarrierAdapter {
       carrierStatusText: "Fictional pickup branch 7",
       statusAt: new Date("2026-12-01T10:00:00Z"),
       events: [{ status: "created" as const, code: "1", occurredAt: new Date("2026-12-01T10:00:00Z"), location: "Fictional city, branch 7", description: "Fictional parcel registered" }],
+      ...answer,
     }));
   }
 }
@@ -227,6 +232,29 @@ describe("bot tracking and documents", () => {
     expect(masked).toMatch(/✅ Статус перевірено у перевізника \(змін: \d+\)\./);
     expect(masked).not.toContain("Fictional");
     expect(masked).not.toContain("TRK7690000123");
+
+    // Лише стан документа: словами й без технічного коду — і коли показ персональних даних вимкнено.
+    h.time.advance(61_000);
+    carrier.answer = { carrierStatusCode: "doc:Accepted", carrierStatusText: null, statusAt: null, events: [], source: "list", basis: "document" };
+    await env.handle.db.update(shipments).set({ trackingStatus: null, carrierStatusCode: null, carrierStatusText: null, handedOverAt: null }).where(eq(shipments.id, s!.id));
+    await env.handle.db.delete(shipmentTrackingEvents).where(eq(shipmentTrackingEvents.shipmentId, s!.id));
+    mark = await chat.mark();
+    await chat.tap(`w:trf:${s!.id}`, null);
+    out = (await chat.since(mark)).filter((x) => x.kind === "message");
+    const documentText = plain((await chat.message(out[0]!.messageId)).html);
+    expect(documentText).toContain("Статус перевізника: Накладну перевірено й прийнято (стан документа, а не рух посилки)");
+    expect(documentText).not.toContain("doc:");
+
+    // Перевізник не знає номера: не «✅ Статус перевірено» і не «Ще не перевірявся».
+    carrier.answer = null;
+    await env.handle.db.update(shipments).set({ trackingStatus: null, carrierStatusCode: null }).where(eq(shipments.id, s!.id));
+    mark = await chat.mark();
+    await chat.tap(`w:trf:${s!.id}`, null);
+    out = (await chat.since(mark)).filter((x) => x.kind === "message");
+    const unknownText = plain((await chat.message(out[0]!.messageId)).html);
+    expect(unknownText).toContain("Перевізник поки не має даних за цим номером. Спробуйте пізніше.");
+    expect(unknownText).toContain("Статус відстеження: Перевізник ще не має даних");
+    expect(unknownText).not.toContain("Статус перевірено");
   });
 
   it("documents menu: carrier kinds of the active waybill + own invoice; label → protected PDF (test carrier, 1 page)", async () => {

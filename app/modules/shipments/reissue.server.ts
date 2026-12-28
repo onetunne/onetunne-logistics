@@ -19,6 +19,9 @@
  *   вже виконане (частково) в Shopify → not_started: нова накладна була б зі старими позиціями / повторним
  *   відправленням. Шлях для змінених позицій — «Скасувати накладну» (застосунок перечитає замовлення з Shopify),
  *   потім нова накладна.
+ * - Для замовлення є інша чинна накладна, зроблена поза застосунком (external-waybills.server.ts), → not_started. Це й
+ *   накладна, прив'язана вручну: у перевізника її застосунок не скасовує, тож нова стала б другою посилкою, доки стару не
+ *   видалено в кабінеті.
  */
 import { eq } from "drizzle-orm";
 import { shipmentEvents, shipments } from "~/db/schema";
@@ -40,6 +43,7 @@ import { getSettings } from "~/modules/settings/settings.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import { validateOrder } from "~/modules/validation";
 import type { ServiceContext } from "~/server/types";
+import { cabinetForCreation, externalBlock, externalWaybillCheck } from "./external-waybills.server";
 import { requiresRealData, substituteDataParams, substituteDataProblems } from "./real-data";
 import {
   cancelWaybillDetailed,
@@ -47,6 +51,7 @@ import {
   dryRunShipmentRequest,
   findActiveShipment,
   isManualLink,
+  withoutStaleParcel,
   type BlockedReason,
   type CreateWaybillResult,
 } from "./waybill.server";
@@ -82,6 +87,9 @@ export type ReissueResult =
         | "shopify_lines_pending"
         | "fulfilled_in_shopify"
         | "substitute_data"
+        | "external_waybill_exists"
+        | "possible_external_waybill"
+        | "duplicate_check_unavailable"
       >;
       params?: Record<string, string | number>;
     }
@@ -140,20 +148,32 @@ export async function reissueWaybill(ctx: ServiceContext, shipmentId: string, op
   if (!carrier.capabilities.createShipment) {
     return { kind: "not_started", reason: "carrier_not_configured", params: { carrier: carrier.displayName } };
   }
+  // Чужа накладна заблокує нову — стару не скасовуємо. Прив'язану вручну нова не замінює: стара лишається в кабінеті.
+  const cabinet = await cabinetForCreation(ctx, order.id, carrier, { replacing: true });
+  const external = externalBlock(await externalWaybillCheck(ctx.db, order, cabinet, ctx.now(), { replacing: !isManualLink(shipment) }));
+  if (external) return { kind: "not_started", ...external };
   const settings = await getSettings(ctx.db);
   const missing = missingRequiredShipperFields(settings.shipper);
   if (missing.length > 0) return { kind: "not_started", reason: "shipper_incomplete", params: { fields: missing.join(", ") } };
   // Пробна перевірка даних (чиста функція, нічого не змінює) з тими самими правилами, що й createWaybill.
   const items = await loadLineItems(ctx.db, order.id);
-  const check = validateOrder(toValidationInput({ order, items }), await loadCountryRules(ctx.db), await validationOptions(ctx.db));
+  const effective = await withoutStaleParcel(ctx.db, order);
+  const check = validateOrder(toValidationInput({ order: effective, items }), await loadCountryRules(ctx.db), await validationOptions(ctx.db));
   if (check.blocking) {
     const codes = [...new Set(check.issues.filter((i) => i.severity === "error").map((i) => i.code))].slice(0, 10);
     return { kind: "not_started", reason: "validation", params: { issues: codes.join(",") } };
   }
-  // «Лише справжні дані» (real-data.ts): той самий запит, який побудує createWaybill. Нову не створити — стару не скасовуємо.
-  if (requiresRealData(carrier)) {
-    const substitutes = substituteDataProblems(await dryRunShipmentRequest(ctx.db, order, items, settings, ctx.now()));
+  // Той самий запит, який побудує createWaybill: якщо нову не створити, стару не скасовуємо.
+  // «Лише справжні дані» (real-data.ts) і правила самого перевізника (без звернення до нього).
+  if (requiresRealData(carrier) || carrier.validateShipmentRequest) {
+    const request = await dryRunShipmentRequest(ctx.db, order, items, settings, ctx.now(), { carrierCode: carrier.code, mode: ctx.mode });
+    const substitutes = requiresRealData(carrier) ? substituteDataProblems(request) : [];
     if (substitutes.length > 0) return { kind: "not_started", reason: "substitute_data", params: substituteDataParams(substitutes) };
+    // Поки є незастосовані однозначні виправлення, пробний запит ще зі старими значеннями — відмова могла б бути хибною.
+    const problems = check.autoFixes.length === 0 ? ((await carrier.validateShipmentRequest?.(request)) ?? []) : [];
+    if (problems.length > 0) {
+      return { kind: "not_started", reason: "validation", params: { carrier: problems.slice(0, 5).map((p) => p.message).join("\n") } };
+    }
   }
 
   // 1) Скасування у перевізника (ручна прив'язка — лише локально). Відмова → помилка, нічого не змінено.

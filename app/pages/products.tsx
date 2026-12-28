@@ -124,14 +124,14 @@ export async function action({ request }: ActionFunctionArgs): Promise<ProductAc
         expected: Number.isInteger(expected) && expected >= 0 ? expected : -1,
       });
       if (!outcome.ok) return { ok: false, error: `products.bulk.error.${outcome.reason}`, params: { found: outcome.found ?? 0 } };
-      return { ok: true, message: "products.bulk.done", params: { updated: outcome.updated, skipped: outcome.skipped, count: outcome.revalidated } };
+      return { ok: true, message: "products.bulk.done", params: { updated: outcome.updated, skipped: outcome.skipped } };
     }
     if (formString(form, "intent") !== "updateVariant") return { ok: false, error: "error.generic" };
     const variantId = formString(form, "variantId").trim();
     if (!UUID_RE.test(variantId)) return { ok: false, error: "error.notFound" };
     const input = Object.fromEntries(OVERRIDE_FIELDS.map((f) => [f, formString(form, f)])) as Record<OverrideField, string>;
     try {
-      const r = await updateVariantCustomsData(ctx, variantId, input);
+      const r = await updateVariantCustomsData(ctx, variantId, input, { shown: formString(form, "shown") });
       return { ok: true, message: "result.product.updated", params: { count: r.revalidated }, variantId };
     } catch (e) {
       // Помилки полів прив'язуємо до конкретного варіанта (на сторінці кілька форм).
@@ -314,7 +314,7 @@ function VariantItem({
       </Badge>
     ) : (
       <Text as="span" tone="subdued">
-        {t("products.missing")}
+        {t("settings.optional")}
       </Text>
     );
   /** Значення + позначка «змінено в застосунку» + значення з Shopify як підказка. */

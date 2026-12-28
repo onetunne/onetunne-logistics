@@ -207,6 +207,11 @@ export class NovaPostClient {
     return this.opts.baseUrl;
   }
 
+  /** Клієнт іншого офіційного ендпоінта: той самий ключ, fetch і годинник; JWT — свій (сумісність токенів не документована). */
+  sibling(baseUrl: string): NovaPostClient {
+    return new NovaPostClient({ ...this.opts, baseUrl });
+  }
+
   private signalFor(signal: AbortSignal | undefined): AbortSignal {
     const timeout = AbortSignal.timeout(this.timeoutMs);
     return signal ? AbortSignal.any([signal, timeout]) : timeout;

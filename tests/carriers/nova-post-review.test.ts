@@ -8,18 +8,21 @@ import { readListedShipment, readListedShipmentsPage, type ListedShipment } from
 import { mapNovaPostTrackingCode } from "~/integrations/carriers/nova-post/tracking-codes";
 import {
   analyzeNovaPostWaybills,
-  clientOrderTokens,
+  countShapes,
+  LEGAL_SENDER_MIN_WAYBILLS,
   maskSensitive,
-  orderMatchDiagnosis,
   REVIEW_AUTO_FILL_FIELDS,
+  REVIEW_LIST_LIMIT,
+  REVIEW_ORDERS_LIMIT,
+  REVIEW_TAILS_LIMIT,
   reviewHsCode,
-  trackingDiagnosis,
-  valueShape,
   type ReviewInput,
   type ReviewOrder,
   type ReviewSettings,
+  type ReviewShopifyOrders,
   type ReviewVariant,
 } from "~/modules/carrier-review/nova-post-review";
+import type { WaybillMatch } from "~/modules/carrier-review/waybill-order-match";
 
 // Вигадані значення, яких НЕ має бути в результаті звірки (персональні дані одержувача й реквізити відправника).
 const PII = {
@@ -36,6 +39,8 @@ const PII = {
   senderCompany: "FOP Testovych S.",
   contract: "CN-TEST-5521",
 };
+/** Текст, який людина могла вписати в номер замовлення: ім'я. У результат звірки не потрапляє ні clientOrder, ні customerNumber. */
+const TYPED = { clientOrder: "Qwerty Clientovych 1001", customerNumber: "Asdfgh Customerenko" };
 
 function rawShipment(over: Record<string, unknown> = {}, invoiceOver: Record<string, unknown> = {}) {
   return {
@@ -64,15 +69,18 @@ function rawShipment(over: Record<string, unknown> = {}, invoiceOver: Record<str
       email: PII.recipientEmail,
       addressParts: { street: PII.recipientStreet, building: "5" },
     },
-    parcels: [{ length: 300, width: 200, height: 100, actual_weight: 450, parcel_description: PII.parcelDescription }],
+    paymentStatus: "NeedPay",
+    parcels: [{ number: "20450000000011", length: 300, width: 200, height: 100, actual_weight: 450, parcel_description: PII.parcelDescription }],
     services: [
-      { service_type: "MainService", service_name: "Parcel" },
-      { service_type: "AdditionalService", service_name: "Insurance" },
+      { service_type: "MainService", service_name: "Parcel", payer_type: "Sender", payment_status: "NeedPay", cost: 777.55 },
+      { service_type: "AdditionalServices", service_name: "Insurance", payer_type: "Recipient", payment_status: "FreeOfCharge" },
+      { service_name: "without a type" },
     ],
     onlineTracking: { tracking_status_code: "1" },
     tracking: [{ settlementName: "Warszawa", note: PII.note }],
     invoice: {
       type: "Invoice",
+      customerNumber: "INV-1001",
       incoterm: "ddp",
       exportReason: "Selling",
       payerFeesCustoms: "Sender",
@@ -128,7 +136,20 @@ const SETTINGS: ReviewSettings = {
   shipper: { companyTin: PII.senderTin, companyName: PII.senderCompany, contactName: PII.senderName, phone: PII.senderPhone, email: PII.senderEmail },
 };
 
-const input = (over: Partial<ReviewInput>): ReviewInput => ({ shipments: [], settings: SETTINGS, variants: [], orders: [], boxes: [], ...over });
+const SHOPIFY: ReviewShopifyOrders = { orders: 0, fulfilled: 0, withNumber: 0, withoutNumber: 0, notRead: 0, queued: 0, capped: false };
+const input = (over: Partial<ReviewInput>): ReviewInput => ({
+  shipments: [],
+  settings: SETTINGS,
+  variants: [],
+  orders: [],
+  matches: new Map(),
+  shopify: SHOPIFY,
+  shapes: { shopifyTracking: [], order: [] },
+  boxes: [],
+  ...over,
+});
+/** Результат зіставлення накладної (його рахує waybill-order-match.ts — окремі тести). */
+const matched = (...orderIds: string[]): WaybillMatch => ({ kind: "matched", by: "tracking_number", orderIds, warnings: [], possible: [] });
 
 describe("GET /shipments parsing (whitelist)", () => {
   it("keeps only the fields needed for the review", () => {
@@ -140,9 +161,15 @@ describe("GET /shipments parsing (whitelist)", () => {
       recipientCountry: "PL",
       clientOrder: "#1001",
       invoice: { type: "Invoice", incoterm: "DDP", exportReason: "Selling", payerFeesCustoms: "Sender", currency: "EUR" },
-      parcels: [{ lengthMm: 300, widthMm: 200, heightMm: 100, weightGrams: 450 }],
+      parcels: [{ number: "20450000000011", lengthMm: 300, widthMm: 200, heightMm: 100, weightGrams: 450 }],
       mainServices: ["Parcel"],
       trackingCode: "1",
+      customerNumber: "INV-1001",
+      paymentStatus: "NeedPay",
+      services: [
+        { type: "MainService", name: "Parcel", payerType: "Sender", paymentStatus: "NeedPay" },
+        { type: "AdditionalServices", name: "Insurance", payerType: "Recipient", paymentStatus: "FreeOfCharge" },
+      ],
     });
     expect(s.items[0]).toEqual({
       customerId: "OT-FK-S",
@@ -161,16 +188,25 @@ describe("GET /shipments parsing (whitelist)", () => {
     const text = JSON.stringify(s);
     for (const v of [PII.recipientName, PII.recipientPhone, PII.recipientEmail, PII.recipientStreet, PII.note, PII.parcelDescription]) expect(text).not.toContain(v);
     expect(text).not.toContain('"cost"');
+    expect(text).not.toContain("777.55");
   });
 
   it("deleted, broken and paged responses", () => {
-    expect(ship({ deletedAt: "2026-12-11T00:00:00Z" }).deleted).toBe(true);
+    // deletedAt при іншому статусі — незрозуміло (так позначають і чинну накладну): не видалена, а «спитати людину».
+    expect(ship({ deletedAt: "2026-12-11T00:00:00Z" })).toMatchObject({ deleted: false, deletionUnclear: true });
+    expect(ship({ status: undefined, deletedAt: "2026-12-11T00:00:00Z" })).toMatchObject({ deleted: true, deletionUnclear: false });
+    // Документація називає статус Deleted: без deletedAt накладна теж видалена (як у пошуку за reference, mapping.ts).
+    expect(ship({ status: "Deleted" }).deleted).toBe(true);
+    expect(ship({ status: "Draft" }).deleted).toBe(false);
     expect(readListedShipment(null)).toBeNull();
     expect(readListedShipment([1])).toBeNull();
-    const page = readListedShipmentsPage({ current_page: 2, last_page: "4", total: 160, items: [rawShipment(), "bad", null, { id: 7 }] });
+    const page = readListedShipmentsPage({ current_page: 2, last_page: "4", total: 160, items: [rawShipment(), "bad", null, { id: 7 }] })!;
     expect(page).toMatchObject({ currentPage: 2, lastPage: 4, total: 160 });
     expect(page.items.map((i) => i.id)).toEqual(["uuid-1", "7"]);
-    expect(readListedShipmentsPage("oops")).toEqual({ currentPage: null, lastPage: null, total: null, items: [] });
+    // Відповідь без списку — це не «накладних немає».
+    expect(readListedShipmentsPage("oops")).toBeNull();
+    expect(readListedShipmentsPage({ errors: ["x"] })).toBeNull();
+    expect(readListedShipmentsPage({ currentPage: 1, lastPage: 3, total: 5, items: [] })).toMatchObject({ currentPage: 1, lastPage: 3, total: 5, rows: 0 });
     // Країна — лише 2 літери; інше — null.
     expect(ship({ recipient: { countryCode: "Poland" } }).recipientCountry).toBeNull();
   });
@@ -185,10 +221,11 @@ describe("helpers", () => {
     expect(reviewHsCode(null)).toBeNull();
   });
 
-  it("clientOrder tokens", () => {
-    expect(clientOrderTokens("#1001, #1002")).toEqual(["#1001", "#1002"]);
-    expect(clientOrderTokens("  ")).toEqual([]);
-    expect(clientOrderTokens(null)).toEqual([]);
+  it("shapes are counted without the values; empty ones are skipped", () => {
+    expect(countShapes(["#1001", " #1002", "AB-7", "", "  ", null, undefined])).toEqual([
+      { value: "#9999", n: 2 },
+      { value: "AA-9", n: 1 },
+    ]);
   });
 });
 
@@ -239,19 +276,38 @@ describe("analysis: settings", () => {
     const r = analyzeNovaPostWaybills(
       input({
         shipments: [
-          ship({ payerType: "ThirdPerson", payerContractNumber: "ДОГ-000123", sender: other }),
-          ship({ id: "u2", number: "2", payerType: "ThirdPerson", payerContractNumber: "дог-000123", sender: other }),
-          ship({ id: "u3", number: "3", payerType: "ThirdPerson", payerContractNumber: "ДОГ-000123", sender: { ...other, companyName: "фоп  інший відправник" } }),
+          ship({ payerContractNumber: "ДОГ-000123", sender: other }),
+          ship({ id: "u2", number: "2", payerContractNumber: "дог-000123", sender: other }),
+          ship({ id: "u3", number: "3", payerContractNumber: "ДОГ-000123", sender: { ...other, companyName: "фоп  інший відправник" } }),
         ],
       }),
     );
     const row = (k: string) => r.settings.find((x) => x.key === k)!;
-    expect(row("payerType")).toMatchObject({ ours: "Sender", verdict: "differs", theirs: [{ value: "ThirdPerson", n: 3 }] });
+    expect(row("payerContract")).toMatchObject({ verdict: "differs", theirs: [{ value: "different", n: 3 }] });
+    expect(row("payerContract")).not.toHaveProperty("otherPayer");
     expect(row("payerContract").shown).toEqual({ ours: "••••5521", theirs: [{ value: "••••0123", n: 3 }], distinct: 1 });
     // Регістр і пробіли не роблять значення «іншим»: одне значення (найчастіше написання) на 3 накладні.
     expect(row("senderCompany").shown).toEqual({ ours: PII.senderCompany, theirs: [{ value: "ФОП Інший Відправник", n: 3 }], distinct: 1 });
     expect(row("senderName").shown).toEqual({ ours: PII.senderName, theirs: [{ value: "Інша Особа", n: 3 }], distinct: 1 });
     expect(JSON.stringify(r)).not.toContain("000123");
+  });
+
+  it("the contract is compared only in waybills with our payer: a third party's contract is neither ours nor shown", () => {
+    const third = { payerType: "ThirdPerson", payerContractNumber: "THIRD-PARTY-8899" };
+    const r = analyzeNovaPostWaybills(
+      input({
+        shipments: [ship(), ship({ id: "u2", number: "2", ...third }), ship({ id: "u3", number: "3", ...third }), ship({ id: "u4", number: "4", payerType: null, payerContractNumber: "UNKNOWN-7766" })],
+      }),
+    );
+    const row = (k: string) => r.settings.find((x) => x.key === k)!;
+    // Свій договір збігається: накладні, які оплатив хтось інший, розбіжності не створюють — вони лише пораховані.
+    expect(row("payerContract")).toMatchObject({ verdict: "match", theirs: [{ value: "same", n: 1 }], otherPayer: 2 });
+    expect(row("payerContract").shown).toBeUndefined();
+    expect(row("payerType")).toMatchObject({ verdict: "mixed" });
+    // Усі накладні оплачує інша компанія: про наш договір вони нічого не кажуть.
+    const others = analyzeNovaPostWaybills(input({ shipments: [ship(third)] })).settings.find((x) => x.key === "payerContract")!;
+    expect(others).toMatchObject({ verdict: "no_data", theirs: [], otherPayer: 1 });
+    for (const text of [JSON.stringify(r), JSON.stringify(others)]) expect(text).not.toMatch(/8899|7766/);
   });
 
   it("masks: tail for contract / company code / phone, first letter and domain for email", () => {
@@ -263,18 +319,18 @@ describe("analysis: settings", () => {
     expect(maskSensitive("  ФОП Тест  ", "none")).toBe("ФОП Тест");
   });
 
-  it("payerFeesCustoms is compared only for EU recipients; domestic and deleted waybills are skipped", () => {
+  it("domestic and deleted waybills are skipped; duty payer is compared for every country", () => {
     const r = analyzeNovaPostWaybills(
       input({
         shipments: [
           ship({ id: "gb", recipient: { countryCode: "GB" } }, { payerFeesCustoms: "Recipient" }),
           ship({ id: "ua", recipient: { countryCode: "UA" } }),
-          ship({ id: "del", deletedAt: "2026-12-12T00:00:00Z" }),
+          ship({ id: "del", status: "Deleted", deletedAt: "2026-12-12T00:00:00Z" }),
         ],
       }),
     );
     expect(r.shipments).toMatchObject({ read: 3, considered: 1, deleted: 1, domestic: 1 });
-    expect(r.settings.find((x) => x.key === "payerFeesCustoms")).toMatchObject({ verdict: "no_data", theirs: [] });
+    expect(r.settings.find((x) => x.key === "payerFeesCustoms")).toMatchObject({ theirs: [{ value: "Recipient", n: 1 }] });
     expect(r.countries).toEqual([{ value: "GB", n: 1 }]);
   });
 });
@@ -285,7 +341,7 @@ describe("analysis: product customs data", () => {
   const holder = (id: string, title: string, over: Partial<ReviewVariant> = {}) =>
     variant({ id, productId: "p2", productTitle: "Тримач телефону Pro", variantTitle: title, sku: `OT-PH-${title}`, ...over });
 
-  it("one HS code across two products → filled for every variant without one; per-product values by SKU and title", () => {
+  it("values are taken only from waybill lines of the same product (SKU, title); a value common to all waybills is only shown", () => {
     const shipments = [
       ship(),
       ship(
@@ -309,7 +365,7 @@ describe("analysis: product customs data", () => {
     expect(r.products.missing).toMatchObject({ hsCode: 4, material: 4, customsDescription: 5, weightGrams: 5 });
 
     const plan = new Map(r.plan.map((p) => [p.shopifyVariantId, p]));
-    // Model S (SKU): усе з його рядка. Model X у накладних немає (артикул вказує саме на Model S): лише значення,
+    // Model S (SKU): усе з його рядка. Model X у накладних немає (артикул вказує саме на Model S): нічого, навіть значення,
     // однакові для всіх товарів (країна); HS не змінюється (уже є), опис і матеріал Model S на нього не переносяться.
     // HS-код НІКОЛИ не потрапляє в план (підтверджує власник) — лише лічильник підказок.
     expect(r.plan.some((p) => "hsCode" in p)).toBe(false);
@@ -323,14 +379,80 @@ describe("analysis: product customs data", () => {
       customsDescriptionLocal: "Крило заднє",
       material: "Plastic",
     });
-    expect(plan.get("gid://shopify/ProductVariant/2")).toEqual({ shopifyVariantId: "gid://shopify/ProductVariant/2", label: "Крило заднє / Model X", countryOfOrigin: "UA" });
+    expect(plan.get("gid://shopify/ProductVariant/2")).toBeUndefined();
     // Тримач (за назвою товару, обидва варіанти): матеріал наявний у WHT не змінюється.
     expect(plan.get("gid://shopify/ProductVariant/3")).toMatchObject({ material: "Aluminium", customsDescription: "Phone holder" });
     expect(plan.get("gid://shopify/ProductVariant/4")).not.toHaveProperty("material");
-    // Покришки немає в накладних: лише значення, однакові для всіх товарів (країна; HS — лише підказка) — опис і матеріал
-    // не вигадуються.
-    expect(plan.get("gid://shopify/ProductVariant/5")).toEqual({ shopifyVariantId: "gid://shopify/ProductVariant/5", label: "Покришка", countryOfOrigin: "UA" });
+    // Покришки немає в накладних: нічого не заповнюється (країна, опис і матеріал іншого товару невідомі).
+    expect(plan.get("gid://shopify/ProductVariant/5")).toBeUndefined();
     expect(r.products.matchedVariants).toBe(3);
+  });
+
+  it("a material or description seen on lines of different products is the other app's default for all lines: nobody gets it", () => {
+    const bar = (sku: string) => ({ customerId: sku, hsCode: "8714999000", name: "Тюнинг", nameEng: "Tuning part", material: "сталь", materialEng: "steel", madeInCountryCode: "UA", actualWeight: 1800, amount: 1 });
+    const r = analyzeNovaPostWaybills(
+      input({
+        shipments: [ship({ id: "a", number: "11" }, { items: [bar("BAR-A")] }), ship({ id: "b", number: "12" }, { items: [bar("BAR-B")] })],
+        variants: [
+          variant({ id: "1", productId: "p1", productTitle: "WHEELIE BAR A", sku: "BAR-A" }),
+          variant({ id: "2", productId: "p2", productTitle: "WHEELIE BAR B", sku: "BAR-B" }),
+          variant({ id: "3", productId: "p3", productTitle: "WINTER BOX", sku: "BOX" }),
+          variant({ id: "4", productId: "p4", productTitle: "Футболка", sku: "TEE" }),
+        ],
+      }),
+    );
+    // «steel» і «Tuning part» стоять у рядках двох різних товарів — це значення «для всіх», а не дані товару. Сталь
+    // WHEELIE BAR ставить окреме правило (products/wheelie-bar-material.server.ts), решту вирішує власник.
+    expect(r.plan.map(({ label: _label, ...p }) => p)).toEqual([
+      { shopifyVariantId: "gid://shopify/ProductVariant/1", countryOfOrigin: "UA" },
+      { shopifyVariantId: "gid://shopify/ProductVariant/2", countryOfOrigin: "UA" },
+    ]);
+    expect(r.products.fill).toMatchObject({ material: 0, customsDescription: 0, customsDescriptionLocal: 0, countryOfOrigin: 2 });
+    expect(r.products.single).toEqual({ hsCode: "8714999000", countryOfOrigin: "UA" });
+  });
+
+  it("a non-steel product shipped with the other app's default material does not become «steel»; its own different value is taken", () => {
+    const line = (customerId: string, nameEng: string, materialEng: string) => ({ customerId, nameEng, materialEng, amount: 1, actualWeight: 500 });
+    const r = analyzeNovaPostWaybills(
+      input({
+        shipments: [
+          ship({ id: "a", number: "11" }, { items: [line("BAR", "Anti-tip support bar", "steel")] }),
+          ship({ id: "b", number: "12" }, { items: [line("DAMPER", "Steering stabiliser", "Steel")] }),
+          ship({ id: "c", number: "13" }, { items: [line("BOX", "Storage box", "plastic, metal, rubber")] }),
+        ],
+        variants: [
+          variant({ id: "1", productId: "p1", productTitle: "WHEELIE BAR", sku: "BAR" }),
+          variant({ id: "2", productId: "p2", productTitle: "Steering damper", sku: "DAMPER" }),
+          variant({ id: "3", productId: "p3", productTitle: "WINTER BOX", sku: "BOX" }),
+        ],
+      }),
+    );
+    expect(r.plan.map((p) => [p.shopifyVariantId, p.material, p.customsDescription])).toEqual([
+      ["gid://shopify/ProductVariant/1", undefined, "Anti-tip support bar"],
+      ["gid://shopify/ProductVariant/2", undefined, "Steering stabiliser"],
+      ["gid://shopify/ProductVariant/3", "plastic, metal, rubber", "Storage box"],
+    ]);
+  });
+
+  it("the product title in a waybill is not taken as the customs description (the app never substitutes the title)", () => {
+    const r = analyzeNovaPostWaybills(
+      input({
+        shipments: [
+          ship({ id: "a", number: "11", clientOrder: null }, { items: [{ customerId: null, name: "Сталева опора", nameEng: "WHEELIE BAR PLUS", madeInCountryCode: "UA" }] }),
+          ship({ id: "b", number: "12", clientOrder: null }, { items: [{ customerId: "BOX-R", nameEng: "WINTER BOX - Red", materialEng: "Plastic" }] }),
+        ],
+        variants: [
+          variant({ id: "1", productId: "p1", productTitle: "WHEELIE BAR PLUS", sku: "BAR" }),
+          variant({ id: "2", productId: "p2", productTitle: "WINTER BOX", variantTitle: "Red", sku: "BOX-R" }),
+        ],
+      }),
+    );
+    expect(r.plan.map(({ label: _label, ...p }) => p)).toEqual([
+      { shopifyVariantId: "gid://shopify/ProductVariant/1", countryOfOrigin: "UA", customsDescriptionLocal: "Сталева опора" },
+      { shopifyVariantId: "gid://shopify/ProductVariant/2", material: "Plastic" },
+    ]);
+    expect(r.products.missing.customsDescription).toBe(2);
+    expect(r.products.fill.customsDescription).toBe(0);
   });
 
   it("values seen for a single product only are not spread to the catalog", () => {
@@ -375,9 +497,7 @@ describe("analysis: product customs data", () => {
   });
 
   it("matches by Shopify variant / product number in customerId and by the only line of the order", () => {
-    const orders: ReviewOrder[] = [
-      { orderNumber: "#1001", shopifyOrderId: "gid://shopify/Order/501", status: "delivered", hasAppWaybill: false, needsWaybill: false, lines: [{ variantId: "3", title: "Bag", variantTitle: "Black", sku: null }] },
-    ];
+    const orders: ReviewOrder[] = [{ id: "o1", orderNumber: "#1001", hasAppWaybill: false, needsWaybill: false, lines: [{ variantId: "3", title: "Bag", variantTitle: "Black", sku: null }] }];
     const r = analyzeNovaPostWaybills(
       input({
         shipments: [
@@ -392,6 +512,7 @@ describe("analysis: product customs data", () => {
           variant({ id: "82", productId: "p88" }),
         ],
         orders,
+        matches: new Map([["uuid-1", matched("o1")]]),
       }),
     );
     const plan = new Map(r.plan.map((p) => [p.shopifyVariantId, p]));
@@ -403,49 +524,181 @@ describe("analysis: product customs data", () => {
     expect(plan.get("gid://shopify/ProductVariant/82")).toMatchObject({ material: "Rubber" });
     // Вага лише порівнюється: 260 vs 250 — у межах 30 %.
     expect(r.products.weights).toEqual({ compared: 1, differ: 0, observedForMissing: 0 });
-    expect(r.orders).toMatchObject({ withClientOrder: 1, matched: 1, duplicateRisk: 0 });
+  });
+
+  it("the order shows what is in the parcel only if it is the single order of the waybill and there is no warning", () => {
+    const lines = [{ variantId: "3", title: "Bag", variantTitle: null, sku: null }];
+    const orders: ReviewOrder[] = ["o1", "o2"].map((id, i) => ({ id, orderNumber: `#100${i}`, hasAppWaybill: false, needsWaybill: false, lines }));
+    const run = (m: WaybillMatch | null) =>
+      analyzeNovaPostWaybills(
+        input({
+          shipments: [ship({}, { items: [{ customerId: null, nameEng: "Handlebar bag", materialEng: "Polyester" }] })],
+          variants: [variant({ id: "3", productId: "p3" })],
+          orders,
+          matches: new Map(m ? [["uuid-1", m]] : []),
+        }),
+      ).products.matchedLines;
+    expect(run(matched("o1"))).toBe(1);
+    expect(run(matched("o1", "o2"))).toBe(0);
+    expect(run({ kind: "matched", by: "tracking_number", orderIds: ["o1"], warnings: ["country"], possible: [] })).toBe(0);
+    expect(run({ kind: "unmatched", reason: "unconfirmed_format", possible: ["o1"] })).toBe(0);
+    expect(run(null)).toBe(0);
   });
 });
 
-describe("analysis: orders, parcels, tracking", () => {
+describe("analysis: orders", () => {
+  const order = (n: number, over: Partial<ReviewOrder> = {}): ReviewOrder => ({ id: `o${n}`, orderNumber: `#${n}`, hasAppWaybill: false, needsWaybill: true, lines: [], ...over });
+  const ships = (n: number, over: (i: number) => Record<string, unknown> = () => ({})) =>
+    Array.from({ length: n }, (_, i) => ship({ id: `s${i}`, number: `2045000000${String(i).padStart(4, "0")}`, createdAt: new Date(Date.UTC(2026, 11, 1) + i * 3_600_000).toISOString(), ...over(i) }));
+
   it("orders that already have a cabinet waybill but would get one in the app → duplicate risk", () => {
-    const orders: ReviewOrder[] = [
-      { orderNumber: "#1001", shopifyOrderId: null, status: "paid", hasAppWaybill: false, needsWaybill: true, lines: [] },
-      { orderNumber: "#1002", shopifyOrderId: null, status: "paid", hasAppWaybill: true, needsWaybill: true, lines: [] },
-      { orderNumber: "#1003", shopifyOrderId: "gid://shopify/Order/9003", status: "awaiting_review", hasAppWaybill: false, needsWaybill: true, lines: [] },
-    ];
-    const r = analyzeNovaPostWaybills(
-      input({
-        shipments: [ship(), ship({ id: "2", number: "8", clientOrder: "1002" }), ship({ id: "3", number: "9", clientOrder: "9003" }), ship({ id: "4", number: "10", clientOrder: "#7777" })],
-        orders,
-      }),
-    );
-    expect(r.orders).toMatchObject({ withClientOrder: 4, matched: 3, duplicateRisk: 2, duplicateRiskOrders: ["#1001", "#1003"] });
-    // Формат номерів замовлень у накладних (без самих номерів) і період накладних із номером.
-    expect(r.orders.shapes).toEqual([
-      { value: "#9999", n: 2 },
-      { value: "9999", n: 2 },
+    const orders = [order(1001), order(1002, { hasAppWaybill: true }), order(1003), order(1004, { needsWaybill: false })];
+    const matches = new Map([
+      ["s0", matched("o1001")],
+      ["s1", matched("o1002")],
+      ["s2", matched("o1003")],
+      ["s3", matched("o1003")],
+      ["s4", matched("o1004")],
+      ["s5", { kind: "unmatched", reason: "unconfirmed_format", possible: ["o1001"] } satisfies WaybillMatch],
+      ["s6", { kind: "unmatched", reason: "not_found", possible: [] } satisfies WaybillMatch],
     ]);
-    expect(r.orders.from).toBe("2026-12-10T10:00:00.000000Z");
-    expect(JSON.stringify(r.orders.shapes)).not.toMatch(/1001|7777/);
+    const shopify = { ...SHOPIFY, orders: 40, fulfilled: 30, withNumber: 25, withoutNumber: 3, notRead: 2, queued: 2 };
+    const r = analyzeNovaPostWaybills(input({ shipments: ships(8), orders, matches, shopify, shapes: { shopifyTracking: [{ value: "99999999999999", n: 25 }], order: [{ value: "#9999", n: 40 }] } }));
+    // Накладні й замовлення — різні числа: на #1003 дві накладні. #1002 має накладну застосунку, #1004 її вже не потребує.
+    expect(r.orders).toMatchObject({
+      waybills: 8,
+      matched: 5,
+      by: { tracking_number: 5, app_shipment: 0, shopify_order_id: 0, order_name: 0, order_digits: 0 },
+      // Накладна без результату зіставлення (s7) — «немає номера».
+      unmatched: { unconfirmed_format: 1, not_found: 1, no_identifier: 1 },
+      orders: 4,
+      several: ["#1003"],
+      risk: { total: 2, orders: ["#1001", "#1003"] },
+      // Останні 4 цифри незіставлених, найновіші перші.
+      unmatchedTails: ["0007", "0006", "0005"],
+      shopify,
+      from: "2026-12-01T00:00:00.000Z",
+      to: "2026-12-01T07:00:00.000Z",
+    });
+    expect(r.orders.shapes).toMatchObject({ waybill: [{ value: "99999999999999", n: 8 }], shopifyTracking: [{ value: "99999999999999", n: 25 }], order: [{ value: "#9999", n: 40 }] });
   });
 
-  it("an app order number with a prefix (#OT1234) matches a cabinet clientOrder with digits only", () => {
+  it("the text a person typed as the order number never reaches the result: only its shape", () => {
+    const r = analyzeNovaPostWaybills(input({ shipments: [ship({ clientOrder: TYPED.clientOrder }, { customerNumber: TYPED.customerNumber }), ship({ id: "u2", number: "2" })] }));
+    const text = JSON.stringify(r);
+    for (const v of [...TYPED.clientOrder.split(" "), ...TYPED.customerNumber.split(" "), "#1001", "INV-1001"]) expect(text).not.toContain(v);
+    expect(r.orders.shapes.clientOrder).toEqual([
+      { value: "#9999", n: 1 },
+      { value: "AAAAAA·AAAAAAAAAAA·9999", n: 1 },
+    ]);
+    expect(r.orders.shapes.customerNumber).toEqual([
+      { value: "AAA-9999", n: 1 },
+      { value: "AAAAAA·AAAAAAAAAAAA", n: 1 },
+    ]);
+  });
+
+  it("lists are limited, totals are not", () => {
+    const orders = Array.from({ length: 60 }, (_, i) => order(2000 + i));
+    const matches = new Map(orders.map((o, i) => [`s${i}`, matched(o.id)]));
+    const r = analyzeNovaPostWaybills(input({ shipments: ships(120), orders, matches }));
+    expect(r.orders).toMatchObject({ waybills: 120, matched: 60, orders: 60 });
+    expect(r.orders.risk.total).toBe(60);
+    expect(r.orders.risk.orders).toHaveLength(REVIEW_ORDERS_LIMIT);
+    expect(r.orders.risk.orders[0]).toBe("#2000");
+    expect(r.orders.unmatchedTails).toHaveLength(REVIEW_TAILS_LIMIT);
+  });
+
+  it("unmatched waybills created before the app's first order are counted apart: they cannot have a pair", () => {
+    // Накладні 01.12 00:00, 01:00, … 05:00; s1 зіставлено.
+    const shipments = [...ships(6), ...ships(1, () => ({ id: "s6", createdAt: null }))];
+    const orders = [order(1001)];
+    const matches = new Map([["s1", matched("o1001")]]);
+    const older = (firstOrderAt?: string | null) => analyzeNovaPostWaybills(input({ shipments, orders, matches, firstOrderAt })).orders.older;
+    // Допуск зіставлення — доба: накладна може бути створена за день до замовлення.
+    expect(older("2026-12-02T03:00:00.000Z")).toBe(2); // s0, s2 (s1 зіставлено, s3 — рівно за добу, вона ще могла б підійти)
+    expect(older("2026-12-20T00:00:00.000Z")).toBe(5);
+    expect(older("2026-12-01T00:00:00.000Z")).toBe(0);
+    // Дата першого замовлення невідома — нічого не стверджуємо.
+    expect(older(null)).toBeUndefined();
+    expect(older()).toBeUndefined();
+  });
+
+  it("domestic, inbound and deleted waybills do not count", () => {
+    const shipments = ships(4, (i) => [{}, { recipient: { countryCode: "UA" } }, { sender: { countryCode: "DE" }, recipient: { countryCode: "UA" } }, { status: "Deleted" }][i]!);
+    const matches = new Map(shipments.map((s) => [s.id!, matched("o1001")]));
+    expect(analyzeNovaPostWaybills(input({ shipments, matches, orders: [order(1001)] })).orders).toMatchObject({ waybills: 1, matched: 1, orders: 1, several: [] });
+  });
+});
+
+describe("analysis: legal sender, payments, terms", () => {
+  const TIN = PII.senderTin;
+  const NAME = "ФОП Тестовий Відправник";
+  const sent = (n: number, sender: (i: number) => Record<string, unknown>) =>
+    Array.from({ length: n }, (_, i) => ship({ id: `s${i}`, number: `1${i}`, sender: { countryCode: "UA", companyTin: TIN, companyName: NAME, ...sender(i) } }));
+  const legal = (shipments: ListedShipment[], tin = TIN) =>
+    analyzeNovaPostWaybills(input({ shipments, settings: { ...SETTINGS, shipper: { ...SETTINGS.shipper, companyTin: tin } } })).legalSender;
+
+  it("one name in enough waybills with our tax id → the most frequent spelling", () => {
+    // Регістр, лапки й зайві пробіли не роблять назву іншою; ІПН порівнюється за цифрами.
+    const spelling = (i: number) => (i === 0 ? { companyName: "фоп  тестовий відправник" } : i === 1 ? { companyTin: `${TIN.slice(0, 4)} ${TIN.slice(4)}` } : {});
+    expect(legal(sent(5, spelling))).toEqual({ name: NAME, waybills: 5 });
+    // Накладні іншого відправника (інший ІПН) не заважають і не рахуються.
+    expect(legal([...sent(5, () => ({})), ...sent(3, () => ({ companyTin: "9999999999", companyName: "ТОВ Інше" })).map((x, i) => ({ ...x, id: `x${i}` }))])).toEqual({ name: NAME, waybills: 5 });
+  });
+
+  it("two names, another tax id, too few waybills, a name longer than Nova Post accepts, a private sender → nothing", () => {
+    expect(legal(sent(9, (i) => (i === 4 ? { companyName: "ФОП Інший Відправник" } : {})))).toBeNull();
+    expect(legal(sent(9, () => ({ companyTin: "9999999999" })))).toBeNull();
+    expect(legal(sent(LEGAL_SENDER_MIN_WAYBILLS - 1, () => ({})))).toBeNull();
+    expect(legal(sent(9, () => ({ companyName: "Т".repeat(101) })))).toBeNull();
+    expect(legal(sent(9, () => ({ companyName: "Т".repeat(100) })))).toEqual({ name: "Т".repeat(100), waybills: 9 });
+    expect(legal(sent(9, () => ({ companyName: "  " })))).toBeNull();
+    // Відправник у налаштуваннях — не організація: ЄДРПОУ/ІПН для порівняння немає.
+    expect(legal(sent(9, () => ({})), "")).toBeNull();
+    // Видалені й внутрішні накладні назву не доводять.
+    expect(legal(sent(9, () => ({})).map((x) => ({ ...x, recipientCountry: "UA" })))).toBeNull();
+  });
+
+  it("who pays which service and which payment status: counts only", () => {
+    const service = (service_type: string, service_name: string | null, payer_type: string | null) => ({ service_type, service_name, payer_type, payment_status: "NeedPay" });
     const r = analyzeNovaPostWaybills(
       input({
-        shipments: [ship({ clientOrder: "1234" })],
-        orders: [{ orderNumber: "#OT1234", shopifyOrderId: null, status: "paid", hasAppWaybill: false, needsWaybill: true, lines: [] }],
+        shipments: [
+          // Два місця — та сама послуга двічі: накладна рахується один раз.
+          ship({ services: [service("MainService", "Parcel", "ThirdPerson"), service("MainService", "Parcel", "ThirdPerson"), service("InternationalServices", "Customs", "Recipient")] }),
+          ship({ id: "u2", number: "2", paymentStatus: "Paid", services: [service("MainService", "Parcel", "ThirdPerson"), service("InternationalServices", null, null)] }),
+          ship({ id: "u3", number: "3", paymentStatus: null, services: [] }),
+        ],
       }),
     );
-    expect(r.orders).toMatchObject({ matched: 1, duplicateRisk: 1, duplicateRiskOrders: ["#OT1234"] });
+    expect(r.payments).toEqual({
+      status: [
+        { value: "NeedPay", n: 1 },
+        { value: "Paid", n: 1 },
+      ],
+      services: [
+        { type: "MainService", name: "Parcel", payer: "ThirdPerson", n: 2 },
+        { type: "InternationalServices", name: null, payer: null, n: 1 },
+        { type: "InternationalServices", name: "Customs", payer: "Recipient", n: 1 },
+      ],
+    });
+    const many = analyzeNovaPostWaybills(input({ shipments: [ship({ services: Array.from({ length: 40 }, (_, i) => service("AdditionalServices", `S${i}`, null)) })] }));
+    expect(many.payments.services).toHaveLength(REVIEW_LIST_LIMIT);
   });
 
-  it("value shapes hide the value; list statuses map to app statuses; EU waybills are counted", () => {
-    expect(valueShape("#1234")).toBe("#9999");
-    expect(valueShape("NPLV0123456789")).toBe("AAAA9999999999");
-    expect(valueShape(" ОТ-12/3 ")).toBe("AA-99/9");
-    expect(valueShape("a b")).toBe("A·A");
-    expect(valueShape("1".repeat(30))).toBe(`${"9".repeat(24)}…`);
+  it("which delivery term Nova Post accepted for which country", () => {
+    const term = (i: number, countryCode: string, incoterm: string | null) => ship({ id: `t${i}`, number: `3${i}`, recipient: { countryCode } }, { incoterm });
+    const r = analyzeNovaPostWaybills(input({ shipments: [term(1, "US", "DDP"), term(2, "DE", "DAP"), term(3, "DE", "DDP"), term(4, "DE", "DDP"), term(5, "GB", null)] }));
+    expect(r.terms).toEqual([
+      { country: "DE", incoterm: "DDP", n: 2 },
+      { country: "DE", incoterm: "DAP", n: 1 },
+      { country: "US", incoterm: "DDP", n: 1 },
+    ]);
+  });
+});
+
+describe("analysis: parcels, tracking", () => {
+  it("list statuses map to app statuses; EU waybills are counted", () => {
     const r = analyzeNovaPostWaybills(
       input({
         shipments: [
@@ -484,39 +737,8 @@ describe("analysis: orders, parcels, tracking", () => {
   });
 });
 
-describe("conclusions for the owner", () => {
-  const shapes = (...v: string[]) => v.map((value) => ({ value, n: 1 }));
-  const probe = (kind: string, status: number | null, found: number, sh: string[] = []) => ({ kind, status, found, shapes: shapes(...sh) });
-  const base = { requested: 5, returned: 0, error: null, requestedShapes: shapes("99999999999999"), probes: [] as ReturnType<typeof probe>[] };
-
+describe("auto-fill fields", () => {
   it("HS code is not an auto-fill field", () => {
     expect(REVIEW_AUTO_FILL_FIELDS).not.toContain("hsCode");
-  });
-
-  it("tracking conclusion from the check and probes", () => {
-    expect(trackingDiagnosis({ ...base, requested: 0 })).toBe("no_numbers");
-    expect(trackingDiagnosis({ ...base, returned: 3 })).toBe("ok");
-    expect(trackingDiagnosis({ ...base, error: "unavailable: timeout" })).toBe("error");
-    const notFound = [probe("tracking_numbers", 404, 0), probe("tracking_history", 404, 0), probe("list_numbers", 200, 5, ["99999999999999"])];
-    expect(trackingDiagnosis({ ...base, probes: [...notFound, probe("tracking_ids", 200, 5)] })).toBe("ids_work");
-    expect(trackingDiagnosis({ ...base, probes: [...notFound, probe("tracking_world", 200, 5)] })).toBe("world_works");
-    expect(trackingDiagnosis({ ...base, probes: [probe("tracking_numbers", 404, 0), probe("tracking_history", 200, 5)] })).toBe("history_works");
-    // 200 з номерами іншого формату (AAAA + 10 цифр замість 14 цифр).
-    expect(trackingDiagnosis({ ...base, probes: [probe("tracking_numbers", 200, 0, ["AAAA9999999999"]), probe("list_numbers", 200, 5)] })).toBe("format_mismatch");
-    expect(trackingDiagnosis({ ...base, probes: notFound })).toBe("list_only");
-    expect(trackingDiagnosis({ ...base, probes: [probe("tracking_numbers", 404, 0), probe("list_numbers", 200, 0)] })).toBe("not_found");
-  });
-
-  it("order match conclusion: older waybills, different formats, compatible but not found", () => {
-    const app = { total: 120, from: "2026-10-20T08:00:00.000Z", to: "2026-12-27T10:00:00.000Z", shapes: shapes("#9999") };
-    const o = { withClientOrder: 80, matched: 0, shapes: shapes("#9999"), from: "2026-03-01 10:00:00", to: "2026-12-20 10:00:00" };
-    expect(orderMatchDiagnosis({ ...o, withClientOrder: 0 }, app)).toBe("no_client_order");
-    expect(orderMatchDiagnosis({ ...o, matched: 3 }, app)).toBe("matched");
-    expect(orderMatchDiagnosis(o, { ...app, total: 0 })).toBe("no_app_orders");
-    expect(orderMatchDiagnosis({ ...o, to: "2026-10-19 23:00:00" }, app)).toBe("older_than_app_orders");
-    // Інша довжина номера (6 цифр проти 4) → формати різні; id замовлення Shopify (13 цифр) — сумісний.
-    expect(orderMatchDiagnosis({ ...o, shapes: shapes("999999") }, app)).toBe("formats_differ");
-    expect(orderMatchDiagnosis({ ...o, shapes: shapes("9999999999999") }, app)).toBe("not_found");
-    expect(orderMatchDiagnosis({ ...o, shapes: shapes("9999") }, app)).toBe("not_found");
   });
 });

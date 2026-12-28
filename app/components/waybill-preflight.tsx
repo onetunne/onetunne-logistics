@@ -1,19 +1,21 @@
 /**
  * Панель «Перевірка перед створенням накладної» (картка накладної на сторінці замовлення).
- * Дані — preflightWaybill (лише читання, нічого не надсилається перевізнику). Без персональних даних одержувача.
+ * Дані — preflightWaybill (лише читання, нічого не надсилається перевізнику). З адреси одержувача — лише країна, місто, будинок і квартира.
  */
+import { carrierProblemText } from "~/components/carrier-problem";
 import { useHref } from "~/components/shell";
 import { useLocale, useT } from "~/i18n";
 import { localizeParams } from "~/i18n/localize";
 import { formatMoney, formatWeight } from "~/lib/format";
-import type { WaybillPreflight } from "~/modules/shipments/preflight.server";
-import { Badge, Button, Disclosure, KeyValueList, Stack, Text } from "~/ui";
+import type { PreflightSummary, WaybillPreflight } from "~/modules/shipments/preflight.server";
+import { Badge, Banner, Button, Disclosure, KeyValueList, Stack, Text } from "~/ui";
 
 export function WaybillPreflightPanel({ preflight, canOpenSettings }: { preflight: WaybillPreflight; canOpenSettings: boolean }) {
   const t = useT();
   const locale = useLocale();
   const href = useHref();
   const failed = preflight.checks.filter((c) => !c.ok);
+  const { notices } = preflight;
   const s = preflight.summary;
   const headline = failed.length > 0
     ? t("order.preflight.notReady", { count: failed.length })
@@ -22,7 +24,7 @@ export function WaybillPreflightPanel({ preflight, canOpenSettings }: { prefligh
       : t("order.preflight.ready");
   const settingsFix = canOpenSettings && failed.some((c) => c.key === "shipper" || c.key === "division");
 
-  return (
+  const panel = (
     <Disclosure
       defaultOpen={failed.length > 0}
       summary={
@@ -62,7 +64,7 @@ export function WaybillPreflightPanel({ preflight, canOpenSettings }: { prefligh
             <Stack as="ul" gap={1}>
               {preflight.carrierProblems.map((p, i) => (
                 <li key={i}>
-                  <Text variant="body-sm">{p.message}</Text>
+                  <Text variant="body-sm">{carrierProblemText(p.message, t)}</Text>
                 </li>
               ))}
             </Stack>
@@ -85,6 +87,7 @@ export function WaybillPreflightPanel({ preflight, canOpenSettings }: { prefligh
                     : "—",
                 },
                 { key: "recipient", label: t("order.preflight.recipient"), value: [s.recipientCountry, s.recipientCity].filter(Boolean).join(", ") || "—" },
+                { key: "building", label: t("order.preflight.building"), value: [s.recipientBuilding, s.recipientUnit].filter(Boolean).join(" · ") || "—" },
                 {
                   key: "parcel",
                   label: t("order.preflight.parcel"),
@@ -117,6 +120,9 @@ export function WaybillPreflightPanel({ preflight, canOpenSettings }: { prefligh
                           s.customs.euNoSku > 0 ? ` · ${t("order.preflight.euNoSku", { count: s.customs.euNoSku })}` : ""
                         }`,
                       },
+                      ...(s.customs.payer
+                        ? [{ key: "payer", label: t("order.preflight.payer"), value: payerText(s.customs.payer, t, locale) }]
+                        : []),
                     ]
                   : []),
               ]}
@@ -129,6 +135,33 @@ export function WaybillPreflightPanel({ preflight, canOpenSettings }: { prefligh
       </Stack>
     </Disclosure>
   );
+  if (notices.length === 0) return panel;
+  // Попередження — поза згорнутою панеллю: не блокують, але мають бути видимі ДО створення (напр. «мито сплатить одержувач»).
+  return (
+    <Stack gap={3}>
+      <Banner tone="warning" title={t("order.preflight.notices")}>
+        <Stack as="ul" gap={1}>
+          {notices.map((n) => (
+            <Text as="li" key={n} variant="body-sm">
+              {t(`order.preflight.notice.${n}`)}
+            </Text>
+          ))}
+        </Stack>
+      </Banner>
+      {panel}
+    </Stack>
+  );
+}
+
+/** «Хто платить мито» і чому — одним рядком (рішення decideCustomsPayer). */
+export function payerText(
+  payer: NonNullable<NonNullable<PreflightSummary["customs"]>["payer"]>,
+  t: ReturnType<typeof useT>,
+  locale: ReturnType<typeof useLocale>,
+): string {
+  if (payer.reason === "not_confirmed" && !payer.sent) return t("order.preflight.payer.not_confirmed.notSent");
+  const limit = payer.limit ? formatMoney(payer.limit.amount, payer.limit.currency, locale) : "—";
+  return t(`order.preflight.payer.${payer.reason}`, { limit });
 }
 
 function checkParams(params: Record<string, string | number> | undefined, t: ReturnType<typeof useT>, locale: ReturnType<typeof useLocale>) {

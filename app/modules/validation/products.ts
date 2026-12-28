@@ -22,11 +22,26 @@ function blank(value: string | null): boolean {
   return value === null || value.trim() === "";
 }
 
+/** Вага відома: скінченне число більше за нуль. */
+export function isKnownWeight(grams: number | null | undefined): grams is number {
+  return typeof grams === "number" && Number.isFinite(grams) && grams > 0;
+}
+
+/**
+ * Вагу єдиної позиції дає зважена посилка: перевізник і митниця отримують для неї вагу посилки (документація Nova Post:
+ * сума ваг товарів дорівнює вазі посилок), тож вага в картці товару не потрібна. Дві й більше позиції — ні: як вага
+ * ділиться між ними, невідомо, а вигадувати не можна. items — лише ті, що відправляються (toValidationInput).
+ */
+export function lineWeighedAsParcel(items: readonly unknown[], parcelWeightGrams: number | null | undefined): boolean {
+  return items.length === 1 && isKnownWeight(parcelWeightGrams);
+}
+
 /**
  * Митний опис англійською — лише власний опис товару (опис «за замовчуванням» із налаштувань не підставляється:
- * рішення власника 2026-12-19, у накладну йдуть лише справжні дані товару).
+ * рішення власника 2026-12-19, у накладну йдуть лише справжні дані товару). Вага — з картки товару або, для єдиної
+ * позиції, зі зваженої посилки (lineWeighedAsParcel).
  */
-export function validateProducts(items: readonly LineItemInput[]): ValidationIssue[] {
+export function validateProducts(items: readonly LineItemInput[], parcelWeightGrams: number | null = null): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   if (items.length === 0) {
     issues.push({ code: "ORDER_NO_ITEMS", severity: "error", field: "order", params: {}, suggestion: null });
@@ -56,8 +71,7 @@ export function validateProducts(items: readonly LineItemInput[]): ValidationIss
     const add = (code: IssueCode, field: VariantCustomsField) =>
       issues.push({ code, severity: "error", field: `variant.${variant.variantId}.${field}`, params: { ...params }, suggestion: null });
 
-    const weight = variant.weightGrams;
-    if (weight === null || !Number.isFinite(weight) || weight <= 0) add("PRODUCT_WEIGHT_MISSING", "weightGrams");
+    if (!isKnownWeight(variant.weightGrams) && !lineWeighedAsParcel(items, parcelWeightGrams)) add("PRODUCT_WEIGHT_MISSING", "weightGrams");
 
     if (blank(variant.hsCode)) add("PRODUCT_HS_CODE_MISSING", "hsCode");
     else if (normalizeHsCode(variant.hsCode) === null) add("PRODUCT_HS_CODE_INVALID", "hsCode");

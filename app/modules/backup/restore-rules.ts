@@ -59,7 +59,8 @@ export const RESTORE_RULES: Readonly<Record<string, RestoreRule>> = {
     // автоматично зареєстрований працівник (відкрив застосунок): типова роль і права, без змін власника
     silent: `role = 'staff' and active and permission_overrides = '{}'::jsonb and display_name = 'Shopify user ' || coalesce(shopify_user_id, '')`,
   }),
-  country_rules_history: replace("settings"),
+  // автоматичне підтвердження типових правил (autoconfig) — від імені системи: не робота людей
+  country_rules_history: replace("settings", { silent: `changed_by = ${SYSTEM}` }),
   messenger_links: replace("telegram"), // прив'язку Telegram легко повторити; копія має свої прив'язки
   audit_log: replace("history", { silent: `actor_type = 'system' or action like 'backup.%'` }), // робота людей видна в таблицях даних
 

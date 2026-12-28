@@ -19,7 +19,7 @@ import { validateOrderById } from "~/modules/orders/workflow.server";
 import { loadOrderRow } from "~/modules/orders/repository.server";
 import { createWaybill } from "~/modules/shipments/waybill.server";
 import { JOB } from "~/modules/shopify-sync/sync.server";
-import { updateSetting } from "~/modules/settings/settings.server";
+import { getSetting, updateSetting } from "~/modules/settings/settings.server";
 import {
   TRACKING_CHUNK_SIZE,
   markHandedOver,
@@ -307,6 +307,28 @@ describe("poll job scheduling", () => {
     await runTrackingPollJob(ctxFor());
     const queued = await env.handle.db.select().from(jobs).where(and(eq(jobs.type, JOB.trackingPoll), eq(jobs.status, "queued")));
     expect(queued).toHaveLength(1);
+  });
+
+  it("carrier polling switched off → a tracking number that was not queued for Shopify is still requested", async () => {
+    const { shipment } = await orderWithWaybill("#POLL-OFF", "gid://shopify/Order/9912");
+    await env.handle.db.update(shipments).set({ handedOverAt: now }).where(eq(shipments.id, shipment.id));
+    const tracking = await getSetting(env.handle.db, "tracking");
+    const poll = async (over: Partial<typeof tracking>) => {
+      await updateSetting(env.handle.db, OWNER, "tracking", { ...tracking, ...over });
+      gateway.requests = [];
+      carrier.calls = [];
+      return runTrackingPollJob({ ...ctxFor(), mode: "production" });
+    };
+    try {
+      expect(await poll({ enabled: false })).toBeNull();
+      expect(carrier.calls).toHaveLength(0);
+      expect(gateway.requests).toContainEqual({ shopifyOrderId: "gid://shopify/Order/9912", shipmentId: shipment.id });
+      // Власник вимкнув саму передачу в Shopify — запиту немає.
+      await poll({ enabled: false, pushToShopify: false });
+      expect(gateway.requests).toHaveLength(0);
+    } finally {
+      await updateSetting(env.handle.db, OWNER, "tracking", tracking);
+    }
   });
 });
 

@@ -37,22 +37,22 @@ import {
   type TrackingSnapshot,
 } from "../types";
 import { buildCalculationRequest, type CalculationInput } from "./calculations";
-import { isTransientGatewayMessage, type NovaPostClient, type NovaPostResponse } from "./client.server";
+import { isTransientGatewayMessage, NOVA_POST_ENDPOINTS, type NovaPostClient, type NovaPostResponse } from "./client.server";
+import { decideCustomsPayer } from "./customs-fees";
 import {
-  EU_COUNTRY_CODES,
   NOVA_POST_CODE,
   NOVA_POST_DIVISION_NUMBER_PATTERN,
   buildCreateShipmentBody,
   buildPrintQuery,
-  buildTrackingDetails,
-  buildTrackingSnapshots,
   clientOrderMatches,
   convertMoney,
   documentFileName,
+  iossApplies,
   isDeletedListItem,
   isNovaPostDeliveryType,
   looksLikePdf,
   mapCalculationToQuotes,
+  novaPostExportReason,
   parseNovaPostErrors,
   reportedCostFromCreated,
   summarizeErrorDetails,
@@ -60,19 +60,19 @@ import {
   type NovaPostCalculationResult,
   type NovaPostCreateShipmentBody,
   type NovaPostCreatedResponse,
-  type NovaPostFullTracking,
   type NovaPostPayerType,
   type NovaPostShipmentList,
   type NovaPostShipmentListItem,
 } from "./mapping";
+import { NovaPostTracking, TRACKING_BATCH } from "./tracking-fallback.server";
 
 export { NOVA_POST_CODE } from "./mapping";
 
 export const NOVA_POST_SHIPMENTS_DISABLED_MESSAGE =
   "Nova Post waybill creation is disabled: real waybills are created only after the owner enables it (NOVA_POST_SHIPMENTS_ENABLED=true)";
 
-/** Розмір пакета номерів для FullTracking: ліміт не документований — консервативно 20. */
-export const NOVA_POST_TRACKING_BATCH = 20;
+/** Розмір пакета номерів відстеження (tracking-fallback.server.ts). */
+export const NOVA_POST_TRACKING_BATCH = TRACKING_BATCH;
 /** Пошук за reference: limit 100 (помилки API: «must not be greater than 100»), не більше 5 сторінок. */
 export const NOVA_POST_LOOKUP_PAGE_SIZE = 100;
 export const NOVA_POST_LOOKUP_MAX_PAGES = 5;
@@ -90,8 +90,15 @@ export interface NovaPostAdapterSettings {
     exportReason: ExportReason;
     invoiceType: "commercial" | "proforma";
   };
-  /** Для розрахунку: відділення відправника (divisionNumber) і реквізити юрособи (індивідуальна знижка). */
-  shipper?: { senderType?: string; companyName?: string; taxId?: string; carrierBranch?: string; senderDivision?: { id: number } | null };
+  /** Для розрахунку: відділення відправника (divisionNumber), реквізити юрособи (індивідуальна знижка) й IOSS (мито ЄС). */
+  shipper?: {
+    senderType?: string;
+    companyName?: string;
+    taxId?: string;
+    ioss?: string;
+    carrierBranch?: string;
+    senderDivision?: { id: number } | null;
+  };
   /** Курси «одиниць валюти перевізника за 1 одиницю валюти» — перерахунок оголошеної вартості в розрахунку. */
   checkoutRates?: { fxRates: ReadonlyArray<{ currency: string; rate: string }> };
 }
@@ -101,6 +108,11 @@ export interface NovaPostAdapterOptions {
   settings: () => Promise<NovaPostAdapterSettings>;
   /** true — дозволено створювати СПРАВЖНІ накладні (NOVA_POST_SHIPMENTS_ENABLED=true). */
   allowShipmentCreation: boolean;
+  /**
+   * Офіційні курси відносно валюти тарифу — ЛИШЕ для розрахунку вартості й лише коли власник не вніс свій курс потрібної
+   * валюти. Створення накладних їх не використовує (валюту оголошеної вартості перераховує сам перевізник).
+   */
+  officialRates?: (base: string) => Promise<ReadonlyArray<{ currency: string; rate: string }>>;
   now?: () => Date;
 }
 
@@ -160,13 +172,20 @@ export class NovaPostAdapter implements CarrierAdapter {
   private readonly client: NovaPostClient;
   private readonly loadSettings: () => Promise<NovaPostAdapterSettings>;
   private readonly allowShipmentCreation: boolean;
+  private readonly officialRates: NovaPostAdapterOptions["officialRates"];
   private readonly now: () => Date;
+  /** Відстеження із запасними методами; робочий метод видно й відновлюється через trackingMethods. */
+  readonly trackingMethods: NovaPostTracking;
 
   constructor(opts: NovaPostAdapterOptions) {
     this.client = opts.client;
     this.loadSettings = opts.settings;
     this.allowShipmentCreation = opts.allowShipmentCreation;
+    this.officialRates = opts.officialRates;
     this.now = opts.now ?? (() => new Date());
+    // Методи відстеження документовано лише на api.novapost.com: для ключа українського кабінету це запасний ендпоінт (лише GET).
+    const world = opts.client.baseUrl.replace(/\/+$/, "") === NOVA_POST_ENDPOINTS.ua ? opts.client.sibling(NOVA_POST_ENDPOINTS.world) : null;
+    this.trackingMethods = new NovaPostTracking(opts.client, world, this.now);
     this.capabilities = {
       rates: true,
       availability: false,
@@ -180,6 +199,17 @@ export class NovaPostAdapter implements CarrierAdapter {
       referenceLookupAuthoritative: false,
       documentKinds: DOCUMENT_KINDS,
     };
+  }
+
+  /** Курси для оголошеної вартості розрахунку: курс власника завжди перший; офіційні — лише якщо його немає. */
+  private async calculationRates(currency: string, settings: NovaPostAdapterSettings): Promise<ReadonlyArray<{ currency: string; rate: string }>> {
+    const manual = settings.checkoutRates?.fxRates ?? [];
+    if (!this.officialRates || currency === settings.novaPost.tariffCurrency || manual.some((r) => r.currency === currency)) return manual;
+    try {
+      return [...manual, ...(await this.officialRates(settings.novaPost.tariffCurrency))];
+    } catch {
+      throw new CarrierError("unavailable", NOVA_POST_CODE, "Nova Post calculation: official exchange rates could not be read");
+    }
   }
 
   /** Налаштування до будь-якого запиту: збій читання → "unavailable" (до перевізника нічого не відправлено). */
@@ -325,14 +355,9 @@ export class NovaPostAdapter implements CarrierAdapter {
     throw readError("print", res);
   }
 
-  /** FullTracking пакетами по NOVA_POST_TRACKING_BATCH. 404/422 для пакета → повтор по одному номеру; для одного номера → пропуск. */
+  /** Відстеження пакетами по NOVA_POST_TRACKING_BATCH тим документованим методом, який знає ці номери (tracking-fallback.server.ts). */
   async getTracking(waybillNumbers: string[], opts?: CarrierCallOptions): Promise<TrackingSnapshot[]> {
-    const numbers = [...new Set(waybillNumbers.map((n) => n.trim()).filter(Boolean))];
-    const out: TrackingSnapshot[] = [];
-    for (let i = 0; i < numbers.length; i += NOVA_POST_TRACKING_BATCH) {
-      out.push(...(await this.trackChunk(numbers.slice(i, i + NOVA_POST_TRACKING_BATCH), opts)));
-    }
-    return out;
+    return this.trackingMethods.getTracking(waybillNumbers, opts);
   }
 
   /**
@@ -342,36 +367,12 @@ export class NovaPostAdapter implements CarrierAdapter {
    * та сама класифікація, що й у пакетному відстеженні (readError).
    */
   async getTrackingDetails(waybillNumber: string, opts?: CarrierCallOptions): Promise<TrackingSnapshot | null> {
-    const number = waybillNumber.trim();
-    if (!number) return null;
-    const res = await this.client.request<NovaPostFullTracking>("GET", "/shipments/tracking", undefined, {
-      query: { "numbers[]": [number], withCreatedOnTheBasis: true, withUndeliveryReason: true },
-      signal: opts?.signal,
-    });
-    if (res.status === 200) return buildTrackingDetails(res.body, number);
-    if (res.status === 404 || res.status === 422) return null;
-    throw readError("tracking", res);
-  }
-
-  private async trackChunk(numbers: string[], opts?: CarrierCallOptions): Promise<TrackingSnapshot[]> {
-    const res = await this.client.request<NovaPostFullTracking>("GET", "/shipments/tracking", undefined, {
-      query: { "numbers[]": numbers },
-      signal: opts?.signal,
-    });
-    if (res.status === 200) return buildTrackingSnapshots(res.body, numbers);
-    if (res.status === 404 || res.status === 422) {
-      // Поведінка для невідомих номерів у пакеті не документована: не втрачаємо відомі номери через один невідомий.
-      if (numbers.length === 1) return [];
-      const out: TrackingSnapshot[] = [];
-      for (const n of numbers) out.push(...(await this.trackChunk([n], opts)));
-      return out;
-    }
-    throw readError("tracking", res);
+    return this.trackingMethods.getTrackingDetails(waybillNumber, opts);
   }
 
   /**
-   * Розрахунок вартості (POST /shipments/calculations). Суми у відповіді без валюти → settings.novaPost.tariffCurrency
-   * (лише для читання відповіді). insuranceCost документовано «у валюті країни відправника» (поля валюти для розрахунку
+   * Розрахунок вартості (POST /shipments/calculations). Валюта сум — services[].currencyCode, а без неї —
+   * settings.novaPost.tariffCurrency. insuranceCost документовано «у валюті країни відправника» (поля валюти для розрахунку
    * немає) — це окреме від tariffCurrency поняття: оголошена вартість перераховується саме у валюту країни відправника.
    */
   async quoteRates(req: RateRequest, opts?: CarrierCallOptions): Promise<RateQuote[]> {
@@ -384,7 +385,7 @@ export class NovaPostAdapter implements CarrierAdapter {
       np.payerType === "Sender" && (settings.shipper?.senderType ?? "organization") === "organization" && settings.shipper?.taxId && settings.shipper.companyName,
     );
     if (req.parcels.length === 0) throw new CarrierError("rejected", NOVA_POST_CODE, "Nova Post calculation: at least one parcel is required");
-    const insured = insuranceInSenderCurrency(req, np.tariffCurrency, settings.checkoutRates?.fxRates);
+    const insured = insuranceInSenderCurrency(req, np.tariffCurrency, await this.calculationRates(req.declaredValue.currency, settings));
     const insuranceMinor = toMinor(insured.amount);
     const parcelsCount = BigInt(req.parcels.length);
     // Документація: insuranceCost строго більше 0.
@@ -399,8 +400,12 @@ export class NovaPostAdapter implements CarrierAdapter {
     const contract = (np.payerContractNumber ?? "").trim() || null;
     const deliveryType = (np.deliveryType ?? "").trim().toLowerCase();
     const international = req.origin.countryCode.toUpperCase() !== req.destination.countryCode.toUpperCase();
-    const toEu = EU_COUNTRY_CODES.has(req.destination.countryCode.toUpperCase());
-    const invoice = international ? rateInvoice(req, incoterm, toEu) : undefined;
+    const invoice = international ? rateInvoice(req, incoterm, req.exportReason ?? settings.customs.exportReason) : undefined;
+    // IOSS — за тією самою умовою, що й у накладній. Код не за форматом не передаємо: накладну з ним відхилить перевірка до
+    // запиту, а розрахунок для покупця через це не зупиняємо.
+    const ioss = settings.shipper?.ioss?.trim() ?? "";
+    const senderIoss =
+      invoice && /^[A-Za-z0-9]{1,12}$/.test(ioss) && iossApplies(req.origin.countryCode, req.destination.countryCode, req.declaredValue) ? ioss : null;
 
     const input: CalculationInput = {
       senderCountry: req.origin.countryCode,
@@ -426,6 +431,7 @@ export class NovaPostAdapter implements CarrierAdapter {
       payerContractNumber: contract,
       senderCompanyTin: orgDiscount ? settings.shipper!.taxId : null,
       senderCompanyName: orgDiscount ? settings.shipper!.companyName : null,
+      senderIoss,
       // Тариф з налаштувань (якщо задано документоване значення); інакше перевізник обирає сам.
       deliveryTypes: isNovaPostDeliveryType(deliveryType) ? [deliveryType] : undefined,
       invoice,
@@ -509,8 +515,10 @@ function insuranceInSenderCurrency(
  * Інвойс для розрахунку мит: лише для міжнародних відправлень, якщо cost ≥ 1 (мінімум у документації).
  * Товари — лише коли в усіх є HS-код і валюта інвойсу (items[].hsCode/amount/cost обов'язкові, якщо items передано).
  * Без товарів інвойс потрібен тільки для DDP («cost required if incoterm = DDP»).
+ * Платник мит — рішення викликача (dutiesPayer, те саме, що в накладній); не передано — рішення без довідника
+ * (customs-fees.ts: поле лише для ЄС, Великої Британії та США).
  */
-function rateInvoice(req: RateRequest, incoterm: Incoterm, toEu: boolean): CalculationInput["invoice"] {
+function rateInvoice(req: RateRequest, incoterm: Incoterm, exportReason: ExportReason): CalculationInput["invoice"] {
   const cost = Number(req.declaredValue.amount);
   if (!Number.isFinite(cost) || cost < 1 || !/^[A-Z]{3}$/.test(req.declaredValue.currency)) return undefined;
   const items =
@@ -518,11 +526,18 @@ function rateInvoice(req: RateRequest, incoterm: Incoterm, toEu: boolean): Calcu
       ? req.items.map((i) => ({ hsCode: i.hsCode!, amount: i.quantity, cost: Number(i.unitValue.amount) }))
       : undefined;
   if (!items && incoterm !== "DDP") return undefined;
+  const country = req.destination.countryCode.trim().toUpperCase();
+  const decided = decideCustomsPayer({ configured: incoterm, country, value: req.declaredValue, entry: null, valueInCountryCurrency: null });
+  const payer = req.dutiesPayer === undefined ? (decided.send ? decided.payer : null) : req.dutiesPayer;
   return {
     incoterm,
     currency: req.declaredValue.currency,
     cost,
-    payerFeesCustoms: toEu ? (incoterm === "DDP" ? "Sender" : "Recipient") : undefined,
+    // США, поле items (delivery-cost.md): «when customs duties are paid by the `Sender` or `ThirdPerson`, this field is used to
+    // calculate customs duties separately for each HS code. Conditionally required.» — без товарів платника не передаємо,
+    // щоб розрахунок доставки не відхилили.
+    payerFeesCustoms: country === "US" && !items ? undefined : (payer ?? undefined),
+    exportReason: novaPostExportReason(exportReason),
     items,
   };
 }

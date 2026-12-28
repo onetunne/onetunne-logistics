@@ -24,6 +24,7 @@ import { isReissuable } from "~/modules/shipments/reissue.server";
 import { getSettings } from "~/modules/settings/settings.server";
 import { availableDocumentKinds } from "~/modules/shipments/documents.server";
 import { findActiveShipment } from "~/modules/shipments/waybill.server";
+import { isKnownWeight } from "~/modules/validation";
 import type { ServiceContext } from "~/server/types";
 import { STARTABLE_STATUSES } from "./constants";
 import { dimsConsistentWithWaybill, dimsOf, waybillParcel, type Dims, type ParcelMeasure, type ParcelMismatch } from "./parcel-compare";
@@ -37,6 +38,7 @@ import {
   materialsConsumedFor,
   normalizeId,
   parcelMismatchFor,
+  parcelWeightNeeded,
   toChecklistLines,
   type PackingRow,
 } from "./packing.server";
@@ -204,8 +206,11 @@ export interface PackingScreen {
    * полицю, потім «Повернуто на склад» (закриває попередження ORDER_CANCELLED_AFTER_PACKING).
    */
   cancelledAfterPacking: { previousStatus: string; materialsConsumed: boolean } | null;
-  /** Комплектація (picking.server.ts): хто взяв / зібрав / запакував, дії поточного актора, позиції для «Немає товару». */
-  picking: { state: PickingState; actions: PickingActions; items: PickingItemOption[] };
+  /**
+   * Комплектація (picking.server.ts): хто взяв / зібрав / запакував, дії поточного актора, позиції для «Немає товару»;
+   * weightNeeded — пакування до накладної без ваги посилки, а без неї накладну не створять (parcelWeightNeeded).
+   */
+  picking: { state: PickingState; actions: PickingActions; items: PickingItemOption[]; weightNeeded: boolean };
 }
 
 const toPackingInfo = (p: PackingRow): PackingInfo => ({
@@ -339,7 +344,9 @@ export async function loadPackingScreen(ctx: Pick<ServiceContext, "db" | "carrie
   );
 
   // Розрахункова вага: товари (ті самі позиції, що й у накладній) + тара коробки (або типової упаковки).
-  const goodsGrams = parcelGoodsWeightGrams(items);
+  // Вага хоч одного товару невідома — розрахунку немає: інакше цей товар «важив» би 0 г.
+  const allWeighed = items.every((i) => i.variant === null || effectiveLineQuantity(i) === 0 || isKnownWeight(i.variant.weightGrams));
+  const goodsGrams = allWeighed ? parcelGoodsWeightGrams(items) : 0;
   const defaultPkg = settings.packaging.packages.find((p) => p.code === settings.packaging.defaultPackageCode) ?? settings.packaging.packages[0];
   const defaultTareGrams = defaultPkg?.tareWeightGrams ?? 0;
   const prefill = parcelPrefill(box, goodsGrams, defaultTareGrams);
@@ -438,7 +445,12 @@ export async function loadPackingScreen(ctx: Pick<ServiceContext, "db" | "carrie
     shopifyLinesPending: linesPending,
     fulfilledInShopify,
     cancelledAfterPacking: cancelled ? { previousStatus: cancelled.previousStatus, materialsConsumed: cancelled.materialsConsumed } : null,
-    picking: { state: pickingState, actions: pickingActionsFor(ctx.actor, pickingState), items: pickingItemOptions(items) },
+    picking: {
+      state: pickingState,
+      actions: pickingActionsFor(ctx.actor, pickingState),
+      items: pickingItemOptions(items),
+      weightNeeded: pickingState.stage === "before_waybill" && packing !== null && (await parcelWeightNeeded(db, order, packing, items)),
+    },
   };
 }
 
@@ -477,7 +489,13 @@ export interface PackingSummary {
   picking: {
     state: PickingState;
     items: PickingItemOption[];
-    pack: { materialsKey: string; materials: Array<{ name: string; required: number; isBox: boolean }>; boxName: string | null } | null;
+    pack: {
+      materialsKey: string;
+      materials: Array<{ name: string; required: number; isBox: boolean }>;
+      boxName: string | null;
+      /** Див. PackingScreen.picking.weightNeeded. */
+      weightNeeded: boolean;
+    } | null;
   };
 }
 
@@ -522,7 +540,12 @@ export async function loadPackingSummary(db: DbOrTx, orderId: string): Promise<P
       state: pickingState,
       items: pickingItemOptions(items),
       pack: plan
-        ? { materialsKey: materialsPlanKey(plan), materials: plan.map((m) => ({ name: m.name, required: m.required, isBox: m.isBox })), boxName }
+        ? {
+            materialsKey: materialsPlanKey(plan),
+            materials: plan.map((m) => ({ name: m.name, required: m.required, isBox: m.isBox })),
+            boxName,
+            weightNeeded: await parcelWeightNeeded(db, order, packing, items),
+          }
         : null,
     },
   };

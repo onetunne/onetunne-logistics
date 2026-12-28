@@ -185,7 +185,7 @@ function summarizeValidation(result: BulkResult<ValidationSummary>): ActionResul
 }
 
 function summarizeWaybills(summary: BulkWaybillSummary, testCarrier: boolean): ActionResult {
-  const n = { created: 0, existing: 0, notEligible: 0, setup: 0, realData: 0, inProgress: 0, rejected: 0, notCreated: 0, unknown: 0, errors: 0 };
+  const n = { created: 0, existing: 0, notEligible: 0, setup: 0, realData: 0, external: 0, unchecked: 0, inProgress: 0, rejected: 0, notCreated: 0, unknown: 0, errors: 0 };
   for (const r of summary.results) {
     switch (r.result) {
       case "created":
@@ -207,6 +207,8 @@ function summarizeWaybills(summary: BulkWaybillSummary, testCarrier: boolean): A
       case "blocked":
         if (r.reason === "in_progress") n.inProgress += 1;
         else if (r.reason === "substitute_data") n.realData += 1;
+        else if (r.reason === "external_waybill_exists" || r.reason === "possible_external_waybill") n.external += 1;
+        else if (r.reason === "duplicate_check_unavailable") n.unchecked += 1;
         else if (r.reason && SETUP_REASONS.has(r.reason)) n.setup += 1;
         else if (r.reason && NOT_ELIGIBLE_REASONS.has(r.reason)) n.notEligible += 1;
         else n.errors += 1;
@@ -219,6 +221,8 @@ function summarizeWaybills(summary: BulkWaybillSummary, testCarrier: boolean): A
   if (n.notEligible > 0) extra.push("orders.bulk.waybills.notEligible");
   if (n.setup > 0) extra.push("orders.bulk.waybills.setup");
   if (n.realData > 0) extra.push("orders.bulk.waybills.realData");
+  if (n.external > 0) extra.push("orders.bulk.waybills.external");
+  if (n.unchecked > 0) extra.push("orders.bulk.waybills.unchecked");
   if (n.inProgress > 0) extra.push("orders.bulk.waybills.inProgress");
   if (n.rejected > 0) extra.push("orders.bulk.waybills.rejected");
   if (n.notCreated > 0) extra.push("orders.bulk.waybills.notCreated");

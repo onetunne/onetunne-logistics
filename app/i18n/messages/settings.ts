@@ -6,6 +6,9 @@ const messages: MessageModule = {
     "settings.subtitle": "Автоматизація, дані відправника, упаковка та стан інтеграцій",
     "settings.version": "Версія {version}",
     "settings.ownerOnly": "Змінювати ці налаштування може лише власник.",
+    "settings.optional": "Необов’язково",
+    "settings.optionalNote": "Необов’язково.",
+    "settings.autoFilled": "Заповнено автоматично.",
 
     // Помилки полів (повідомлення сервера перекладаються тут, а не показуються як є)
     "settings.error.invalid": "Некоректне значення. Перевірте формат і довжину.",
@@ -42,6 +45,12 @@ const messages: MessageModule = {
     "settings.shipper.requiredNote":
       "Поля з позначкою «Потрібно для накладної» обов’язкові для створення накладної. Решту можна залишити порожніми.",
     "settings.shipper.requiredForWaybill": "Потрібно для накладної.",
+    "settings.shipper.matchesWaybills": "Збігається з вашими накладними Nova Post.",
+    "settings.shipper.optional.division": "Необов’язково: посилки здаються у відділення {number}. Друкується лише в інвойсі.",
+    "settings.shipper.optional.branch": "Необов’язково, якщо вказано відділення.",
+    "settings.shipper.optional.private": "Необов’язково: для приватної особи не передається.",
+    "settings.shipper.extraTitle": "Додаткові поля (необов’язково)",
+    "settings.shipper.extraError": "Додаткові поля: виправте помилку",
     "settings.shipper.senderType": "Тип відправника",
     "settings.shipper.field.senderType": "Тип відправника",
     "settings.shipper.senderType.organization": "Організація",
@@ -62,7 +71,7 @@ const messages: MessageModule = {
     "settings.shipper.help.phone": "У міжнародному форматі, напр. +380 67 123 4567.",
     "settings.shipper.help.countryCode": "Дві латинські літери, напр. UA.",
     "settings.shipper.help.carrierBranch":
-      "Довідкова назва відділення. У накладну Nova Post іде відділення, вибране з довідника вище; номер у форматі 32521/1 — лише якщо відділення не вибрано.",
+      "Краще виберіть відділення з довідника вище: з цього поля Nova Post приймає лише номер у форматі 32521/1.",
     "settings.division.title": "Відділення відправлення Nova Post",
     "settings.division.description": "Де працівники передають посилки. Nova Post приймає лише відділення з її довідника.",
     "settings.division.selected": "Вибрано",
@@ -205,6 +214,7 @@ const messages: MessageModule = {
       "Лише в демо: створює тестові накладні у вбудованій пісочниці. Реальним перевізникам нічого не надсилається.",
     "settings.integrations.carrier.notConfigured":
       "Не налаштовано: очікуємо офіційну документацію API та ключі (етап 3).",
+    "settings.integrations.carrier.unused": "Не використовується: магазин працює з іншим перевізником.",
     "settings.integrations.carrier.ready": "Підключено.",
     "settings.integrations.carrier.capabilities": "Можливості: {list}.",
     "settings.integrations.carrier.noCapabilities": "Можливості: поки жодної.",
@@ -220,7 +230,7 @@ const messages: MessageModule = {
     "settings.integrations.capability.tracking": "відстеження",
     "settings.integrations.capability.returns": "повернення",
     "settings.integrations.capability.findByReference": "звірка за reference",
-    "settings.integrations.assistant.planned": "Заплановано на етап 7. Ключ не налаштовано, запити до ШІ не надсилаються.",
+    "settings.integrations.assistant.planned": "Не використовується: запити до ШІ не надсилаються.",
     "settings.integrations.telegram": "Telegram",
 
     // 6. Особисті
@@ -238,6 +248,9 @@ const messages: MessageModule = {
     "settings.subtitle": "Automation, sender details, packaging and integrations status",
     "settings.version": "Version {version}",
     "settings.ownerOnly": "Only the owner can change these settings.",
+    "settings.optional": "Optional",
+    "settings.optionalNote": "Optional.",
+    "settings.autoFilled": "Filled in automatically.",
 
     "settings.error.invalid": "Invalid value. Check the format and length.",
     "settings.error.email": "Enter a valid email or leave the field empty.",
@@ -270,6 +283,12 @@ const messages: MessageModule = {
     "settings.shipper.requiredNote":
       "Fields marked “Required for waybills” must be filled in to create a waybill. The rest can be left empty.",
     "settings.shipper.requiredForWaybill": "Required for waybills.",
+    "settings.shipper.matchesWaybills": "Matches your Nova Post waybills.",
+    "settings.shipper.optional.division": "Optional: parcels are handed over at branch {number}. Printed on the invoice only.",
+    "settings.shipper.optional.branch": "Optional when a branch is set.",
+    "settings.shipper.optional.private": "Optional: not sent for a private person.",
+    "settings.shipper.extraTitle": "More fields (optional)",
+    "settings.shipper.extraError": "More fields: fix the error",
     "settings.shipper.senderType": "Sender type",
     "settings.shipper.field.senderType": "Sender type",
     "settings.shipper.senderType.organization": "Organization",
@@ -290,7 +309,7 @@ const messages: MessageModule = {
     "settings.shipper.help.phone": "In international format, e.g. +380 67 123 4567.",
     "settings.shipper.help.countryCode": "Two Latin letters, e.g. UA.",
     "settings.shipper.help.carrierBranch":
-      "A reference name for the branch. Waybills use the branch chosen from the Nova Post directory above; a number like 32521/1 is used only when no branch is chosen.",
+      "Better choose the branch from the directory above: from this field Nova Post accepts only a number like 32521/1.",
     "settings.division.title": "Nova Post drop-off branch",
     "settings.division.description": "Where staff hand over parcels. Nova Post accepts only branches from its directory.",
     "settings.division.selected": "Selected",
@@ -428,6 +447,7 @@ const messages: MessageModule = {
     "settings.integrations.carrier.test":
       "Demo only: creates test waybills in a built-in sandbox. Nothing is sent to real carriers.",
     "settings.integrations.carrier.notConfigured": "Not configured: awaiting official API documentation and keys (stage 3).",
+    "settings.integrations.carrier.unused": "Not used: the shop works with another carrier.",
     "settings.integrations.carrier.ready": "Connected.",
     "settings.integrations.carrier.capabilities": "Capabilities: {list}.",
     "settings.integrations.carrier.noCapabilities": "Capabilities: none yet.",
@@ -443,7 +463,7 @@ const messages: MessageModule = {
     "settings.integrations.capability.tracking": "tracking",
     "settings.integrations.capability.returns": "returns",
     "settings.integrations.capability.findByReference": "reconciliation by reference",
-    "settings.integrations.assistant.planned": "Planned for stage 7. No key is configured; nothing is sent to AI.",
+    "settings.integrations.assistant.planned": "Not used: nothing is sent to AI.",
     "settings.integrations.telegram": "Telegram",
 
     "settings.personal.title": "Personal settings",

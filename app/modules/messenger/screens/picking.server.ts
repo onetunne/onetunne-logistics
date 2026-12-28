@@ -41,6 +41,7 @@ import {
   packPicking,
   pickingActionsFor,
   pickingMaterialsPlan,
+  pickingWeightNeeded,
   releasePicking,
   reportPickingMissing,
   reportPickingProblem,
@@ -334,6 +335,9 @@ async function pack(req: BotRequest, args: readonly string[]): Promise<BotReply>
     return showCard(req, orderId, "pk.pack", { toast: toast(text, true), outcome: "refused" });
   }
   const plan = await pickingMaterialsPlan(req.ctx.db, orderId);
+  const beforeWaybill = s.stage === "before_waybill";
+  // Вагу в Telegram не вводять — картка попереджає, що без неї накладну не створять, і каже, де її записати.
+  const weightNeeded = beforeWaybill && (await pickingWeightNeeded(req.ctx.db, orderId));
   const materials = plan.lines.map((l) => `• ${esc(truncate(l.name, 80))} — ${bold(t("bot.picking.card.qty", { count: l.required }))}`);
   return confirmationReply(req, {
     action: PICKING_ACTION.pack,
@@ -342,7 +346,8 @@ async function pack(req: BotRequest, args: readonly string[]): Promise<BotReply>
       c.box ? kv(t("bot.picking.card.boxLabel"), c.box.name) : esc(t("bot.picking.card.noBox")),
       materials.length > 0 ? `${bold(t("bot.picking.pack.materials"))}\n${materials.join("\n")}` : esc(t("bot.picking.pack.noMaterials")),
       s.picked ? null : esc(t("bot.picking.pack.notPicked")),
-      s.stage === "before_waybill" ? esc(t("bot.picking.pack.beforeWaybill")) : null,
+      beforeWaybill ? esc(t("bot.picking.pack.beforeWaybill")) : null,
+      weightNeeded ? bold(t("bot.picking.pack.weightNeeded")) : null,
     ]),
     journalAction: "pk.pack",
   });
@@ -374,6 +379,7 @@ export const PICKING_PACK_ACTION: ActionDefinition<z.infer<typeof packPayload>> 
           esc(t("bot.picking.state.packedDone", { name, time: formatDateKyiv(s.packed?.at ?? req.ctx.now(), req.locale) })),
           r.materials.totalShortage > 0 ? esc(t("bot.picking.pack.shortage", { count: r.materials.totalShortage })) : null,
           r.stage === "before_waybill" ? esc(t("bot.picking.pack.doneBeforeWaybill")) : null,
+          r.weightNeeded ? bold(t("bot.picking.pack.weightNeeded")) : null,
         ]),
         buttons,
         outcome: "ok",

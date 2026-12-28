@@ -80,6 +80,10 @@ describe("empty database", () => {
     await writeAudit(db.db, SYSTEM_ACTOR, "inventory_sync.in_sync", { type: "inventory" }, {});
     await db.db.execute(sql`insert into staff_members (shopify_user_id, display_name) values ('555', 'Shopify user 555')`);
     await db.db.execute(sql`update stores set shop_domain = 'new-db.myshopify.com' where id = 'default'`);
+    // Автоматичне заповнення налаштувань (modules/autoconfig) у новій базі — теж не робота людей.
+    await db.db.execute(sql`insert into settings (key, value, version, updated_by) values ('state.autoconfig', '{}'::jsonb, 1, ${SYSTEM_ACTOR.id})`);
+    await db.db.execute(sql`insert into settings_history (key, version, value, changed_by) values ('tracking', 98, '{}'::jsonb, ${SYSTEM_ACTOR.id})`);
+    await db.db.execute(sql`insert into country_rules_history (country_code, version, value, changed_by, source) values ('AT', 2, '{}'::jsonb, ${SYSTEM_ACTOR.id}, 'verify')`);
     expect(await replaced()).toEqual({ empty: true, blocking: [], replaceable: [] });
     const state = await loadBackupPageState(db.db, { now: new Date() });
     expect(state.restore.empty).toBe(true);

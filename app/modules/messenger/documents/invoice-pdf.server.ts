@@ -316,7 +316,7 @@ function drawTotals(w: Writer, invoice: CommercialInvoice): void {
     ["Goods total", money(invoice, invoice.goodsTotal), false],
     ["Shipping charge", money(invoice, invoice.shippingCharge), false],
     [`Total (${invoice.currency})`, money(invoice, invoice.total), true],
-    ["Total net weight", invoice.totalWeightGrams > 0 ? weight(invoice.totalWeightGrams) : DASH, false],
+    [invoice.weightIncludesPackaging ? "Total gross weight" : "Total net weight", invoice.totalWeightGrams > 0 ? weight(invoice.totalWeightGrams) : DASH, false],
   ];
   const right = MARGIN + WIDTH;
   w.y -= 6;

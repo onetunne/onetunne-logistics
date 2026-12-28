@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DEFAULT_COUNTRY_RULES, type DefaultCountryRule, type DutyPayer } from "~/modules/validation";
+import { PREVIOUS_DEFAULT_RULES } from "~/modules/validation/default-country-rules";
 import {
   DUTY_PAYERS,
   EDITABLE_RULE_FIELDS,
@@ -120,14 +121,24 @@ export function defaultRuleFor(countryCode: string): DefaultCountryRule | undefi
   return DEFAULT_COUNTRY_RULES.find((r) => r.countryCode === code);
 }
 
+/** Позначка перевірки й визначений платник мита (типово «невідомо») — не зміна значень типового правила. */
+function differs(rule: CountryRuleSnapshot, def: CountryRuleSnapshot): boolean {
+  const a = { ...pickRuleValue(rule), notes: withoutVerifyMarker(rule.notes) };
+  const b = { ...pickRuleValue(def), notes: withoutVerifyMarker(def.notes) };
+  const fields = changedFields(a, b).filter((f) => f !== "dutyPayer" || def.dutyPayer !== "unknown");
+  return fields.length > 0 || rule.nameEn !== def.nameEn || rule.nameUk !== def.nameUk;
+}
+
 /** Чи відрізняється правило від типового. Країна без типового правила (додана власником) — завжди «змінено». */
 export function isChangedFromDefault(rule: CountryRuleSnapshot & { countryCode: string }): boolean {
   const def = defaultRuleFor(rule.countryCode);
-  if (!def) return true;
-  // Позначка перевірки — не зміна значень: перевірене типове правило лишається «типовим».
-  const a = { ...pickRuleValue(rule), notes: withoutVerifyMarker(rule.notes) };
-  const b = { ...pickRuleValue(def), notes: withoutVerifyMarker(def.notes) };
-  return changedFields(a, b).length > 0 || rule.nameEn !== def.nameEn || rule.nameUk !== def.nameUk;
+  return !def || differs(rule, def);
+}
+
+/** Правило збігається з попереднім типовим значенням, яке ми відтоді виправили (PREVIOUS_DEFAULT_RULES). */
+export function isPreviousDefault(rule: CountryRuleSnapshot & { countryCode: string }): boolean {
+  const def = defaultRuleFor(rule.countryCode);
+  return def !== undefined && (PREVIOUS_DEFAULT_RULES[def.countryCode] ?? []).some((old) => !differs(rule, { ...def, ...old }));
 }
 
 export function needsVerification(notes: string | null): boolean {

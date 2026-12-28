@@ -44,8 +44,6 @@ import {
   DEPRECATED_CUSTOMS_FIELDS,
   NOVA_POST_PAYER_TYPES,
   novaPostSchema,
-  missingRequiredShipperFields,
-  requiredShipperFields,
   ROUNDING_MODES,
   SENDER_TYPES,
   SHOPIFY_DIMENSION_UNITS,
@@ -58,8 +56,16 @@ import { loadSettings, updateSetting, type UpdateSettingResult } from "~/modules
 import { monitoringSettingsView, saveMonitoringForm } from "~/modules/monitoring/settings-form.server";
 import { MonitoringSettings } from "~/components/monitoring-settings";
 import { DatabaseBackupCard } from "~/components/database-backup";
+import { AutoConfigCard, type AutoConfigView } from "~/components/autoconfig-card";
 import { LaunchReadinessSection } from "~/components/launch-readiness";
+import { loadAutoConfigState } from "~/modules/autoconfig/engine.server";
+import { requestAutoConfig } from "~/modules/autoconfig/jobs.server";
+import { TRACKING_LINK_TEMPLATE } from "~/modules/autoconfig/rules-settings.server";
+import { allowRegistrationAddress, confirmManufacturer } from "~/modules/launch-readiness/confirmations.server";
 import { loadLaunchReadiness } from "~/modules/launch-readiness/readiness.server";
+import { missingSenderFields, requiredSenderFields } from "~/modules/launch-readiness/sender-fields";
+import { PRODUCT_ANSWERS_INTENT, type ProductAnswerResult } from "~/modules/products/product-answers";
+import { loadProductAnswerGroups, saveProductAnswers } from "~/modules/products/product-answers.server";
 import { saveWarehouseSettings } from "~/modules/warehouse/settings.server";
 import { STORE_INTENTS, runStoreIntent, type StoreIntent } from "~/modules/shopify-sync/store-actions.server";
 import { storeStatus, type CountComparison, type StoreStatus } from "~/modules/shopify-sync/store-binding.server";
@@ -70,9 +76,9 @@ import { NovaPostReviewSection } from "~/components/nova-post-review";
 import {
   applyNovaPostReviewPlan,
   applyNovaPostSenderValues,
-  runNovaPostWaybillReview,
   type WaybillReviewOutcome,
 } from "~/modules/carrier-review/nova-post-review.server";
+import { loadSavedReview, runAndSaveReview } from "~/modules/carrier-review/review-state.server";
 import { REVIEW_SENDER_APPLY_KEYS, type ReviewSenderApplyKey } from "~/modules/carrier-review/nova-post-review";
 import { BoxesCard, DimensionsCard, HistoryCard, LinkCard, SettingsTabs, TransferCards } from "~/components/settings-tabs";
 import {
@@ -105,6 +111,7 @@ import {
   Checkbox,
   ConfirmSubmitButton,
   DataTable,
+  Disclosure,
   Divider,
   FormLayout,
   Grid,
@@ -126,6 +133,11 @@ import {
 
 type Shipper = SettingsValue<"shipper">;
 type ShipperField = Exclude<keyof Shipper, "senderType" | "senderDivision">;
+/**
+ * Поля відправника у формі. «Склад» (warehouseName) ніде не використовується, тож порожнього поля для нього немає;
+ * ключ схеми лишається: збережене значення й старі файли налаштувань чинні.
+ */
+type ShownShipperField = Exclude<ShipperField, "warehouseName">;
 type Package = SettingsValue<"packaging">["packages"][number];
 type FxRate = SettingsValue<"checkoutRates">["fxRates"][number];
 
@@ -139,6 +151,10 @@ const INTENTS = [
   "saveNovaPost",
   "saveCheckoutRates",
   "checkNovaPost",
+  "runAutoConfig",
+  "confirmManufacturer",
+  "allowRegistrationAddress",
+  PRODUCT_ANSWERS_INTENT,
   "reviewNovaPost",
   "applyNovaPostReview",
   "applyNovaPostSender",
@@ -194,6 +210,7 @@ export type SettingsActionResult = ActionResult & {
   waybillReview?: WaybillReviewOutcome;
   reviewApplied?: { applied: boolean; rows: number };
   senderApplied?: { changed: ReviewSenderApplyKey[] };
+  productAnswers?: ProductAnswerResult;
 };
 
 type CapabilityFlags = Pick<CarrierCapabilities, "rates" | "documents" | "tracking" | "createShipment" | "cancelShipment">;
@@ -233,6 +250,23 @@ async function loadStoreSection(
   }
 }
 
+async function loadAutoConfigView(ctx: RequestContext): Promise<AutoConfigView> {
+  const state = ctx.mode === "demo" ? null : await loadAutoConfigState(ctx);
+  return { demo: ctx.mode === "demo", finishedAt: state?.finishedAt ?? null, results: state?.results ?? [], changes: state?.changes ?? [] };
+}
+
+/**
+ * «Готовність до запуску»: перелік і питання про товари (лише коли чогось бракує). Збережена звірка накладних читається один
+ * раз; без запитів до Shopify, Nova Post і Telegram.
+ */
+async function loadReadinessTab(ctx: RequestContext) {
+  const saved = await loadSavedReview(ctx);
+  const readiness = await loadLaunchReadiness(ctx, saved);
+  const products = readiness.items.find((i) => i.group === "products" && i.item === "customs");
+  const asks = products?.state === "todo" || products?.state === "optional";
+  return { ...readiness, productAnswers: asks ? await loadProductAnswerGroups(ctx, saved) : [] };
+}
+
 export async function loader({ request }: LoaderFunctionArgs) {
   const ctx = await getRequestContext(request);
   try {
@@ -261,6 +295,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
   // бачить розділи без них, а сервер їх НЕ надсилає: номер договору Nova Post (і в підтвердженні тарифів), націнка,
   // округлення й курси розрахунку доставки в Checkout. Тест: tests/pages/settings-confidential.test.ts.
   const novaPostValue = isOwner ? values.novaPost : hideNovaPostContract(values.novaPost);
+  // Збережена звірка з накладними Nova Post (лише власник; без запитів до Nova Post). Вкладці «Дані відправника» вона
+  // потрібна лише для ознаки «назва компанії та сама, що в накладних» — сам результат туди не надсилається.
+  const savedReview = isOwner && showNovaPost && (tab === "sender" || tab === "carriers" || tab === "all") ? await loadSavedReview(ctx) : null;
 
   return {
     mode: ctx.mode,
@@ -270,8 +307,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
     historyFilter,
     boxes: tab === "packaging" || tab === "all" ? await loadBoxOverview(ctx.db) : [],
     history: tab === "history" ? (isOwner ? await loadHistory(ctx.db, ctx.actor, historyFilter) : null) : null,
-    /** «Готовність до запуску» (лише власник; лише читання — без запитів до Shopify, Nova Post і Telegram). */
-    readiness: tab === "readiness" && isOwner ? await loadLaunchReadiness(ctx) : null,
+    /** «Готовність до запуску» — лише власник. */
+    readiness: tab === "readiness" && isOwner ? await loadReadinessTab(ctx) : null,
+    /** «Заповнено автоматично»: збережений звіт (лише власник; тут — лише читання). */
+    autoConfig: tab === "readiness" && isOwner ? await loadAutoConfigView(ctx) : null,
+    /** Збережений результат «Звірки з накладними Nova Post» (лише власник; тут — без запитів до Nova Post). */
+    novaPostReview: tab === "sender" ? null : savedReview,
     dimensionsMapped: dimensionsMappingConfigured(values.warehouse.shopifyDimensions),
     transferMaxBytes: SETTINGS_FILE_MAX_BYTES,
     can: {
@@ -282,7 +323,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     options: {
       modes: [...AUTOMATION_MODES],
       simulations: [...TEST_CARRIER_SIMULATIONS],
-      requiredShipperFields: [...requiredShipperFields(values.shipper)] as ShipperField[],
+      requiredShipperFields: requiredSenderFields(values.shipper, defaultCarrierCode) as ShipperField[],
       senderTypes: [...SENDER_TYPES],
       incoterms: [...INCOTERMS],
       exportReasons: [...EXPORT_REASONS],
@@ -305,7 +346,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
         values.shipper.senderDivision === null &&
         !NOVA_POST_DIVISION_NUMBER_PATTERN.test(values.shipper.carrierBranch.trim()),
       version: versions.shipper,
-      missing: missingRequiredShipperFields(values.shipper) as ShipperField[],
+      missing: missingSenderFields(values.shipper, defaultCarrierCode) as ShipperField[],
+      /** Назва компанії — та сама, що в накладних кабінету Nova Post (лише ознака для власника; назву не дублюємо). */
+      companyMatchesWaybills: savedReview?.last?.review.legalSender?.name === values.shipper.companyName,
     },
     customs: { value: values.customs, version: versions.customs },
     packaging: { value: values.packaging, version: versions.packaging },
@@ -336,7 +379,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
     checkoutConnection: checkoutConnectionState(ctx, canManage),
     /** Назва сервісу розрахунку доставки в Shopify (для інструкції «додайте тариф у зону доставки»). */
     checkoutServiceName: DEFAULT_CARRIER_SERVICE_NAME,
-    tracking: { value: values.tracking, version: versions.tracking },
+    tracking: {
+      value: values.tracking,
+      version: versions.tracking,
+      /** Адреса сторінки відстеження — та, яку заповнює застосунок (modules/autoconfig). */
+      linkAuto: values.tracking.trackingUrlTemplate === TRACKING_LINK_TEMPLATE,
+    },
     warehouse: { value: values.warehouse, version: versions.warehouse },
     /** Пороги контролю доставки (вкладка «Сповіщення»; зберігає лише власник). */
     monitoring: monitoringSettingsView(ctx, values.monitoring, versions.monitoring),
@@ -484,6 +532,7 @@ type IntentResult = ActionResult & {
   waybillReview?: WaybillReviewOutcome;
   reviewApplied?: { applied: boolean; rows: number };
   senderApplied?: { changed: ReviewSenderApplyKey[] };
+  productAnswers?: ProductAnswerResult;
 };
 
 async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): Promise<IntentResult> {
@@ -519,12 +568,10 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
       const version = expectedVersion(form);
       if (version === null) return { ok: false, error: "error.generic" };
       // Відділення з довідника зберігається окремою дією (saveSenderDivision) — форма його не надсилає.
-      const fields = Object.keys(shipperSchema.shape).filter((k) => k !== "senderType" && k !== "senderDivision") as ShipperField[];
-      // Тип відправника — список вибору: якщо його немає у формі (сторінку відкрито до оновлення), зберігається поточний.
-      const input = await withStored(ctx, "shipper", {
-        ...Object.fromEntries(fields.map((f) => [f, formString(form, f)])),
-        ...presentFields(form, ["senderType"]),
-      });
+      // Поле, якого немає у формі (не показане: «Склад», текстове відділення при вибраному з довідника; сторінку відкрито
+      // до оновлення), зберігає поточне значення. Очистити поле можна, лише надіславши його порожнім.
+      const fields = Object.keys(shipperSchema.shape).filter((k) => k !== "senderDivision");
+      const input = await withStored(ctx, "shipper", presentFields(form, fields));
       // Телефон відправника — одразу в міжнародному форматі (E.164), як його приймає Nova Post.
       const phone = normalizeShipperPhone(String(input.phone ?? ""), String(input.countryCode ?? ""));
       if (phone === null) return invalid({ phone: "invalid" });
@@ -645,9 +692,27 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
         connectionCheck: outcome.check,
       } as IntentResult;
     }
+    case "runAutoConfig": {
+      // Лише ставить позачергову перевірку: правила виконує фонове завдання (modules/autoconfig).
+      const queued = await requestAutoConfig(ctx);
+      return { ok: true, message: queued ? "autoconfig.requested" : "autoconfig.alreadyRequested" };
+    }
+    // Заяви власника для митниці — лише його дотиком на «Готовності до запуску» (права перевіряє модуль).
+    case "confirmManufacturer":
+      return confirmManufacturer(ctx, expectedVersion(form));
+    case "allowRegistrationAddress":
+      return allowRegistrationAddress(ctx, expectedVersion(form));
+    case PRODUCT_ANSWERS_INTENT: {
+      // Що записано або чому ні, пояснює блок самого товару (productAnswers), а не загальний банер.
+      const productAnswers = await saveProductAnswers(ctx, form);
+      return productAnswers.ok
+        ? { ok: true, message: "result.settings.saved", productAnswers }
+        : { ok: false, error: "error.validation", productAnswers };
+    }
     case "reviewNovaPost": {
-      // Звірка з накладними кабінету: лише читання Nova Post (GET), нічого не створюється й не змінюється.
-      const outcome = await runNovaPostWaybillReview(ctx);
+      // Звірка з накладними кабінету: лише читання Nova Post (GET), нічого не створюється й не змінюється. Результат
+      // зберігається на сервері (loader), тож лишається на сторінці після інших дій і перезавантаження.
+      const outcome = await runAndSaveReview(ctx);
       if (!outcome.ok) return { ok: false, error: outcome.reason === "not_configured" ? "npReview.notConfigured" : "npReview.fetchFailedShort", waybillReview: outcome };
       return { ok: true, message: "npReview.done", waybillReview: outcome };
     }
@@ -815,7 +880,7 @@ async function withStored<K extends SettingsKey>(
   return { ...values[key], ...input };
 }
 
-/** Лише ті поля, які є у формі (для розділів, де всі поля — списки вибору). */
+/** Лише ті поля, які є у формі (решта зберігає поточне значення — withStored). */
 function presentFields(form: FormData, names: readonly string[]): Record<string, string> {
   return Object.fromEntries(names.filter((n) => form.has(n)).map((n) => [n, formString(form, n)]));
 }
@@ -975,10 +1040,12 @@ interface ShipperFieldConfig {
   full?: boolean;
   /** Митні реквізити — окремий підрозділ. */
   customs?: boolean;
+  /** Рідко потрібне необов'язкове поле — у згорнутих «Додаткових полях». */
+  extra?: boolean;
 }
 
 /** Порядок і параметри полів відправника (maxLength — як у shipperSchema). */
-const SHIPPER_FIELDS: Record<ShipperField, ShipperFieldConfig> = {
+const SHIPPER_FIELDS: Record<ShownShipperField, ShipperFieldConfig> = {
   companyName: { autoComplete: "organization", maxLength: 120 },
   contactName: { autoComplete: "name", maxLength: 120 },
   phone: { type: "tel", autoComplete: "tel", maxLength: 32, help: "settings.shipper.help.phone" },
@@ -993,13 +1060,14 @@ const SHIPPER_FIELDS: Record<ShipperField, ShipperFieldConfig> = {
   postalCode: { autoComplete: "postal-code", maxLength: 20 },
   address1: { autoComplete: "address-line1", maxLength: 200, full: true },
   address2: { autoComplete: "address-line2", maxLength: 200, full: true },
-  warehouseName: { autoComplete: "off", maxLength: 120 },
   carrierBranch: { autoComplete: "off", maxLength: 120, help: "settings.shipper.help.carrierBranch" },
   taxId: { autoComplete: "off", maxLength: 10, inputMode: "numeric", help: "settings.shipper.help.taxId", customs: true },
-  eori: { autoComplete: "off", maxLength: 17, autoCapitalize: "characters", help: "settings.shipper.help.eori", customs: true },
-  ioss: { autoComplete: "off", maxLength: 12, autoCapitalize: "characters", help: "settings.shipper.help.ioss", customs: true },
+  eori: { autoComplete: "off", maxLength: 17, autoCapitalize: "characters", help: "settings.shipper.help.eori", extra: true },
+  ioss: { autoComplete: "off", maxLength: 12, autoCapitalize: "characters", help: "settings.shipper.help.ioss", extra: true },
 };
-const SHIPPER_FIELD_ORDER = Object.keys(SHIPPER_FIELDS) as ShipperField[];
+const SHIPPER_FIELD_ORDER = Object.keys(SHIPPER_FIELDS) as ShownShipperField[];
+/** Адреса, яку в накладній замінює вибране відділення (nova-post/mapping.ts): тоді вона необов'язкова й теж згорнута. */
+const SHIPPER_ADDRESS_FIELDS: readonly ShipperField[] = ["postalCode", "address1", "address2"];
 
 const CAPABILITY_KEYS = [
   "createShipment",
@@ -1047,6 +1115,7 @@ export default function SettingsPage() {
     ) : null;
 
   const intentPending = typeof pendingIntent === "string" ? pendingIntent : null;
+  const productAnswer = resultFor(PRODUCT_ANSWERS_INTENT);
   const missingShipper = data.shipper.missing.length + (data.shipper.divisionNeeded ? 1 : 0);
   const tabCounts: Partial<Record<SettingsTab, number>> = missingShipper > 0 ? { sender: missingShipper } : {};
 
@@ -1058,7 +1127,27 @@ export default function SettingsPage() {
       content = storeSection ?? (data.tab === "all" ? null : <IntegrationsSection data={data} />);
       break;
     case "readiness":
-      content = data.readiness ? <LaunchReadinessSection readiness={data.readiness} /> : null;
+      content = data.readiness ? (
+        <LaunchReadinessSection
+          readiness={data.readiness}
+          answers={{
+            canManage: data.can.manage,
+            customsVersion: data.customs.version,
+            confirmations: {
+              manufacturer: sectionProps("confirmManufacturer"),
+              registrationAddress: sectionProps("allowRegistrationAddress"),
+            },
+            products: {
+              groups: data.readiness.productAnswers,
+              result: productAnswer?.productAnswers,
+              failure: productAnswer?.productAnswers ? undefined : productAnswer,
+              pendingKey: pendingIntent === PRODUCT_ANSWERS_INTENT ? String(navigation.formData?.get("group") ?? "") : null,
+            },
+          }}
+        >
+          {data.autoConfig ? <AutoConfigCard view={data.autoConfig} canManage={data.can.manage} {...sectionProps("runAutoConfig")} /> : null}
+        </LaunchReadinessSection>
+      ) : null;
       break;
     case "sender":
       content = (
@@ -1088,6 +1177,7 @@ export default function SettingsPage() {
           {data.novaPost ? (
             <NovaPostReviewSection
               editable={data.can.manage}
+              saved={data.novaPostReview}
               review={sectionProps("reviewNovaPost")}
               apply={sectionProps("applyNovaPostReview")}
               sender={sectionProps("applyNovaPostSender")}
@@ -1330,14 +1420,35 @@ function ShipperSection({
   divisionPending,
 }: SectionProps & { divisionResult: SettingsActionResult | undefined; divisionPending: string | null }) {
   const t = useT();
-  const { value, version, missing } = data.shipper;
+  const { value, version, missing, division, companyMatchesWaybills } = data.shipper;
   const editable = data.can.manage;
   const required = new Set<ShipperField>(data.options.requiredShipperFields);
   const fieldLabel = (f: ShipperField) => t(`settings.shipper.field.${f}`);
+  const extra = SHIPPER_FIELD_ORDER.filter((f) => SHIPPER_FIELDS[f].extra || (division !== null && SHIPPER_ADDRESS_FIELDS.includes(f)));
+  const extraError = extra.some((f) => fieldError(f) !== null);
+  // Текстове відділення потрібне, лише доки відділення не вибрано з довідника.
+  const main = SHIPPER_FIELD_ORDER.filter(
+    (f) => !SHIPPER_FIELDS[f].customs && !extra.includes(f) && !(f === "carrierBranch" && division !== null),
+  );
 
-  const renderField = (f: ShipperField) => {
+  /** Порожнє поле, без якого накладна створюється, саме каже, що воно необов'язкове й чому, — інакше виглядає недоробленим. */
+  const fieldNote = (f: ShownShipperField): string => {
+    if (required.has(f)) return t("settings.shipper.requiredForWaybill");
+    if (value.senderType === "private" && (f === "companyName" || f === "taxId")) return t("settings.shipper.optional.private");
+    if (f === "taxId") return t("settings.shipper.taxIdNote");
+    if (division !== null && SHIPPER_ADDRESS_FIELDS.includes(f)) {
+      return t("settings.shipper.optional.division", { number: division.number || division.name });
+    }
+    return t(f === "postalCode" || f === "address1" ? "settings.shipper.optional.branch" : "settings.optionalNote");
+  };
+
+  const renderField = (f: ShownShipperField) => {
     const cfg = SHIPPER_FIELDS[f];
-    const help = [required.has(f) ? t("settings.shipper.requiredForWaybill") : null, cfg.help ? t(cfg.help) : null]
+    const help = [
+      fieldNote(f),
+      f === "companyName" && companyMatchesWaybills ? t("settings.shipper.matchesWaybills") : null,
+      cfg.help ? t(cfg.help) : null,
+    ]
       .filter(Boolean)
       .join(" ");
     const field = (
@@ -1351,7 +1462,7 @@ function ShipperSection({
         autoCapitalize={cfg.autoCapitalize}
         inputMode={cfg.inputMode}
         maxLength={cfg.maxLength}
-        helpText={help || undefined}
+        helpText={help}
         error={fieldError(f)}
         disabled={!editable}
         spellCheck={false}
@@ -1370,7 +1481,7 @@ function ShipperSection({
     <Card title={t("settings.shipper.title")} description={t("settings.shipper.description")}>
       <Stack gap={5}>
         <NovaPostDivisionPicker
-          division={data.shipper.division}
+          division={division}
           version={version}
           editable={editable}
           carrierBranch={value.carrierBranch}
@@ -1403,7 +1514,7 @@ function ShipperSection({
               error={fieldError("senderType")}
               disabled={!editable}
             />
-            <FormLayout columns={2}>{SHIPPER_FIELD_ORDER.filter((f) => !SHIPPER_FIELDS[f].customs).map(renderField)}</FormLayout>
+            <FormLayout columns={2}>{main.map(renderField)}</FormLayout>
             <Stack gap={2}>
               <Text as="h3" variant="heading-sm">
                 {t("settings.shipper.customsTitle")}
@@ -1413,6 +1524,22 @@ function ShipperSection({
               </Text>
             </Stack>
             <FormLayout columns={2}>{SHIPPER_FIELD_ORDER.filter((f) => SHIPPER_FIELDS[f].customs).map(renderField)}</FormLayout>
+            {/* Згорнуті поля лишаються у формі: їхні значення надсилаються разом із рештою. Про помилку каже й сам заголовок:
+                блок могли згорнути перед збереженням. */}
+            <Disclosure
+              summary={
+                extraError ? (
+                  <Text as="span" tone="critical">
+                    {t("settings.shipper.extraError")}
+                  </Text>
+                ) : (
+                  t("settings.shipper.extraTitle")
+                )
+              }
+              defaultOpen={extraError}
+            >
+              <FormLayout columns={2}>{extra.map(renderField)}</FormLayout>
+            </Disclosure>
             <SaveRow canSave={editable} pending={pending} version={version} />
           </Stack>
         </Form>
@@ -1712,6 +1839,8 @@ function NovaPostCheckSection({
   const t = useT();
   if (!data.novaPost) return null;
   const { value, version, tariffConfirmed: confirmed, contractHidden } = data.novaPost;
+  // Підтвердження потрібне лише цінам доставки в Checkout: доки їх вимкнено, непідтверджене нічому не заважає.
+  const needed = data.checkoutRates?.value.enabled === true;
   const editable = data.can.manage;
   const contractText = (v: string) => (contractHidden ? t("settings.novaPost.contractHiddenShort") : v || "—");
   const c = (check.result as { connectionCheck?: NovaPostConnectionCheck } | undefined)?.connectionCheck;
@@ -1796,8 +1925,8 @@ function NovaPostCheckSection({
             <Text as="h3" variant="heading-sm">
               {t("settings.novaPost.tariff.title")}
             </Text>
-            <Badge tone={confirmed ? "success" : "outline"}>
-              {confirmed ? t("settings.novaPost.tariff.confirmed") : t("settings.novaPost.tariff.notConfirmed")}
+            <Badge tone={confirmed ? "success" : needed ? "warning" : "outline"}>
+              {confirmed ? t("settings.novaPost.tariff.confirmed") : needed ? t("settings.novaPost.tariff.notConfirmed") : t("settings.optional")}
             </Badge>
           </Stack>
           <ActionBanner data={confirm.result ?? revoke.result} />
@@ -1808,9 +1937,12 @@ function NovaPostCheckSection({
                   contract: contractText(value.tariffConfirmation.payerContractNumber),
                   tariff: value.tariffConfirmation.deliveryType || "—",
                 })
-              : t("settings.novaPost.tariff.help")}
+              : needed
+                ? t("settings.novaPost.tariff.help")
+                : t("settings.novaPost.tariff.optional")}
+            {!value.deliveryType && !needed ? ` ${t("settings.novaPost.tariff.fixFirst")}` : ""}
           </Text>
-          {!value.deliveryType ? <Banner tone="warning">{t("settings.novaPost.tariff.fixFirst")}</Banner> : null}
+          {!value.deliveryType && needed ? <Banner tone="warning">{t("settings.novaPost.tariff.fixFirst")}</Banner> : null}
           {editable ? (
             <Form method="post">
               <input type="hidden" name="intent" value={confirmed ? "revokeTariffs" : "confirmTariffs"} />
@@ -1821,7 +1953,7 @@ function NovaPostCheckSection({
                 </Button>
               ) : (
                 <ConfirmSubmitButton
-                  variant="primary"
+                  variant={needed ? "primary" : "secondary"}
                   disabled={!value.deliveryType}
                   loading={confirm.pending}
                   title={t("settings.novaPost.tariff.confirmTitle")}
@@ -1856,15 +1988,28 @@ interface CheckoutRatesSectionProps extends SectionProps {
 function CheckoutRatesSection({ data, result, pending, fieldError, preview, connection }: CheckoutRatesSectionProps) {
   const t = useT();
   if (!data.checkoutRates) return null;
+  const body = (
+    <Stack gap={5}>
+      <CheckoutRatesForm key={data.checkoutRates.version} data={data} result={result} pending={pending} fieldError={fieldError} />
+      <Divider />
+      <CheckoutPreview data={data} {...preview} />
+      <Divider />
+      <CheckoutConnection data={data} {...connection} />
+    </Stack>
+  );
+  // Вимкнена функція — не помилка: одне речення про те, що бачить покупець, а налаштування — у згорнутому блоці.
   return (
     <Card title={t("settings.checkoutRates.title")} description={t("settings.checkoutRates.description")}>
-      <Stack gap={5}>
-        <CheckoutRatesForm key={data.checkoutRates.version} data={data} result={result} pending={pending} fieldError={fieldError} />
-        <Divider />
-        <CheckoutPreview data={data} {...preview} />
-        <Divider />
-        <CheckoutConnection data={data} {...connection} />
-      </Stack>
+      {data.checkoutRates.value.enabled ? (
+        body
+      ) : (
+        <Stack gap={3}>
+          <Text tone="subdued">{t("settings.checkoutRates.unused")}</Text>
+          <Disclosure summary={t("settings.checkoutRates.setUp")} defaultOpen={Boolean(result ?? preview.result ?? connection.result)}>
+            {body}
+          </Disclosure>
+        </Stack>
+      )}
     </Card>
   );
 }
@@ -1872,17 +2017,23 @@ function CheckoutRatesSection({ data, result, pending, fieldError, preview, conn
 function CheckoutRatesForm({ data, result, pending, fieldError }: SectionProps) {
   const t = useT();
   if (!data.checkoutRates) return null;
-  const { value, version, baseCurrency } = data.checkoutRates;
+  const { value, version, baseCurrency, readiness } = data.checkoutRates;
   const editable = data.can.manage;
   return (
     <Form method="post">
       <Hidden intent="saveCheckoutRates" version={version} />
       <Stack gap={4}>
         <ActionBanner data={result} />
-        {value.enabled ? <Banner tone="info">{t("settings.checkoutRates.enabledBanner")}</Banner> : null}
-        {!data.checkoutRates.readiness.ready ? (
-          <Banner tone="warning">{t(`settings.checkoutRates.notReady.${data.checkoutRates.readiness.reason}`)}</Banner>
-        ) : null}
+        {/* Жовтим — лише ввімкнені тарифи, яких покупець насправді не бачить; для вимкнених — звичайна підказка, чого бракує. */}
+        {readiness.ready ? (
+          value.enabled ? <Banner tone="info">{t("settings.checkoutRates.enabledBanner")}</Banner> : null
+        ) : value.enabled ? (
+          <Banner tone="warning">{t(`settings.checkoutRates.broken.${readiness.reason}`)}</Banner>
+        ) : (
+          <Text variant="body-sm" tone="subdued">
+            {t(`settings.checkoutRates.notReady.${readiness.reason}`)}
+          </Text>
+        )}
         <Checkbox
           id="checkoutRates-enabled"
           label={t("settings.checkoutRates.enabled")}
@@ -1972,7 +2123,8 @@ function fxErrorsByRowId(rows: readonly FxRow[], errors: Record<string, string>)
 }
 
 /**
- * Таблиця курсів: рядки «валюта + курс», додавання/видалення до max рядків. Порожні рядки не зберігаються.
+ * Таблиця курсів: рядки «валюта + курс», додавання/видалення до max рядків. Порожні рядки не зберігаються; без збережених
+ * курсів рядків немає (курси необов'язкові — порожнє поле виглядало б як незаповнене).
  * Помилки з сервера прив'язуються до рядків у момент відповіді й далі рухаються разом із рядком: видалення
  * рядка вище не переносить помилку на іншу валюту; виправлене поле більше не позначається як помилкове.
  * Після помилки без JavaScript рядки беруться з відповіді (як їх ввели), а не зі збереженого значення.
@@ -1994,10 +2146,7 @@ function FxRatesEditor({
   const errors = result && !result.ok ? (result.fieldErrors ?? {}) : {};
   const nextId = useRef(0);
   const withId = (row: SubmittedFxRow): FxRow => ({ currency: row.currency, rate: row.rate, id: nextId.current++ });
-  const [rows, setRows] = useState<FxRow[]>(() => {
-    const source = result?.fxRows ?? initial;
-    return (source.length > 0 ? source : [{ currency: "", rate: "" }]).map(withId);
-  });
+  const [rows, setRows] = useState<FxRow[]>(() => (result?.fxRows ?? initial).map(withId));
   const [rowErrors, setRowErrors] = useState<FxRowErrors>(() => fxErrorsByRowId(rows, errors));
   // Нова відповідь сервера (та сама форма, без перемонтування) — прив'язуємо її помилки до поточних рядків.
   const [seenResult, setSeenResult] = useState(result);
@@ -2016,10 +2165,7 @@ function FxRatesEditor({
   };
   const add = () => setRows((r) => (r.length >= max ? r : [...r, withId({ currency: "", rate: "" })]));
   const remove = (id: number) => {
-    setRows((r) => {
-      const left = r.filter((row) => row.id !== id);
-      return left.length > 0 ? left : [withId({ currency: "", rate: "" })];
-    });
+    setRows((r) => r.filter((row) => row.id !== id));
     setRowErrors(({ [id]: _removed, ...rest }) => rest);
   };
   const tooMany = Object.keys(errors).includes("fxRates");
@@ -2159,6 +2305,7 @@ function CheckoutPreview({
                 name="province"
                 maxLength={120}
                 autoComplete="off"
+                helpText={t("settings.optionalNote")}
                 error={fieldError("province")}
               />
               <TextField
@@ -2322,6 +2469,7 @@ function CheckoutConnection({
   const status = (state: CheckoutConnectionState) => (
     <CheckoutConnectionStatus
       state={state}
+      inUse={data.checkoutRates?.value.enabled === true}
       serviceName={data.checkoutServiceName}
       pendingEnable={pendingEnable}
       pendingDisable={pendingDisable}
@@ -2356,11 +2504,14 @@ function CheckoutConnection({
 
 function CheckoutConnectionStatus({
   state,
+  inUse,
   serviceName,
   pendingEnable,
   pendingDisable,
 }: {
   state: CheckoutConnectionState;
+  /** Тарифи застосунку в Checkout увімкнено; ні — стан підключення лише довідковий, без попереджень. */
+  inUse: boolean;
   serviceName: string;
   pendingEnable: boolean;
   pendingDisable: boolean;
@@ -2385,7 +2536,11 @@ function CheckoutConnectionStatus({
     badge = <Badge tone="outline">{t("settings.checkoutConnection.badge.notRegistered")}</Badge>;
     text = t("settings.checkoutConnection.state.notRegistered");
   } else if (!state.callbackUrlCurrent) {
-    badge = <Badge tone="warning">{state.active ? t("settings.checkoutConnection.badge.active") : t("settings.checkoutConnection.badge.inactive")}</Badge>;
+    badge = (
+      <Badge tone={inUse ? "warning" : "outline"}>
+        {state.active ? t("settings.checkoutConnection.badge.active") : t("settings.checkoutConnection.badge.inactive")}
+      </Badge>
+    );
     text = t("settings.checkoutConnection.state.stale");
   } else if (state.active) {
     badge = <Badge tone="success">{t("settings.checkoutConnection.badge.active")}</Badge>;
@@ -2407,7 +2562,7 @@ function CheckoutConnectionStatus({
 
   return (
     <Stack gap={3}>
-      {state.kind === "unavailable" ? <Banner tone="warning">{text}</Banner> : <Status badges={badge} text={text} />}
+      {state.kind === "unavailable" && inUse ? <Banner tone="warning">{text}</Banner> : <Status badges={badge} text={text} />}
       {state.kind === "status" && state.registered && state.active ? (
         <Text variant="body-sm" tone="subdued">
           {placement.join(" ")}
@@ -2470,7 +2625,7 @@ function TrackingSection({ data, result, pending, fieldError }: SectionProps) {
         <Hidden intent="saveTracking" version={version} />
         <Stack gap={4}>
           <ActionBanner data={result} />
-          {value.notifyCustomer ? <Banner tone="warning">{t("settings.tracking.notifyWarning")}</Banner> : null}
+          {value.notifyCustomer ? <Banner tone="info">{t("settings.tracking.notifyWarning")}</Banner> : null}
           <FormLayout columns={2}>
             <Checkbox
               id="tracking-enabled"
@@ -2521,7 +2676,9 @@ function TrackingSection({ data, result, pending, fieldError }: SectionProps) {
                 autoComplete="off"
                 spellCheck={false}
                 placeholder="https://…{number}"
-                helpText={t("settings.tracking.trackingUrlTemplateHelp")}
+                helpText={[data.tracking.linkAuto ? t("settings.autoFilled") : null, t("settings.tracking.trackingUrlTemplateHelp")]
+                  .filter(Boolean)
+                  .join(" ")}
                 error={fieldError("trackingUrlTemplate")}
                 disabled={!editable}
               />
@@ -2764,7 +2921,7 @@ function IntegrationsSection({ data }: { data: LoaderData }) {
       label: t("nav.assistant"),
       value: (
         <Status
-          badges={<Badge tone="outline">{t("common.plannedStage", { stage: 7 })}</Badge>}
+          badges={<Badge tone="outline">{t("settings.integrations.status.notConnected")}</Badge>}
           text={t("settings.integrations.assistant.planned")}
         />
       ),
@@ -2830,7 +2987,7 @@ function capabilityList(t: TFunction, keys: readonly string[]): string {
     : t("settings.integrations.carrier.noCapabilities");
 }
 
-/** Чесний стан перевізника: тестовий (sandbox), не налаштований (етап 3) або підключений. */
+/** Чесний стан перевізника: тестовий (sandbox), не налаштований, не використовується або підключений. */
 function CarrierStatus({ carrier }: { carrier: CarrierInfo }) {
   const t = useT();
   const capabilities = capabilityList(
@@ -2852,6 +3009,15 @@ function CarrierStatus({ carrier }: { carrier: CarrierInfo }) {
         }
         text={t("settings.integrations.carrier.test")}
         extra={capabilities}
+      />
+    );
+  }
+  if (!carrier.capabilities.createShipment && !carrier.isDefault) {
+    // Магазин працює через іншого перевізника: цей не зламаний, а просто не потрібен.
+    return (
+      <Status
+        badges={<Badge tone="outline">{t("settings.integrations.status.notConnected")}</Badge>}
+        text={t("settings.integrations.carrier.unused")}
       />
     );
   }

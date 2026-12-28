@@ -33,7 +33,17 @@ import {
   MEMBERSHIP_PRODUCTS_PAGE_SIZE,
   PRODUCT_COLLECTIONS_PAGE_SIZE,
 } from "~/modules/shopify-sync/collections.server";
-import { DIMENSIONS_PAGE_SIZE, METAFIELD_DEFINITIONS_FIRST } from "~/integrations/shopify/store-graphql";
+import {
+  COUNTRY_HS_CODES_FIRST,
+  COUNTRY_HS_VARIANTS_PAGE_SIZE,
+  FIELD_DEFINITIONS_PAGE_SIZE,
+  METAFIELD_PRODUCTS_PAGE_SIZE,
+  METAFIELD_VARIANTS_PAGE_SIZE,
+  MORE_METAFIELDS_PAGE_SIZE,
+  PRODUCT_METAFIELDS_FIRST,
+  VARIANT_METAFIELDS_FIRST,
+} from "~/integrations/shopify/product-fields-graphql";
+import { DIMENSIONS_PAGE_SIZE, METAFIELD_DEFINITIONS_FIRST, ORDERS_INDEX_PAGE_SIZE } from "~/integrations/shopify/store-graphql";
 import { logger } from "~/lib/logger.server";
 import { QUERY_COST_BUDGET, SHOPIFY_SINGLE_QUERY_LIMIT, operationName, parseOperation, requestedQueryCost } from "../helpers/shopify-query-cost";
 
@@ -77,9 +87,17 @@ const SIZES: Record<string, Record<string, unknown>> = {
   OtOrdersUpdatedSince: { query: "updated_at:>='2026-11-01T00:00:00Z'", after: null },
   OtVariantCosts: { after: null },
   // Перехід на основний магазин: огляд кількостей, визначення метаполів, габарити з метаполів (store-graphql.ts).
-  OtShopOverview: { ordersQuery: "created_at:>=2026-01-01", paidQuery: "created_at:>=2026-01-01 financial_status:paid" },
+  OtShopOverview: {},
+  // Перелік замовлень для щоденної звірки «чи всі є в застосунку» (store-graphql.ts).
+  OtOrdersIndex: { first: ORDERS_INDEX_PAGE_SIZE, after: null, query: "created_at:>='2026-10-19T21:00:00Z'" },
   OtMetafieldDefinitions: { first: METAFIELD_DEFINITIONS_FIRST },
   OtVariantDimensions: { first: DIMENSIONS_PAGE_SIZE, after: null, namespace: "custom", lengthKey: "l", widthKey: "w", heightKey: "h" },
+  // Огляд полів товарів, у яких магазин зберігає дані (product-fields-graphql.ts).
+  OtProductFieldDefinitions: { ownerType: "PRODUCTVARIANT", first: FIELD_DEFINITIONS_PAGE_SIZE, after: null },
+  OtActiveProductMetafields: { first: METAFIELD_PRODUCTS_PAGE_SIZE, after: null, metafields: PRODUCT_METAFIELDS_FIRST },
+  OtActiveVariantMetafields: { first: METAFIELD_VARIANTS_PAGE_SIZE, after: null, metafields: VARIANT_METAFIELDS_FIRST },
+  OtMoreMetafields: { id: GID, first: MORE_METAFIELDS_PAGE_SIZE, after: "c1" },
+  OtVariantCountryHsCodes: { first: COUNTRY_HS_VARIANTS_PAGE_SIZE, after: null, codes: COUNTRY_HS_CODES_FIRST },
 };
 
 const modules = import.meta.glob("/app/integrations/shopify/*.ts", { eager: true }) as Record<string, Record<string, unknown>>;

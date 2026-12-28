@@ -713,13 +713,38 @@ describe("order detail: tracking and handover (stage 3)", () => {
       let data = await load(id);
       expect(data.shipments[0]).toMatchObject({ trackingSupported: true, documents: ["label", "invoice"], carrierName: "Fake tracking carrier" });
 
-      // Перевізник ще не знає номера — статус не змінився (лише час перевірки).
+      expect(await render(id)).toContain("Ще не перевірявся");
+
+      // Перевізник ще не знає номера: так і кажемо (раніше — «Статус не змінився» і «Ще не перевірявся» після перевірки).
       expect(await act(id, { intent: "refreshTracking", shipmentId }, "staff")).toEqual({
         ok: true,
-        message: "tracking.result.unchanged",
+        message: "tracking.result.notFound",
         tone: "info",
       });
       expect((await load(id)).shipments[0]?.lastTrackedAt).toBeInstanceOf(Date);
+      expect((await waybillRows()).find((r) => r.id === shipmentId)).toMatchObject({ trackingStatus: null, trackingChecked: true });
+      const unknownHtml = await render(id);
+      expect(unknownHtml).toContain("Перевізник ще не має даних");
+      expect(unknownHtml).not.toContain("Ще не перевірявся");
+
+      // Лише стан документа: словами й без технічного коду; передача лишається кнопкою.
+      carrier.snapshots.set(number, {
+        waybillNumber: number,
+        status: "created",
+        carrierStatusCode: "doc:Accepted",
+        carrierStatusText: null,
+        statusAt: null,
+        events: [],
+        source: "list",
+        basis: "document",
+      });
+      expect(await act(id, { intent: "refreshTracking", shipmentId })).toMatchObject({ ok: true, message: "tracking.result.updated", extra: [] });
+      const documentHtml = await render(id);
+      expect(documentHtml).toContain("Накладну перевірено й прийнято (стан документа, а не рух посилки)");
+      expect(documentHtml).toContain("Перевізник поки показує лише стан документа");
+      // Технічний код — лише в даних для гідратації, не на екрані.
+      expect(documentHtml.replace(/<script[\s\S]*?<\/script>/g, "")).not.toContain("doc:Accepted");
+      expect((await load(id)).shipments[0]).toMatchObject({ handedOverAt: null, handoverAvailable: true });
 
       carrier.snapshots.set(number, {
         waybillNumber: number,

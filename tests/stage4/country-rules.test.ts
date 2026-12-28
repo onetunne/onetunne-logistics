@@ -51,7 +51,7 @@ describe("updateCountryRule", () => {
     const before = await rule("DE");
     await expect(updateCountryRule(env.ctx(STAFF), "DE", await valueOf("DE"), before.version)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(resetCountryRuleToDefault(env.ctx(STAFF), "DE", before.version)).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(addCountryRule(env.ctx(STAFF), { countryCode: "IS", ...(await valueOf("DE")) })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(addCountryRule(env.ctx(STAFF), { countryCode: "NZ", ...(await valueOf("DE")) })).rejects.toBeInstanceOf(ForbiddenError);
     expect((await rule("DE")).version).toBe(before.version);
   });
 
@@ -175,15 +175,15 @@ describe("resetCountryRuleToDefault", () => {
 
   it("a stale version conflicts; a country without a default rule cannot be reset", async () => {
     await expect(resetCountryRuleToDefault(env.ctx(OWNER), "DE", 1)).rejects.toBeInstanceOf(ConflictError);
-    await addCountryRule(env.ctx(OWNER), { countryCode: "MC", ...(await valueOf("DK")), notes: "" });
-    await expect(resetCountryRuleToDefault(env.ctx(OWNER), "MC", 1)).rejects.toMatchObject({ code: "countryRules.error.noDefault" });
+    await addCountryRule(env.ctx(OWNER), { countryCode: "SM", ...(await valueOf("DK")), notes: "" });
+    await expect(resetCountryRuleToDefault(env.ctx(OWNER), "SM", 1)).rejects.toMatchObject({ code: "countryRules.error.noDefault" });
   });
 });
 
 describe("addCountryRule", () => {
   it("adds a new ISO code with names from Intl, version 1 and history", async () => {
     const res = await addCountryRule(env.ctx(OWNER), {
-      countryCode: " is ",
+      countryCode: " nz ",
       nameUk: "",
       nameEn: "",
       shippingEnabled: true,
@@ -195,15 +195,15 @@ describe("addCountryRule", () => {
       dutyPayer: "customer",
       notes: "",
     });
-    expect(res).toMatchObject({ ok: true, countryCode: "IS", version: 1 });
-    const added = await rule("IS");
-    expect(added).toMatchObject({ nameEn: "Iceland", postalCodePattern: "^\\d{4}$", version: 1, notes: null });
+    expect(res).toMatchObject({ ok: true, countryCode: "NZ", version: 1 });
+    const added = await rule("NZ");
+    expect(added).toMatchObject({ nameEn: "New Zealand", postalCodePattern: "^\\d{4}$", version: 1, notes: null });
     expect(added.nameUk.length).toBeGreaterThan(0);
     expect(isChangedFromDefault(added)).toBe(true);
-    const history = await listHistory(env.handle.db, "IS");
+    const history = await listHistory(env.handle.db, "NZ");
     expect(history.map((h) => [h.version, h.source])).toEqual([[1, "add"]]);
     const audits = await env.handle.db.select().from(auditLog).where(eq(auditLog.action, "country_rule.add"));
-    expect(audits.map((a) => a.entityId)).toContain("IS");
+    expect(audits.map((a) => a.entityId)).toContain("NZ");
   });
 
   it("validates the code (2 letters A–Z, not yet present) and the rule fields", async () => {
@@ -218,11 +218,11 @@ describe("addCountryRule", () => {
         fieldErrors: { countryCode: "countryRules.error.codeInvalid" },
       });
     }
-    expect(await addCountryRule(env.ctx(OWNER), { ...base, countryCode: "MT", postalCodePattern: "[" })).toMatchObject({
+    expect(await addCountryRule(env.ctx(OWNER), { ...base, countryCode: "TR", postalCodePattern: "[" })).toMatchObject({
       ok: false,
       fieldErrors: { postalCodePattern: "countryRules.error.patternInvalid" },
     });
-    expect(await getCountryRule(env.handle.db, "MT")).toBeNull();
+    expect(await getCountryRule(env.handle.db, "TR")).toBeNull();
   });
 
   it("an unknown region without names requires them", async () => {
@@ -233,11 +233,11 @@ describe("addCountryRule", () => {
   });
 
   it("history table has a unique (country, version) pair", async () => {
-    const rows = await env.handle.db.select().from(countryRulesHistory).where(eq(countryRulesHistory.countryCode, "IS"));
+    const rows = await env.handle.db.select().from(countryRulesHistory).where(eq(countryRulesHistory.countryCode, "NZ"));
     await expect(
-      env.handle.db.insert(countryRulesHistory).values({ countryCode: "IS", version: rows[0]!.version, value: {}, changedBy: "x" }),
+      env.handle.db.insert(countryRulesHistory).values({ countryCode: "NZ", version: rows[0]!.version, value: {}, changedBy: "x" }),
     ).rejects.toThrow();
-    const [row] = await env.handle.db.select().from(countryRules).where(eq(countryRules.countryCode, "IS"));
+    const [row] = await env.handle.db.select().from(countryRules).where(eq(countryRules.countryCode, "NZ"));
     expect(row?.version).toBe(1);
   });
 });
@@ -265,29 +265,29 @@ describe("markCountryRuleVerified", () => {
   });
 
   it("owner marks a default rule verified: marker removed, other note text kept, history and audit written", async () => {
-    const before = await rule("IE");
+    const before = await rule("LV");
     expect(needsVerification(before.notes)).toBe(true);
-    await expect(markCountryRuleVerified(env.ctx(STAFF), "IE", before.version)).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(markCountryRuleVerified(env.ctx(OWNER), "IE", before.version + 5)).rejects.toBeInstanceOf(ConflictError);
+    await expect(markCountryRuleVerified(env.ctx(STAFF), "LV", before.version)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(markCountryRuleVerified(env.ctx(OWNER), "LV", before.version + 5)).rejects.toBeInstanceOf(ConflictError);
 
-    const r = await markCountryRuleVerified(env.ctx(OWNER), "IE", before.version);
+    const r = await markCountryRuleVerified(env.ctx(OWNER), "LV", before.version);
     expect(r).toMatchObject({ ok: true, unchanged: false, changed: ["notes"], version: before.version + 1, revalidated: 0 });
-    const after = await rule("IE");
+    const after = await rule("LV");
     expect(needsVerification(after.notes)).toBe(false);
-    expect(after.notes).toBe("Eircode is optional; when given it must be a valid Eircode.");
+    expect(after.notes).toBe("Official format is LV-1234; the 4-digit form is also accepted.");
     expect(pickRuleValue({ ...after, notes: null })).toEqual(pickRuleValue({ ...before, notes: null }));
     // Перевірене типове правило — не «змінене».
     expect(isChangedFromDefault(after)).toBe(false);
 
-    const history = await listHistory(env.handle.db, "IE");
+    const history = await listHistory(env.handle.db, "LV");
     expect(history[0]).toMatchObject({ version: after.version, source: "verify", changedBy: OWNER.id });
     const [audit] = await env.handle.db
       .select()
       .from(auditLog)
-      .where(and(eq(auditLog.action, "country_rule.verified"), eq(auditLog.entityId, "IE")));
+      .where(and(eq(auditLog.action, "country_rule.verified"), eq(auditLog.entityId, "LV")));
     expect(audit?.details).toMatchObject({ fields: ["notes"], version: after.version });
 
     // Повтор — змін немає (позначки вже немає).
-    expect(await markCountryRuleVerified(env.ctx(OWNER), "IE", after.version)).toMatchObject({ ok: true, unchanged: true });
+    expect(await markCountryRuleVerified(env.ctx(OWNER), "LV", after.version)).toMatchObject({ ok: true, unchanged: true });
   });
 });

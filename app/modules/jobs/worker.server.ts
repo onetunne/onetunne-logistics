@@ -78,6 +78,9 @@ export interface RunJobsOptions {
   onJob?: (job: JobRow | null) => void;
 }
 
+/** Як часто лідер поновлює ланцюжки за розкладом (JobWorkerOptions.onEnsure). */
+export const ENSURE_CHAINS_EVERY_MS = 30 * 60_000;
+
 /**
  * Завдання, що виконується довше за це (мс), записується в журнал `job.long_running` (тип і хвилини; далі — раз на такий
  * самий проміжок). Діагностика зависання: поки завдання не завершилось, наступні в черзі чекають (аудит стабільності).
@@ -181,6 +184,12 @@ export interface JobWorkerOptions {
   now?: () => Date;
   /** Обов'язки нового лідера (планування ланцюжків); збій — повтор із затримкою 5 с … 5 хв (runtimeRetryDelayMs). */
   onLeadership?: () => Promise<void>;
+  /**
+   * Поновлення ланцюжків тим самим лідером, раз на ensureEveryMs після onLeadership: загублена ланка (завдання «не
+   * виконано» або видалене) повертається сама, а не після наступного перезапуску. Має бути ідемпотентним.
+   */
+  onEnsure?: () => Promise<void>;
+  ensureEveryMs?: number;
 }
 
 export interface WorkerShutdownResult {
@@ -234,6 +243,8 @@ class LeaderJobWorker implements JobWorker {
   private readonly limit: number;
   private readonly clock: () => Date;
   private readonly onLeadership?: () => Promise<void>;
+  private readonly onEnsure?: () => Promise<void>;
+  private readonly ensureEveryMs: number;
 
   private leader = false;
   private stopping = false;
@@ -243,6 +254,7 @@ class LeaderJobWorker implements JobWorker {
   private setupDone = false;
   private setupAttempts = 0;
   private setupRetryAtMs = 0;
+  private nextEnsureAtMs = 0;
   private nextReviveAtMs = 0;
   private waiting: string | null = null;
   private currentJobType: string | null = null;
@@ -274,6 +286,8 @@ class LeaderJobWorker implements JobWorker {
     this.limit = opts.limit ?? 20;
     this.clock = opts.now ?? (() => new Date());
     this.onLeadership = opts.onLeadership;
+    this.onEnsure = opts.onEnsure;
+    this.ensureEveryMs = opts.ensureEveryMs ?? ENSURE_CHAINS_EVERY_MS;
   }
 
   isLeader(): boolean {
@@ -375,6 +389,7 @@ class LeaderJobWorker implements JobWorker {
         await this.onLeadership?.();
         this.setupDone = true;
         this.setupAttempts = 0;
+        this.nextEnsureAtMs = this.clock().getTime() + this.ensureEveryMs;
       } catch (e) {
         // Завдання тим часом обробляються; повтор — не на кожному кроці (журнал без тексту помилки).
         this.setupAttempts++;
@@ -384,6 +399,15 @@ class LeaderJobWorker implements JobWorker {
       }
     }
     const nowMs = this.clock().getTime();
+    // Поки onLeadership не вдалося, ланцюжки поновлює його власний повтор (частіше).
+    if (this.onEnsure && this.setupDone && nowMs >= this.nextEnsureAtMs) {
+      this.nextEnsureAtMs = nowMs + this.ensureEveryMs;
+      try {
+        await this.onEnsure();
+      } catch (e) {
+        logger.error("job.ensure_failed", { workerId: this.workerId, ...runtimeErrorLogFields(e) });
+      }
+    }
     if (nowMs >= this.nextReviveAtMs) {
       this.nextReviveAtMs = nowMs + this.reviveEveryMs;
       try {
@@ -470,8 +494,8 @@ export function createJobWorker(db: Db, handlers: JobHandlers, opts: JobWorkerOp
 
 /**
  * Фоновий обробник у процесі сервера (опитування БД). Стан — у БД, тому перезапуск безпечний. Серед екземплярів сервера
- * завдання бере лише власник оренди `job-worker` (lease.server.ts): він же планує ланцюжки (onLeadership) і відроджує
- * завдання, які стара версія позначила dead через невідомий їй тип.
+ * завдання бере лише власник оренди `job-worker` (lease.server.ts): він же планує ланцюжки (onLeadership), поновлює їх
+ * (onEnsure) і відроджує завдання, які стара версія позначила dead через невідомий їй тип.
  */
 export function startJobWorker(db: Db, handlers: JobHandlers, opts: JobWorkerOptions = {}): JobWorker {
   const worker = createJobWorker(db, handlers, opts);

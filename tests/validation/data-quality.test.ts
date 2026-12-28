@@ -85,7 +85,7 @@ describe("baseline", () => {
 describe("regions dataset", () => {
   it("covers every default country that requires a region", () => {
     const required = DEFAULT_COUNTRY_RULES.filter((r) => r.provinceRequired).map((r) => r.countryCode);
-    expect(required.sort()).toEqual(["AU", "CA", "US"]);
+    expect(required.sort()).toEqual(["AU", "CA", "IE", "US"]);
     for (const c of required) expect(regionsOf(c), c).not.toBeNull();
   });
 
@@ -93,10 +93,11 @@ describe("regions dataset", () => {
     expect(REGIONS.US).toHaveLength(62); // 50 штатів + DC + 5 територій + 3 вільно асоційовані + 3 військові
     expect(REGIONS.CA).toHaveLength(13);
     expect(REGIONS.AU).toHaveLength(8);
+    expect(REGIONS.IE).toHaveLength(26);
     for (const [country, list] of Object.entries(REGIONS)) {
       const codes = list.map((r) => r.code);
       expect(new Set(codes).size, country).toBe(codes.length);
-      for (const code of codes) expect(code, `${country}:${code}`).toMatch(/^[A-Z]{2,3}$/);
+      for (const code of codes) expect(code, `${country}:${code}`).toMatch(country === "IE" ? /^[A-Z]{1,2}$/ : /^[A-Z]{2,3}$/);
       const names = list.flatMap((r) => [r.name, ...(r.aliases ?? [])].map(regionNameKey));
       expect(new Set(names).size, country).toBe(names.length);
     }
@@ -415,18 +416,47 @@ describe("address lines", () => {
     const r = run({ address1: "Musterstraße" });
     expect(r.issues).toEqual([{ code: "ADDRESS_NO_HOUSE_NUMBER", severity: "warning", field: "shipping.address1", params: {}, suggestion: null }]);
     expect(r.blocking).toBe(false);
-    expect(run({ address1: "Musterstraße", address2: "Wohnung 3" }).issues).toEqual([]);
     expect(run({ address1: "Musterstraße 1a" }).issues).toEqual([]);
   });
 
-  it("house number warning is skipped where addresses without numbers are common", () => {
-    expect(run({ countryCode: "IE", city: "Dublin", postalCode: null, address1: "Main Street", phone: "+353 85 123 4567" }).issues).toEqual([]);
+  it("the number is there, but the house and the flat cannot be told apart → warning ADDRESS_BUILDING_UNCLEAR, never both", () => {
+    const unclear = { code: "ADDRESS_BUILDING_UNCLEAR", severity: "warning", field: "shipping.address1", params: {}, suggestion: null };
+    // Те саме розділення, що й для накладної: Nova Post відмовила б, а перевірка раніше казала «усе гаразд».
+    for (const over of [
+      { address1: "Musterstraße 12 3" },
+      { address1: "Musterstraße Whg 3" },
+      { address1: "Haus 5, Musterstraße" },
+      { address1: "Musterstraße Whg, № 12" },
+      // Число лише в другому рядку: номера будинку для перевізника немає.
+      { address1: "Musterstraße", address2: "Wohnung 3" },
+      { address1: "Musterstraße", address2: "12" },
+    ]) {
+      const r = run(over);
+      expect({ over, issues: r.issues, blocking: r.blocking }).toEqual({ over, issues: [unclear], blocking: false });
+    }
+    // Після виправлення попередження немає; квартира, поверх, назва будинку — не сумнів.
+    for (const address1 of ["Musterstraße 12, Whg 3", "Musterstraße 12, 3. OG links", "Whg. 3, Musterstraße 12", "Musterstraße \u206012", "Am Haus, № 12"]) {
+      expect({ address1, issues: run({ address1 }).issues }).toEqual({ address1, issues: [] });
+    }
+  });
+
+  it("a house with a name instead of a number (GB): the carrier accepts the name, the person still sees «no house number»", () => {
+    const gb = { countryCode: "GB", city: "London", postalCode: "SW1A 1AA", phone: "+447400123456" };
+    for (const address1 of ["Rose Cottage, Mill Lane", "Rose Cottage"]) expect({ address1, codes: codes(run({ ...gb, address1 }).issues) }).toEqual({ address1, codes: ["ADDRESS_NO_HOUSE_NUMBER"] });
+    expect(run({ ...gb, address1: "Flat 3, 12 High Street" }).issues).toEqual([]);
+    expect(codes(run({ ...gb, address1: "3 Oak House, 12 High Street" }).issues)).toEqual(["ADDRESS_BUILDING_UNCLEAR"]);
+  });
+
+  it("house number warning is skipped where addresses without numbers are common; the carrier still needs a number or a name", () => {
+    const ie = { countryCode: "IE", city: "Dublin", province: "D", postalCode: "D02 X285", phone: "+353 85 123 4567" };
+    expect(codes(run({ ...ie, address1: "Main Street" }).issues)).toEqual(["ADDRESS_BUILDING_UNCLEAR"]);
+    expect(run({ ...ie, address1: "Rose Cottage, Main Street" }).issues).toEqual([]);
     expect(run({ countryCode: "AE", city: "Dubai", postalCode: null, address1: "Example Tower", phone: "+971 50 123 4567" }).issues).toEqual([]);
     expect(run({ countryCode: "HK", city: "Hong Kong", postalCode: null, address1: "Example Building", phone: "+85251234567" }).issues).toEqual([]);
   });
 
   it("fields over the carrier limits → error with {field, max}", () => {
-    expect(run({ address1: `Musterstraße 1 ${"x".repeat(85)}` }).issues).toEqual([]); // ровно 100
+    expect(run({ address1: `${"x".repeat(85)} Musterstraße 1` }).issues).toEqual([]); // рівно 100
     const r = run({
       address1: `Musterstraße 1 ${"x".repeat(86)}`,
       address2: "y".repeat(101),
@@ -444,9 +474,9 @@ describe("address lines", () => {
     expect(find(postal.issues, "ADDRESS_FIELD_TOO_LONG")).toMatchObject({ field: "shipping.postalCode", params: { field: "postalCode", max: 10 } });
     expect(codes(postal.issues)).toContain("POSTAL_CODE_INVALID");
     // Символи, а не байти: 100 літер з діакритикою — у межах ліміту.
-    expect(run({ address1: `Straße 1 ${"ü".repeat(91)}` }).issues).toEqual([]);
+    expect(run({ address1: `${"ü".repeat(92)}straße 1` }).issues).toEqual([]);
     // Довжина — після обрізання пробілів (автовиправлення).
-    expect(run({ address1: `  Musterstraße 1 ${"x".repeat(85)}   ` }).issues).toEqual([]);
+    expect(run({ address1: `  ${"x".repeat(85)} Musterstraße 1   ` }).issues).toEqual([]);
   });
 
   it("city equal to address line 1, or line 2 equal to line 1 → warnings (case-insensitive)", () => {

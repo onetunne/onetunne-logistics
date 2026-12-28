@@ -4,7 +4,9 @@ import type { CountryRule } from "./types";
  * Нормалізація поштового індексу.
  *
  * Дозволено лише зміну регістру, пробілів і розташування дефіса.
- * Цифри й літери індексу ніколи не додаються, не видаляються і не замінюються.
+ * Цифри й літери індексу ніколи не додаються, не видаляються і не замінюються. Єдиний виняток — позначка країни ПЕРЕД
+ * індексом («D-10115», «CZ-110 00»: Shopify приймає такі індекси в Checkout): вона не частина індексу й прибирається лише
+ * тоді, коли решта повністю відповідає формату тієї самої країни.
  */
 
 export interface PostalNormalization {
@@ -43,6 +45,21 @@ const REFORMATTERS: Readonly<Record<string, Reformatter>> = {
   SK: digits5As3Space2,
   BR: (s) => (/^\d{8}$/.test(s) ? insertAt(s, 5, "-") : null),
 };
+
+/**
+ * Літери, які покупці пишуть перед індексом, крім коду ISO2: переліки — zip_regex Shopify «worldwide» 4.0.2
+ * (data/regions/<CC>.yml, правила адрес Shopify Checkout).
+ */
+const COUNTRY_MARKS: Readonly<Record<string, readonly string[]>> = {
+  DE: ["D"], FR: ["F"], IT: ["I"], ES: ["E"], BE: ["B"], AT: ["A"], PT: ["P"], EE: ["EST"], HU: ["H"], SI: ["SLO"],
+  LU: ["L"], NO: ["N"], LI: ["FL"], RS: ["SRB"], BA: ["BIH"],
+};
+
+/** «D-10115» → «10115»; позначки країни немає → null. */
+function withoutCountryMark(value: string, countryCode: string): string | null {
+  const mark = [countryCode, ...(COUNTRY_MARKS[countryCode] ?? [])].find((m) => value.startsWith(m) && /^[ -]?\d/.test(value.slice(m.length)));
+  return mark ? value.slice(mark.length).replace(/^[ -]/, "") : null;
+}
 
 const patternCache = new Map<string, RegExp | null>();
 const PATTERN_CACHE_LIMIT = 500;
@@ -93,13 +110,18 @@ export function normalizePostalCode(raw: string, rule: CountryRule | undefined):
   let value = base;
 
   const pattern = rule?.postalCodePattern ? compilePostalPattern(rule.postalCodePattern) : null;
-  const reformat = rule ? REFORMATTERS[rule.countryCode.trim().toUpperCase()] : undefined;
-  if (pattern && reformat && base.length <= MAX_POSTAL_LENGTH && !pattern.test(base)) {
-    const candidate = reformat(skeleton(base));
-    // Застосовуємо лише якщо результат повністю відповідає шаблону і символи індексу ті самі.
-    if (candidate !== null && pattern.test(candidate) && isFormatOnlyPostalChange(base, candidate)) {
-      value = candidate;
-    }
+  if (rule && pattern && base.length <= MAX_POSTAL_LENGTH && !pattern.test(base)) {
+    const country = rule.countryCode.trim().toUpperCase();
+    const reformat = REFORMATTERS[country];
+    /** Індекс у форматі країни: як є або переформатований; інакше null. */
+    const fitted = (code: string): string | null => {
+      if (pattern.test(code)) return code;
+      const candidate = reformat?.(skeleton(code)) ?? null;
+      // Застосовуємо лише якщо результат повністю відповідає шаблону і символи індексу ті самі.
+      return candidate !== null && pattern.test(candidate) && isFormatOnlyPostalChange(code, candidate) ? candidate : null;
+    };
+    const unmarked = withoutCountryMark(base, country);
+    value = fitted(base) ?? (unmarked === null ? null : fitted(unmarked)) ?? base;
   }
 
   return { value, changed: value !== raw };

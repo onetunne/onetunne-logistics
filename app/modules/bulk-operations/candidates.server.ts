@@ -3,9 +3,10 @@
  * що перевіряє сервіс елемента (docs/stage7-design.md §7.1), — у тому самому порядку, щоб «готові» на перегляді
  * збігалися з тим, що зробить сервіс:
  * - waybills.create — createWaybill: активна накладна → перевізник (немає / не вміє створювати) → статус
- *   awaiting_review → неперенесені позиції Shopify → виконано в Shopify → дані відправника → перевірка даних
- *   (validateOrder — ті самі правила країн і параметри; лише однозначні автовиправлення не блокують: createWaybill
- *   застосує їх і повторить, execute.server.ts);
+ *   awaiting_review → неперенесені позиції Shopify → виконано в Shopify → накладна, зроблена поза застосунком (база й
+ *   збережений стан кабінету, без мережі; справжній кабінет createWaybill читає сам) → дані відправника → перевірка
+ *   даних (validateOrder — ті самі правила країн і параметри; лише однозначні автовиправлення не блокують:
+ *   createWaybill застосує їх і повторить, execute.server.ts);
  * - orders.revalidate — validateOrderById: статус VALIDATABLE_STATUSES, без активної накладної;
  * - orders.resync — requestShopifyResync: демо → джерело Shopify → встановлений магазин;
  * - shipments.refresh_tracking — refreshShipmentTracking: активна накладна created з номером, перевізник відстежує,
@@ -28,12 +29,13 @@ import { VALIDATABLE_STATUSES, validationOptions } from "~/modules/orders/workfl
 import { PACKING_QUEUE_STATUSES } from "~/modules/packing/constants";
 import { effectiveVariant } from "~/modules/products/customs-overrides";
 import { getSettings } from "~/modules/settings/settings.server";
+import { externalBlock, externalWaybillChecks, savedCabinet, type ExternalWaybillCheck } from "~/modules/shipments/external-waybills.server";
 import { missingShipperFields } from "~/modules/shipments/waybill.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import { FINAL_TRACKING_STATUSES, trackable } from "~/modules/tracking/tracking.server";
 import { validateOrder } from "~/modules/validation";
 import type { ServiceContext } from "~/server/types";
-import type { BulkBlockCode } from "./codes";
+import { waybillBlockCode, type BulkBlockCode } from "./codes";
 import { loadTrackingOutage } from "~/modules/monitoring/tracking-outage.server";
 import { allOf, bulkFilterConditions, filterHasExplicitScope, TRACKING_DELAY_KINDS } from "./filter.server";
 
@@ -225,7 +227,6 @@ export async function computeBulkCandidates(
       const carrier = ctx.carriers.getDefault();
       const settings = await getSettings(ctx.db);
       const missingShipper = missingShipperFields(settings).length > 0;
-      // Передумови createWaybill у тому самому порядку; null — дійшло до перевірки даних (потрібні позиції).
       const precheck = (o: OrderRow): BulkBlockCode | null => {
         if (o.status === "cancelled") return "blocked.status";
         if (active.has(o.id)) return "blocked.waybill_active";
@@ -234,10 +235,19 @@ export async function computeBulkCandidates(
         if (o.status !== "awaiting_review") return "blocked.status";
         if (shopifyLinesPending(o)) return "blocked.shopify_lines_pending";
         if (isOrderFulfilledInShopify(o)) return "blocked.fulfilled_in_shopify";
-        if (missingShipper) return "blocked.shipper_incomplete";
         return null;
       };
-      const codes = considered.map((o) => ({ o, code: precheck(o) }));
+      // Накладні, зроблені поза застосунком, — одним читанням для всіх замовлень, що дійшли до цієї перевірки.
+      const open = considered.filter((o) => precheck(o) === null);
+      const external =
+        open.length > 0 ? await externalWaybillChecks(ctx.db, open, await savedCabinet(ctx), ctx.now()) : new Map<string, ExternalWaybillCheck>();
+      const externalCode = (o: OrderRow): BulkBlockCode | null => {
+        const check = external.get(o.id);
+        const outside = check ? externalBlock(check) : null;
+        return outside ? waybillBlockCode(outside.reason) : null;
+      };
+      // Передумови createWaybill у тому самому порядку; null — дійшло до перевірки даних (потрібні позиції).
+      const codes = considered.map((o) => ({ o, code: precheck(o) ?? externalCode(o) ?? (missingShipper ? ("blocked.shipper_incomplete" as const) : null) }));
       const checks = await validateMany(ctx.db, codes.flatMap((c) => (c.code === null ? [c.o] : [])));
       for (const { o, code } of codes) {
         if (code) block(o, code);

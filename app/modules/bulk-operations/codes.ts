@@ -17,6 +17,9 @@ export const BULK_BLOCK_CODES = [
   "blocked.status",
   "blocked.shopify_lines_pending",
   "blocked.fulfilled_in_shopify",
+  "blocked.external_waybill_exists",
+  "blocked.possible_external_waybill",
+  "blocked.duplicate_check_unavailable",
   "blocked.automation_paused",
   "blocked.shipper_incomplete",
   "blocked.validation",
@@ -86,6 +89,9 @@ const WAYBILL_BLOCK_CODES: Readonly<Record<BlockedReason, BulkBlockCode>> = {
   shopify_lines_pending: "blocked.shopify_lines_pending",
   fulfilled_in_shopify: "blocked.fulfilled_in_shopify",
   substitute_data: "blocked.substitute_data",
+  external_waybill_exists: "blocked.external_waybill_exists",
+  possible_external_waybill: "blocked.possible_external_waybill",
+  duplicate_check_unavailable: "blocked.duplicate_check_unavailable",
 };
 
 export function waybillBlockCode(reason: BlockedReason): BulkBlockCode {

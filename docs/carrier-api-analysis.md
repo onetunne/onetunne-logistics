@@ -70,3 +70,32 @@
 - Тести: `tests/stage3/nova-post-division.test.ts`, `tests/stage3/sender-division.test.ts`,
   `tests/stage3/waybill-preflight.test.ts`, `tests/pages/settings-division.test.ts`, `tests/pages/order-preflight.test.ts`
   (fetch підмінено; на справжньому API Nova Post НЕ перевірено).
+
+## Відстеження накладних з України (перевірено за документацією 2026-12-28)
+Що каже документація (`methods/shipments/tracking-shipment.md`, `methods/shipments.md`):
+- `GET /shipments/tracking` (FullTracking) і `GET /shipments/tracking/history` (BasicTracking) описано лише для адрес
+  `api-stage.novapost.com` / `api.novapost.com` і для номерів «4 літери + 10 цифр» (`^[A-Z]{4}\d{10}$`). Для адреси
+  `api.novaposhta.ua/v.1.0`, з якою працює ключ українського кабінету, цих методів у документації немає.
+- Накладні українського кабінету мають 14 цифр. Документація згадує такі номери лише в `PUT` / `DELETE /shipments`.
+- `404 Shipments not found` у цих методах означає «не знайдено жодного з номерів», а не помилку запиту.
+- `GET /shipments` (список накладних свого кабінету) повертає `status` документа, `deletedAt` і `onlineTracking`
+  (`tracking_status_code`, `tracking_update_date`). `Accepted` — «Reviewed and accepted, the document is ready for the next
+  steps», `Issued` — «completed and ready for shipping»: це стан ДОКУМЕНТА, передачі посилки він не доводить.
+
+Як працює застосунок (`nova-post/tracking-sources.ts`, `tracking-fallback.server.ts`; лише GET):
+1. Методи за якістю: `full` → `full_world` → `history` → `history_world` → `list` (`_world` — api.novapost.com тим самим
+   ключем). Який метод знає накладні магазину, такий і запам'ятовується для цього формату номерів
+   (`state.nova_post_tracking`); поки він працює — один запит на 20 номерів. Раз на добу перевіряється, чи не запрацював
+   кращий.
+2. Збій (429, 5xx, мережа, незрозуміла відповідь) ніколи не стає «номер невідомий».
+3. Передачу перевізнику доводить лише код руху посилки. Якщо Nova Post віддає тільки стан документа, він показується
+   словами, а «Передано перевізнику» лишається за людиною.
+4. Який саме метод відповідає для накладних магазину, видно після оновлення: «Налаштування» → «Nova Poshta та
+   перевізники» → «Звірка з вашими накладними» → «Відстеження». Із середовища розробки справжній API недоступний.
+
+## Хто платить мито — довідник Nova Post
+`GET /dictionary/customs-fees/{код країни}` → `customsFeesActive` (чи може платити відправник), `minDeclaredCost`,
+`maxDeclaredCost` (межі вартості). Застосунок раз на добу перечитує відповіді для країн магазину
+(`customs/customs-fees.server.ts`); рішення для накладної — `decideCustomsPayer` (`nova-post/customs-fees.ts`): DDP власника
+діє там, де Nova Post це підтримує; понад межу або в країні без такої послуги мито сплачує одержувач, і про це видно в
+«Перевірці перед створенням».

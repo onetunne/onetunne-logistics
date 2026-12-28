@@ -23,6 +23,8 @@ export const ISSUE_CODES = [
   "ADDRESS_MISSING",
   "ADDRESS_LINE1_EMPTY_LINE2_FILLED",
   "ADDRESS_NO_HOUSE_NUMBER",
+  /** З рядка адреси 1 не видно однозначно вулиці й номера будинку (customs/address-parts.ts) — Nova Post вимагає їх окремо. */
+  "ADDRESS_BUILDING_UNCLEAR",
   "ADDRESS_FIELD_TOO_LONG",
   "ADDRESS_DUPLICATED_FIELDS",
   "CITY_CONTAINS_POSTAL_CODE",
@@ -161,6 +163,11 @@ export interface OrderValidationInput {
   email: string | null;
   contactPhone: string | null;
   shipping: AddressInput;
+  /**
+   * Зважена вручну вага посилки, г (orders.parcel_weight_grams). Якщо відправляється рівно одна позиція, це і є вага цієї
+   * позиції — вага в картці товару тоді не потрібна. null / не передано — посилку не зважували.
+   */
+  parcelWeightGrams?: number | null;
   items: LineItemInput[];
 }
 

@@ -278,7 +278,8 @@ describe("with NBU rates (production context)", () => {
     expect(await act({ intent: "nbuFetch" })).toMatchObject({ ok: false, error: "finance.error.nbuDisabled" });
     expect(await act({ intent: "nbuBackfill", currency: "EUR", from: "2026-01-01", to: "2026-02-01" })).toMatchObject({ ok: false, error: "finance.error.nbuDisabled" });
     expect(await act({ intent: "nbuToggle", enabled: "true", reason: "Дозволено" })).toMatchObject({ ok: true, message: "financeFx.result.nbuOn" });
-    expect(await act({ intent: "nbuFetch" })).toMatchObject({ ok: true, message: "financeFx.result.fetchQueued" });
+    // Увімкнення одразу ставить перше отримання; кнопка не дублює його.
+    expect(await act({ intent: "nbuFetch" })).toMatchObject({ ok: true, tone: "info", message: "financeFx.result.fetchAlreadyQueued" });
     expect(await act({ intent: "nbuBackfill", currency: "EUR", from: "2025-06-01", to: "2026-02-01" })).toMatchObject({ ok: true, params: { windows: 1, queued: 1 } });
     html = text(await renderPage(route() as never, "/demo/finance/rates", OWNER));
     expect(html).toContain("Запити до НБУ дозволено.");

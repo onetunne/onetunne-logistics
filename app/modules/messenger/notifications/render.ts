@@ -15,13 +15,10 @@ import type { Locale } from "~/i18n/types";
 import { formatIsoDate, formatMoney, formatNumber } from "~/lib/format";
 import type { ReportData } from "~/modules/finance/core/contracts";
 import { formatFinanceReportText } from "~/modules/finance-reports/report-text";
-import { FINANCE_JOB } from "~/modules/finance/jobs";
-import { INVENTORY_SYNC_JOB } from "~/modules/inventory-sync/jobs";
 import { DELAY_THRESHOLD_HOURS } from "~/modules/commands/limits";
-import { JOB } from "~/modules/shopify-sync/jobs";
+import { jobTypeKey } from "~/modules/jobs/labels";
 import { encodeRoute, isRouteArg, NS, VERBS } from "../callbacks";
 import type { OutboxKind } from "../constants";
-import { MESSENGER_JOB } from "../jobs";
 import { bold, esc } from "../render";
 import type { OutButton } from "../types";
 import type {
@@ -90,20 +87,10 @@ function countryText(code: string | null, locale: Locale): string {
   return code ? localizeCountry(code, locale) : "—";
 }
 
-/** Тип фонового завдання → назва зі сторінки «Синхронізація Shopify» (shopify.jobs.type.*); невідомий — сам код. */
-const JOB_LABEL_REGISTRIES: ReadonlyArray<readonly [string, Readonly<Record<string, string>>]> = [
-  ["", JOB],
-  ["inventory.", INVENTORY_SYNC_JOB],
-  ["finance.", FINANCE_JOB],
-  ["messenger.", MESSENGER_JOB],
-];
-
+/** Тип фонового завдання → назва зі сторінки «Синхронізація Shopify» (спільний реєстр jobs/labels.ts); невідомий — сам код. */
 export function jobLabel(type: string, t: TFunction): string {
-  for (const [prefix, registry] of JOB_LABEL_REGISTRIES) {
-    const key = Object.entries(registry).find(([, value]) => value === type)?.[0];
-    if (key && hasKey(`shopify.jobs.type.${prefix}${key}`)) return t(`shopify.jobs.type.${prefix}${key}`);
-  }
-  return type;
+  const key = jobTypeKey(type);
+  return key && hasKey(`shopify.jobs.type.${key}`) ? t(`shopify.jobs.type.${key}`) : type;
 }
 
 /** Заголовок: одна подія — однина; кілька — множина з кількістю. */

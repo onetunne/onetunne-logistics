@@ -4,7 +4,8 @@
  * - w:m — меню: «Створити всі доступні» (orders.bulk + waybills.create), «Стан масових операцій», «Інвойси / Етикетки
  *   черги пакування» (packing.perform), «Без накладної» (→ o:wait); стан перевізника (створення вимкнено — пояснення).
  * - w:new — одна накладна: сухий прогін (активна накладна, перевізник, дані відправника, computeBulkCandidates
- *   orders.revalidate + waybills.create) → тверда причина без кнопки підтвердження АБО підтвердження waybill.create.
+ *   orders.revalidate + waybills.create, накладна, зроблена поза застосунком) → тверда причина без кнопки підтвердження
+ *   АБО підтвердження waybill.create. Дозволити другу накладну можна лише на сторінці замовлення (власник).
  * - w:all — previewBulkOperation(waybills.create) → готові (перші 30 номерів), не ввійдуть за причинами → одне
  *   підтвердження bulk.waybills → confirmBulkOperation; w:bulk — стан операції (у демо — частина обробки «насосом»).
  *   Оплачені, заблоковані статусом (не перевірені), — кнопка «🔍 Перевірити оплачені (N)» → w:all:chk (аргумент того
@@ -28,6 +29,7 @@ import { pumpDemoOperation } from "~/modules/bulk-operations/demo-pump.server";
 import { getBulkOperationStatus } from "~/modules/bulk-operations/status.server";
 import type { BulkFilter } from "~/modules/commands/catalog";
 import { availableDocumentKinds } from "~/modules/shipments/documents.server";
+import { externalBlock, externalWaybillCheck, savedCabinet } from "~/modules/shipments/external-waybills.server";
 import { isReissuable } from "~/modules/shipments/reissue.server";
 import type { BlockedReason } from "~/modules/shipments/waybill.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
@@ -76,6 +78,9 @@ const BLOCKED_REASONS: ReadonlySet<string> = new Set<BlockedReason | "waybill_ac
   "shopify_lines_pending",
   "fulfilled_in_shopify",
   "substitute_data",
+  "external_waybill_exists",
+  "possible_external_waybill",
+  "duplicate_check_unavailable",
   "waybill_active",
 ]);
 
@@ -123,12 +128,12 @@ async function waybillsHome(req: BotRequest): Promise<BotReply> {
 // ---------------------------------------------------------------------------------------------------------------
 
 /** Текст причини за кодом сухого прогону (blocked.<причина>) — текст createWaybill або підпис коду масових операцій. */
-function codeReason(req: BotRequest, code: string | null): string {
+function codeReason(req: BotRequest, code: string | null, params?: Record<string, string>): string {
   const t = req.t;
   if (!code) return t("bot.waybills.blocked.validation");
   const reason = code.startsWith("blocked.") ? code.slice("blocked.".length) : code;
   return BLOCKED_REASONS.has(reason)
-    ? blockedReasonText(t, req.locale, req.actor, reason as BlockedReason | "waybill_active")
+    ? blockedReasonText(t, req.locale, req.actor, reason as BlockedReason | "waybill_active", params)
     : bulkCodeLabel(t, code);
 }
 
@@ -137,8 +142,11 @@ interface HardBlock {
   buttons: OutButton[][];
 }
 
-/** Тверда причина, з якої накладну зараз не створити (без кнопки підтвердження); null — можна підтверджувати. */
-function hardBlock(req: BotRequest, d: WaybillDryRun): HardBlock | null {
+/**
+ * Тверда причина, з якої накладну зараз не створити (без кнопки підтвердження); null — можна підтверджувати.
+ * external — накладна цього замовлення, зроблена поза застосунком (номери замасковано).
+ */
+function hardBlock(req: BotRequest, d: WaybillDryRun, external: ReturnType<typeof externalBlock>): HardBlock | null {
   const t = req.t;
   const o = d.order;
   const back = [[cardButton(t, o.id)]];
@@ -171,7 +179,7 @@ function hardBlock(req: BotRequest, d: WaybillDryRun): HardBlock | null {
   ];
   if (o.status === "awaiting_review") {
     if (d.create.ready) return null;
-    return { text: codeReason(req, d.create.code), buttons: d.create.code === "blocked.validation" ? fix : back };
+    return { text: codeReason(req, d.create.code, external?.params), buttons: d.create.code === "blocked.validation" ? fix : back };
   }
   if (VALIDATE_BEFORE_WAYBILL.includes(o.status)) {
     if (!can(req.actor, "orders.edit")) return { text: t("bot.waybills.block.needsCheck"), buttons: back };
@@ -180,6 +188,7 @@ function hardBlock(req: BotRequest, d: WaybillDryRun): HardBlock | null {
     if (d.carrierRejected) return { text: t("bot.waybills.block.carrierRejected"), buttons: fix };
     if (shopifyLinesPending(o)) return { text: blockedReasonText(t, req.locale, req.actor, "shopify_lines_pending"), buttons: back };
     if (isOrderFulfilledInShopify(o)) return { text: blockedReasonText(t, req.locale, req.actor, "fulfilled_in_shopify"), buttons: back };
+    if (external) return { text: blockedReasonText(t, req.locale, req.actor, external.reason, external.params), buttons: back };
     return null;
   }
   return { text: blockedReasonText(t, req.locale, req.actor, "status", { status: o.status }), buttons: back };
@@ -195,7 +204,8 @@ async function createOne(req: BotRequest, args: readonly string[]): Promise<BotR
   const o = d.order;
   const head = t("bot.waybills.new.title", { number: o.orderNumber });
   const status = kv(t("bot.orders.card.status"), statusLabel(t, o.status));
-  const blocked = hardBlock(req, d);
+  const external = externalBlock(await externalWaybillCheck(req.ctx.db, o, await savedCabinet(req.ctx), req.ctx.now()));
+  const blocked = hardBlock(req, d, external);
   if (blocked) return respond(req, card(head, [status, esc(blocked.text)]), blocked.buttons, note("w.new", "refused", orderTarget(o.id)));
   const lines = [
     status,

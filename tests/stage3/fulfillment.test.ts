@@ -1,11 +1,13 @@
 /**
  * Етап 3: передача трек-номера в Shopify (fulfillmentCreate) — імітація Admin API.
  * Перевіряє: лише після фактичної передачі; ідемпотентність (звірка за трек-номером); групування за локацією;
- * notifyCustomer з налаштувань (за замовчуванням false); відмова Shopify → без повторів → проблема.
+ * notifyCustomer з налаштувань (за замовчуванням false); відмова Shopify → без повторів → проблема; замовлення на
+ * утриманні → завдання чекає в черзі (кожні 6 год, до 14 днів), а не гине.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { issues, orderLineItems, orders, shipments } from "~/db/schema";
+import { issues, jobs, orderLineItems, orders, shipments } from "~/db/schema";
+import { SYSTEM_ACTOR } from "~/domain/permissions";
 import { createCarrierRegistry } from "~/integrations/carriers";
 import { ShopifyApiError, type AdminGraphql } from "~/integrations/shopify/admin-client.server";
 import {
@@ -14,7 +16,12 @@ import {
   type GqlFulfillmentOrder,
   type GqlOrderFulfillmentState,
 } from "~/integrations/shopify/fulfillment-graphql";
+import { QueueingShopifyGateway } from "~/integrations/shopify/queueing-gateway.server";
+import { retryDeadJobs } from "~/modules/jobs/queue.server";
+import { runJobsOnce } from "~/modules/jobs/worker.server";
 import { fulfillableGroups, fulfillShipment, reportFulfillmentFailure, trackingInfoFor } from "~/modules/shopify-sync/fulfillment.server";
+import { createSyncHandlers } from "~/modules/shopify-sync/handlers.server";
+import { JOB } from "~/modules/shopify-sync/jobs";
 import { updateSetting } from "~/modules/settings/settings.server";
 import type { CarrierAdapter } from "~/integrations/carriers/types";
 import { createTestEnv, OWNER, type TestEnv } from "../helpers";
@@ -206,12 +213,24 @@ describe("fulfillShipment", () => {
     });
   });
 
-  it("on hold → retryable error; already fulfilled elsewhere → recorded without creating", async () => {
-    const held = await shipmentFor(true);
-    const { admin: a1 } = fakeAdmin(stateWith(held.gid, [fo("50", { status: "ON_HOLD", supportedActions: [{ action: "RELEASE_HOLD" }] })]));
-    await expect(fulfillShipment(env.handle.db, a1, carriers, { shopifyOrderId: held.gid, shipmentId: held.shipmentId })).rejects.toMatchObject({
-      retryable: true,
-    });
+  it("on hold or scheduled → deferred, nothing created or recorded", async () => {
+    for (const [i, status] of (["ON_HOLD", "SCHEDULED"] as const).entries()) {
+      const held = await shipmentFor(true);
+      const { admin, calls } = fakeAdmin(stateWith(held.gid, [fo(`50${i}`, { status, supportedActions: [{ action: "RELEASE_HOLD" }] })]));
+      expect(await fulfillShipment(env.handle.db, admin, carriers, { shopifyOrderId: held.gid, shipmentId: held.shipmentId }), status).toBe("deferred");
+      expect(calls.some((c) => c.query.includes("OtFulfillmentCreate"))).toBe(false);
+      const [row] = await env.handle.db.select().from(shipments).where(eq(shipments.id, held.shipmentId));
+      expect(row!.shopifyFulfilledAt).toBeNull();
+    }
+  });
+
+  it("on hold with nothing left to fulfil is not waited for; already fulfilled elsewhere → recorded without creating", async () => {
+    const empty = await shipmentFor(true);
+    const { admin: a1, calls: c1 } = fakeAdmin(
+      stateWith(empty.gid, [fo("50", { status: "ON_HOLD", supportedActions: [{ action: "RELEASE_HOLD" }], lineItems: { nodes: [{ id: "x", remainingQuantity: 0 }] } })]),
+    );
+    expect(await fulfillShipment(env.handle.db, a1, carriers, { shopifyOrderId: empty.gid, shipmentId: empty.shipmentId })).toBe("already_fulfilled_in_shopify");
+    expect(c1.some((c) => c.query.includes("OtFulfillmentCreate"))).toBe(false);
     const done = await shipmentFor(true);
     const { admin: a2, calls } = fakeAdmin(stateWith(done.gid, [fo("51", { status: "CLOSED", supportedActions: [] })]));
     expect(await fulfillShipment(env.handle.db, a2, carriers, { shopifyOrderId: done.gid, shipmentId: done.shipmentId })).toBe(
@@ -381,5 +400,122 @@ describe("fulfillShipment — partial progress and visibility", () => {
         trackingUrlTemplate: "",
       });
     }
+  });
+});
+
+describe("fulfillment order on hold: the job waits in the queue instead of dying", () => {
+  const HOUR = 60 * 60 * 1000;
+  const DAY = 24 * HOUR;
+  const SHOP = "ot-fictional-test.myshopify.com";
+  const HELD = { status: "ON_HOLD", supportedActions: [{ action: "RELEASE_HOLD" }] } satisfies Partial<GqlFulfillmentOrder>;
+  const release = (node: GqlFulfillmentOrder) => Object.assign(node, { status: "OPEN", supportedActions: [{ action: "CREATE_FULFILLMENT" }] });
+  const creates = (calls: { query: string; variables?: Record<string, unknown> }[]) => calls.filter((c) => c.query.includes("OtFulfillmentCreate"));
+
+  /** Справжня черга й справжній обробник; час — керований: tick(мс) виконує все, що настало за цей час. */
+  function worker(admin: AdminGraphql) {
+    let at = Date.now();
+    const now = () => new Date(at);
+    const all = createSyncHandlers({ db: env.handle.db, serviceContext: () => ({ ...env.ctx(SYSTEM_ACTOR), carriers, now }), admin: async () => admin });
+    const handlers = { [JOB.fulfillShipment]: all[JOB.fulfillShipment]! };
+    return async (ms = 0): Promise<number> => {
+      at += ms;
+      return runJobsOnce(env.handle.db, handlers, { workerId: "w-hold", now });
+    };
+  }
+  const request = (s: { gid: string; shipmentId: string }) =>
+    new QueueingShopifyGateway(env.handle.db, async () => SHOP).requestFulfillment({ shopifyOrderId: s.gid, shipmentId: s.shipmentId });
+  const jobsOf = (shipmentId: string) => env.handle.db.select().from(jobs).where(eq(jobs.dedupeKey, `fulfill:${shipmentId}`));
+  const shipmentRow = async (id: string) => (await env.handle.db.select().from(shipments).where(eq(shipments.id, id)))[0]!;
+  const problems = (orderId: string) =>
+    env.handle.db.select().from(issues).where(and(eq(issues.orderId, orderId), eq(issues.code, "SHOPIFY_FULFILLMENT_FAILED")));
+
+  it("held for a day, then released → exactly one fulfillment, no problem, the customer is not notified", async () => {
+    const s = await shipmentFor(true);
+    const state = stateWith(s.gid, [fo("80", HELD)]);
+    const { admin, calls } = fakeAdmin(state);
+    const tick = worker(admin);
+    await request(s);
+
+    await tick(1000);
+    // Рідкі спроби: за добу — перша й ще чотири (кожні 6 год), а не кожні кілька хвилин.
+    for (let h = 0; h < 24; h++) await tick(HOUR);
+    expect(calls.filter((c) => c.query.includes("OtOrderFulfillmentState"))).toHaveLength(5);
+    expect(creates(calls)).toHaveLength(0);
+    expect((await jobsOf(s.shipmentId)).map((j) => j.status).sort()).toEqual(["queued", "succeeded", "succeeded", "succeeded", "succeeded", "succeeded"]);
+    expect(await problems(s.orderId)).toHaveLength(0);
+    // Страховий прохід чи повторна ручна передача, поки завдання чекає, другого завдання не створює.
+    await request(s);
+    expect((await jobsOf(s.shipmentId)).filter((j) => j.status === "queued")).toHaveLength(1);
+
+    release(state.order!.fulfillmentOrders.nodes[0]!);
+    await tick(6 * HOUR);
+    expect(creates(calls)).toHaveLength(1);
+    expect(creates(calls)[0]!.variables).toEqual({
+      fulfillment: {
+        lineItemsByFulfillmentOrder: [{ fulfillmentOrderId: "gid://shopify/FulfillmentOrder/80" }],
+        trackingInfo: { company: "Nova Post", number: s.number },
+        notifyCustomer: false,
+      },
+    });
+    expect((await shipmentRow(s.shipmentId)).shopifyFulfilledAt).not.toBeNull();
+
+    await request(s);
+    for (let d = 0; d < 3; d++) await tick(DAY);
+    expect(creates(calls)).toHaveLength(1);
+    expect(state.order!.fulfillments).toHaveLength(1);
+    expect((await jobsOf(s.shipmentId)).filter((j) => j.status !== "succeeded")).toHaveLength(0);
+    expect(await problems(s.orderId)).toHaveLength(0);
+  });
+
+  it("held longer than 14 days → one problem for a person; after the release «Repeat» passes the number and closes it", async () => {
+    const s = await shipmentFor(true);
+    const state = stateWith(s.gid, [fo("81", HELD)]);
+    const { admin, calls } = fakeAdmin(state);
+    const tick = worker(admin);
+    await request(s);
+
+    await tick(1000);
+    for (let h = 0; h < 13 * 24; h += 6) await tick(6 * HOUR);
+    expect(await problems(s.orderId)).toHaveLength(0);
+    for (let h = 0; h < 2 * 24; h += 6) await tick(6 * HOUR);
+    const [problem, ...more] = await problems(s.orderId);
+    expect(more).toHaveLength(0);
+    expect(problem).toMatchObject({ status: "open", shipmentId: s.shipmentId });
+    expect(String((problem!.params as { message?: unknown }).message)).toContain("on hold");
+    expect((await jobsOf(s.shipmentId)).filter((j) => j.status === "dead")).toHaveLength(1);
+    expect((await jobsOf(s.shipmentId)).filter((j) => j.status === "queued")).toHaveLength(0);
+    expect(creates(calls)).toHaveLength(0);
+
+    release(state.order!.fulfillmentOrders.nodes[0]!);
+    expect(await retryDeadJobs(env.handle.db)).toBe(1);
+    await tick(HOUR);
+    expect(creates(calls)).toHaveLength(1);
+    expect((await problems(s.orderId)).map((i) => [i.status, i.resolution])).toEqual([["resolved", "shopify_fulfilled"]]);
+  });
+
+  it("one location is on hold → the other gets the number at once, the held one after the release; no second fulfillment", async () => {
+    const s = await shipmentFor(true);
+    const state = stateWith(s.gid, [fo("82"), fo("83", { ...HELD, assignedLocation: { location: { id: "gid://shopify/Location/9" } } })]);
+    const { admin, calls } = fakeAdmin(state);
+    const tick = worker(admin);
+    const fulfilled = () =>
+      creates(calls).map((c) => (c.variables!.fulfillment as { lineItemsByFulfillmentOrder: { fulfillmentOrderId: string }[] }).lineItemsByFulfillmentOrder.map((x) => x.fulfillmentOrderId.split("/").pop()));
+    await request(s);
+
+    await tick(1000);
+    expect(fulfilled()).toEqual([["82"]]);
+    // Решта ще чекає — відправлення не вважається переданим у Shopify.
+    expect((await shipmentRow(s.shipmentId)).shopifyFulfilledAt).toBeNull();
+    for (let h = 0; h < 24; h += 6) await tick(6 * HOUR);
+    expect(fulfilled()).toEqual([["82"]]);
+
+    release(state.order!.fulfillmentOrders.nodes[1]!);
+    await tick(6 * HOUR);
+    await tick(DAY);
+    expect(fulfilled()).toEqual([["82"], ["83"]]);
+    const row = await shipmentRow(s.shipmentId);
+    expect(row.shopifyFulfilledAt).not.toBeNull();
+    expect(row.shopifyFulfillmentId).toBe(state.order!.fulfillments[0]!.id);
+    expect(await problems(s.orderId)).toHaveLength(0);
   });
 });

@@ -10,9 +10,10 @@ import { DomainError, NotFoundError } from "~/lib/errors";
 import { buildCommercialInvoice, withSentCustomsData, type CommercialInvoice, type SentCustomsData } from "~/modules/customs/invoice";
 import { loadLineItems, loadOrderRow } from "~/modules/orders/repository.server";
 import { getSettings } from "~/modules/settings/settings.server";
+import { NOVA_POST_CODE } from "~/integrations/carriers/nova-post/mapping";
 import { CARRIER_DOCUMENT_KINDS, type CarrierDocument, type CarrierDocumentKind } from "~/integrations/carriers/types";
 import type { ServiceContext } from "~/server/types";
-import { ACTIVE_SHIPMENT_STATUSES, CARRIER_TIMEOUT_MS, isManualLink } from "./waybill.server";
+import { ACTIVE_SHIPMENT_STATUSES, CARRIER_TIMEOUT_MS, dryRunShipmentRequest, isManualLink } from "./waybill.server";
 
 export function isCarrierDocumentKind(value: string): value is CarrierDocumentKind {
   return (CARRIER_DOCUMENT_KINDS as readonly string[]).includes(value);
@@ -55,6 +56,8 @@ export async function fetchCarrierDocument(
 /**
  * Комерційний інвойс застосунку (друк у браузері). Номер накладної — з активного відправлення, якщо є.
  * Якщо запит до перевізника вже надіслано — митні дані й дата з його знімка (друк = електронний інвойс перевізника).
+ * Накладної ще немає — умова поставки та, з якою вона буде створена: DDP власника там, де Nova Post дозволяє відправнику
+ * платити мито (withCustomsPayer), інакше надрукований заздалегідь інвойс суперечив би накладній.
  */
 export async function loadOrderInvoice(ctx: ServiceContext, orderId: string): Promise<CommercialInvoice> {
   requirePermission(ctx.actor, "orders.view");
@@ -72,5 +75,8 @@ export async function loadOrderInvoice(ctx: ServiceContext, orderId: string): Pr
     issuedAt: active?.createdAt ?? ctx.now(),
     waybillNumber: active?.status === "created" ? active.waybillNumber : null,
   });
-  return withSentCustomsData(invoice, (active?.requestSnapshot ?? null) as SentCustomsData | null);
+  if (active) return withSentCustomsData(invoice, (active.requestSnapshot ?? null) as SentCustomsData | null);
+  if (invoice.incoterm !== "DDP" || ctx.carriers.getDefault()?.code !== NOVA_POST_CODE) return invoice;
+  const planned = await dryRunShipmentRequest(ctx.db, order, items, settings, ctx.now(), { carrierCode: NOVA_POST_CODE, mode: ctx.mode });
+  return { ...invoice, incoterm: planned.customs?.incoterm ?? invoice.incoterm };
 }

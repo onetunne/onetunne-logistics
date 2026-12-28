@@ -13,13 +13,14 @@
  * - Повтори з експоненційною паузою; після maxAttempts — dead (видно на сторінці синхронізації).
  * - dedupeKey: серед завдань у стані queued не буває двох однакових.
  */
-import { and, desc, eq, gte, inArray, isNull, like, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, like, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
 import { jobs } from "~/db/schema";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
 import { logger } from "~/lib/logger.server";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { leaseHeldSql } from "./lease.server";
+import { isRecurringJob } from "./recurring";
 
 export type JobRow = typeof jobs.$inferSelect;
 /** Завдання обробника без пульсу (стара версія, тести з довільним workerId) вважається покинутим через 10 хв. */
@@ -138,6 +139,34 @@ export function backoffMs(attempts: number): number {
   return Math.min(BASE_BACKOFF_MS * 2 ** Math.max(0, attempts - 1), MAX_BACKOFF_MS);
 }
 
+/** За скільки часу рахуються попередні збої ланцюжка: з кожним пауза до повтору довша (backoffMs). */
+export const CHAIN_FAILURE_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Невдалий запуск завдання за розкладом (recurring.ts): наступний уже в черзі, але до нього може бути доба (каталог) чи
+ * 6 годин (звірка) — після короткого збою бази чекати стільки нема чого. Наступний запуск переноситься ближче — на
+ * звичайну паузу повтору (30 с … 1 год, за кількістю збоїв за останні години); ніколи не відкладається. Лише для
+ * ланцюжків: інші завдання з тим самим ключем відкладено навмисно (звірка позиції чекає синхронізації замовлення).
+ */
+async function pullChainForward(db: DbOrTx, dedupeKey: string, now: Date): Promise<void> {
+  const [row] = await db
+    .select({ failures: sql<number>`count(*)::int`.mapWith(Number) })
+    .from(jobs)
+    .where(
+      and(
+        eq(jobs.dedupeKey, dedupeKey),
+        eq(jobs.status, "failed"),
+        sql`starts_with(${jobs.lastError}, ${JOB_SUPERSEDED_ERROR_PREFIX})`,
+        gte(jobs.updatedAt, new Date(now.getTime() - CHAIN_FAILURE_WINDOW_MS)),
+      ),
+    );
+  const retryAt = new Date(now.getTime() + backoffMs(row?.failures ?? 1));
+  await db
+    .update(jobs)
+    .set({ runAt: retryAt, updatedAt: now })
+    .where(and(eq(jobs.dedupeKey, dedupeKey), eq(jobs.status, "queued"), gt(jobs.runAt, retryAt)));
+}
+
 /**
  * Невдала спроба. retryable=false або вичерпано спроби → dead.
  * Якщо поки завдання виконувалося, у черзі з'явилося нове з тим самим dedupeKey — це завдання
@@ -145,6 +174,7 @@ export function backoffMs(attempts: number): number {
  * JOB_SUPERSEDED_ERROR_PREFIX. Так завершуються збої ПЕРІОДИЧНИХ завдань (обробник спершу ставить наступний запуск):
  * детектор INTEGRATION_ERROR рахує їх за префіксом (інакше завдання, що щогодини падає, ніколи не дало б тривоги — аудит
  * стабільності перед запуском); інші failed (повтор «мертвих», відновлення копії, старі невідомі типи) — не збої.
+ * Наступний запуск ланцюжка тоді виконується раніше (pullChainForward).
  * "lost" — завдання вже не наше (його перехопив інший обробник): стан не змінено.
  */
 export async function failJob(
@@ -164,34 +194,45 @@ export async function failJob(
       .returning({ id: jobs.id });
     return rows.length > 0 ? "dead" : "lost";
   }
-  if (job.dedupeKey) {
+  const { dedupeKey } = job;
+  const supersede = async (key: string) => {
+    const rows = await db
+      .update(jobs)
+      .set({ status: "failed", lastError: `${JOB_SUPERSEDED_ERROR_PREFIX}${message}`.slice(0, 500), lockedAt: null, lockedBy: null, updatedAt: now })
+      .where(mine)
+      .returning({ id: jobs.id });
+    if (rows.length === 0) return "lost";
+    if (isRecurringJob(job.type)) await pullChainForward(db, key, now);
+    return "superseded";
+  };
+  if (dedupeKey) {
     const [dup] = await db
       .select({ id: jobs.id })
       .from(jobs)
-      .where(and(eq(jobs.dedupeKey, job.dedupeKey), eq(jobs.status, "queued")))
+      .where(and(eq(jobs.dedupeKey, dedupeKey), eq(jobs.status, "queued")))
       .limit(1);
-    if (dup) {
-      const rows = await db
-        .update(jobs)
-        .set({ status: "failed", lastError: `${JOB_SUPERSEDED_ERROR_PREFIX}${message}`.slice(0, 500), lockedAt: null, lockedBy: null, updatedAt: now })
-        .where(mine)
-        .returning({ id: jobs.id });
-      return rows.length > 0 ? "superseded" : "lost";
-    }
+    if (dup) return supersede(dedupeKey);
   }
-  const rows = await db
-    .update(jobs)
-    .set({
-      status: "queued",
-      lastError: message,
-      lockedAt: null,
-      lockedBy: null,
-      runAt: new Date(now.getTime() + backoffMs(job.attempts)),
-      updatedAt: now,
-    })
-    .where(mine)
-    .returning({ id: jobs.id });
-  return rows.length > 0 ? "retry" : "lost";
+  try {
+    const rows = await db
+      .update(jobs)
+      .set({
+        status: "queued",
+        lastError: message,
+        lockedAt: null,
+        lockedBy: null,
+        runAt: new Date(now.getTime() + backoffMs(job.attempts)),
+        updatedAt: now,
+      })
+      .where(mine)
+      .returning({ id: jobs.id });
+    return rows.length > 0 ? "retry" : "lost";
+  } catch (e) {
+    // Між перевіркою й поверненням у чергу з'явилося таке саме завдання (webhook) — роботу виконає воно. Без цього
+    // помилка залишала завдання «виконується», і воно запускалося ще раз аж через кілька хвилин.
+    if (!dedupeKey || !isUniqueViolation(e)) throw e;
+    return supersede(dedupeKey);
+  }
 }
 
 /** Повторити «мертві» завдання (кнопка на сторінці синхронізації). */
@@ -322,6 +363,13 @@ export async function reviveUnknownTypeJobs(
   return result;
 }
 
+/** Скільки завдань із помилками показує сторінка синхронізації. */
+export const JOB_PROBLEMS_LIMIT = 20;
+
+/**
+ * Лічильники черги й завдання з помилками для сторінки. Невиконані (dead) — завжди першими й окремим запитом: спільний
+ * перелік «найновіші» заповнювали звичайні завдання в черзі, і невиконаних власник не бачив.
+ */
 export async function jobStats(db: DbOrTx) {
   const rows = await db
     .select({ status: jobs.status, count: sql<number>`count(*)::int` })
@@ -329,11 +377,15 @@ export async function jobStats(db: DbOrTx) {
     .groupBy(jobs.status);
   const stats = { queued: 0, running: 0, succeeded: 0, failed: 0, dead: 0 };
   for (const r of rows) stats[r.status] = Number(r.count);
-  const problems = await db
-    .select({ id: jobs.id, type: jobs.type, status: jobs.status, attempts: jobs.attempts, lastError: jobs.lastError, updatedAt: jobs.updatedAt })
-    .from(jobs)
-    .where(inArray(jobs.status, ["dead", "queued"]))
-    .orderBy(desc(jobs.updatedAt))
-    .limit(20);
-  return { stats, problems: problems.filter((p) => p.status === "dead" || p.lastError) };
+  const newest = (where: SQL | undefined, limit: number) =>
+    db
+      .select({ id: jobs.id, type: jobs.type, status: jobs.status, attempts: jobs.attempts, lastError: jobs.lastError, updatedAt: jobs.updatedAt })
+      .from(jobs)
+      .where(where)
+      .orderBy(desc(jobs.updatedAt))
+      .limit(limit);
+  const dead = await newest(eq(jobs.status, "dead"), JOB_PROBLEMS_LIMIT);
+  const left = JOB_PROBLEMS_LIMIT - dead.length;
+  const retrying = left > 0 ? await newest(and(eq(jobs.status, "queued"), isNotNull(jobs.lastError)), left) : [];
+  return { stats, problems: [...dead, ...retrying] };
 }

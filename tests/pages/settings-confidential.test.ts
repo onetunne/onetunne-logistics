@@ -5,8 +5,11 @@ import { makeActor, type Actor } from "~/domain/permissions";
 import { createCarrierRegistry } from "~/integrations/carriers/registry";
 import type { CarrierAdapter, CarrierCapabilities } from "~/integrations/carriers/types";
 import { DemoShopifyGateway } from "~/integrations/shopify/types";
+import { REVIEW_STATE_FORMAT, type SavedWaybillReview } from "~/modules/carrier-review/review-state.server";
+import { writeAppState } from "~/modules/settings/app-state.server";
 import { loadSettings, updateSetting } from "~/modules/settings/settings.server";
 import type { RequestContext } from "~/server/types";
+import { goodOutcome } from "../carriers/nova-post-review-fixture";
 import { OWNER, openTestDatabase } from "../helpers";
 
 /**
@@ -209,5 +212,27 @@ describe("confidential settings are sent to the owner only", () => {
     }
     // Loader власника — блок звірки є у вкладці перевізників (рендер блоку — tests/carriers/nova-post-review-render).
     expect((await load(OWNER)).novaPost).not.toBeNull();
+  });
+
+  it("the saved waybill review comes with the page: to the owner without any action, to nobody else", async () => {
+    await seed(CONTRACT);
+    expect((await load(OWNER)).novaPostReview).toBeNull();
+    // Назва відправника й невдала остання спроба — частина збереженого результату.
+    const last = goodOutcome();
+    last.review.legalSender = { name: "ФОП Кабінет Тест", waybills: 80 };
+    const saved: SavedWaybillReview = { last, failure: { at: "2026-12-28T15:30:00.000Z", status: 503, error: "unavailable: Nova Post service unavailable" } };
+    await writeAppState(handle.db, { key: "state.nova_post_review", format: REVIEW_STATE_FORMAT, shop: null }, saved, { now: new Date(), actorId: OWNER.id });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      expect((await load(OWNER)).novaPostReview).toEqual(saved);
+      for (const tab of ["carriers", "all", "sender"]) {
+        const data = await load(MANAGER, tab);
+        expect(data.novaPostReview, tab).toBeNull();
+        expect(JSON.stringify(data), tab).not.toContain("ФОП Кабінет Тест");
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

@@ -5,6 +5,7 @@ import {
   gtinOf,
   invoiceNumberFor,
   kyivDate,
+  materialLocalOf,
   shopifyVariantNumber,
   toCustomsDeclaration,
   toCustomsItems,
@@ -87,6 +88,12 @@ describe("commercial invoice", () => {
     const items = toCustomsItems(inv);
     expect(items[0]).toMatchObject({ description: "Scooter mirror", descriptionLocal: "Дзеркало для самоката", weightGrams: 120, quantity: 3, material: "Plastic" });
     expect(items[1]).toMatchObject({ hsCode: "", countryOfOrigin: "", weightGrams: 0 });
+  });
+
+  it("material in Ukrainian: only exact pairs from accepted waybills; anything else stays without a translation", () => {
+    expect(materialLocalOf("Steel")).toBe("сталь");
+    expect(materialLocalOf(" plastic,  Metal, rubber ")).toBe("пластик, метал, гума");
+    for (const m of ["Stainless steel", "plastic", "сталь", "", null]) expect(materialLocalOf(m), String(m)).toBeNull();
   });
 
   it("helpers", () => {

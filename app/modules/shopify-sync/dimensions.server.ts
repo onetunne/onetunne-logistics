@@ -24,6 +24,7 @@ import { dimensionsMappingConfigured } from "~/modules/settings/schema";
 import { getSetting } from "~/modules/settings/settings.server";
 import { looksLikeDimensionDefinition, resolveDimensions } from "./dimensions";
 import { JOB } from "./jobs";
+import { customsDataChanged, queueOrderRevalidation } from "./product-revalidation.server";
 
 export interface DimensionsProgress {
   scanned: number;
@@ -84,22 +85,20 @@ export async function syncDimensionsPage(
       if (r.kind === "missing") progress.missing++;
       continue;
     }
-    const [row] = await db
-      .select({ id: productVariants.id, l: productVariants.lengthMm, w: productVariants.widthMm, h: productVariants.heightMm })
-      .from(productVariants)
-      .where(eq(productVariants.shopifyVariantId, node.id));
+    const [row] = await db.select().from(productVariants).where(eq(productVariants.shopifyVariantId, node.id));
     if (!row) {
       progress.unknownVariant++;
       continue;
     }
-    if (row.l === r.lengthMm && row.w === r.widthMm && row.h === r.heightMm) {
+    if (row.lengthMm === r.lengthMm && row.widthMm === r.widthMm && row.heightMm === r.heightMm) {
       progress.unchanged++;
       continue;
     }
-    await db
-      .update(productVariants)
-      .set({ lengthMm: r.lengthMm, widthMm: r.widthMm, heightMm: r.heightMm, updatedAt: new Date() })
-      .where(eq(productVariants.id, row.id));
+    const dims = { lengthMm: r.lengthMm, widthMm: r.widthMm, heightMm: r.heightMm };
+    await db.transaction(async (tx) => {
+      await tx.update(productVariants).set({ ...dims, updatedAt: new Date() }).where(eq(productVariants.id, row.id));
+      if (customsDataChanged(row, { ...row, ...dims })) await queueOrderRevalidation(tx, node.product.id, true);
+    });
     progress.updated++;
   }
   const { hasNextPage, endCursor } = data.productVariants.pageInfo;

@@ -21,7 +21,7 @@ export interface PrefillBox {
 }
 
 export interface ParcelPrefill {
-  /** Розрахункова вага (товари + тара) або null, якщо ваги товарів невідомі. */
+  /** Розрахункова вага (товари + тара) або null, якщо невідома вага товарів чи вибраної коробки. */
   weightGrams: number | null;
   /** Внутрішні габарити коробки або null (без коробки / коробка без габаритів). */
   dimsMm: Dims | null;
@@ -39,13 +39,22 @@ export interface ParcelFormEnv {
 export const NO_BOX = "none";
 
 export function parcelPrefill(box: Pick<PrefillBox, "innerDimsMm" | "tareWeightGrams"> | null, goodsWeightGrams: number, defaultTareGrams: number): ParcelPrefill {
-  const tare = box ? (box.tareWeightGrams ?? 0) : defaultTareGrams;
-  return { weightGrams: goodsWeightGrams > 0 ? goodsWeightGrams + tare : null, dimsMm: box?.innerDimsMm ?? null };
+  // Вага вибраної коробки невідома — розрахунку немає: «товари + 0 г за коробку» показало б вагу, якої посилка точно не має.
+  const tare = box ? box.tareWeightGrams : defaultTareGrams;
+  return { weightGrams: goodsWeightGrams > 0 && tare !== null ? goodsWeightGrams + tare : null, dimsMm: box?.innerDimsMm ?? null };
 }
 
+const selectedBox = (env: ParcelFormEnv, boxId: string | null): PrefillBox | null =>
+  boxId && boxId !== NO_BOX ? (env.boxes.find((b) => b.id === boxId) ?? null) : null;
+
 export function prefillForBox(env: ParcelFormEnv, boxId: string | null): ParcelPrefill {
-  const box = boxId && boxId !== NO_BOX ? (env.boxes.find((b) => b.id === boxId) ?? null) : null;
-  return parcelPrefill(box, env.goodsWeightGrams, env.defaultTareGrams);
+  return parcelPrefill(selectedBox(env, boxId), env.goodsWeightGrams, env.defaultTareGrams);
+}
+
+/** Вага самих товарів для підказки «зважте посилку», коли вага вибраної коробки невідома (розрахунку немає); інакше null. */
+export function goodsWithoutBoxGrams(env: ParcelFormEnv, boxId: string | null): number | null {
+  const box = selectedBox(env, boxId);
+  return box && box.tareWeightGrams === null && env.goodsWeightGrams > 0 ? env.goodsWeightGrams : null;
 }
 
 // ---------------------------------------------------------------------------

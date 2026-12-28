@@ -105,7 +105,15 @@ function connectionPage<T>(all: readonly T[], first: unknown, after: unknown) {
 }
 
 /** Імітація Admin GraphQL: відповідає за назвою операції, записує виклики. */
-export function fakeAdmin(store: { orders: Map<string, GqlOrder>; products: Map<string, GqlProduct>; collections?: Map<string, FakeCollection> }) {
+export function fakeAdmin(store: {
+  orders: Map<string, GqlOrder>;
+  products: Map<string, GqlProduct>;
+  collections?: Map<string, FakeCollection>;
+  /** Магазин у відповіді OtShopOverview. */
+  shop?: { domain?: string; timeZone?: string; scopes?: string[] };
+  /** Найбільше замовлень на сторінці OtOrdersIndex (менше за запитане — щоб перевірити перегортання). */
+  ordersIndexPage?: number;
+}) {
   const collectionsOf = (productGid: string) =>
     [...(store.collections?.values() ?? [])].filter((c) => c.products.includes(productGid)).map((c) => c.collection);
   const calls: Array<{ op: string; variables?: Record<string, unknown> }> = [];
@@ -139,6 +147,34 @@ export function fakeAdmin(store: { orders: Map<string, GqlOrder>; products: Map<
         const start = variables?.after ? Number(variables.after) : 0;
         const page = all.slice(start, start + 2);
         data = { orders: { nodes: page, pageInfo: { hasNextPage: start + 2 < all.length, endCursor: String(start + 2) } } };
+        break;
+      }
+      // Перелік замовлень (store-graphql.ts): лише створені від межі, від найновіших.
+      case "OtOrdersIndex": {
+        const from = /^created_at:>='([^']+)'$/.exec(String(variables?.query))?.[1];
+        if (!from) throw new Error(`unexpected orders query ${String(variables?.query)}`);
+        const list = [...store.orders.values()]
+          .filter((o) => Date.parse(o.createdAt) >= Date.parse(from))
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        data = { orders: connectionPage(list, Math.min(Number(variables?.first), store.ordersIndexPage ?? Infinity), variables?.after) };
+        break;
+      }
+      case "OtShopOverview": {
+        const exact = (count: number) => ({ count, precision: "EXACT" });
+        data = {
+          shop: {
+            name: "Main",
+            myshopifyDomain: store.shop?.domain ?? "fake.myshopify.com",
+            currencyCode: "EUR",
+            ianaTimezone: store.shop?.timeZone ?? "Europe/Kyiv",
+            primaryDomain: { host: "example.com" },
+          },
+          products: exact(store.products.size),
+          variants: exact([...store.products.values()].reduce((s, p) => s + p.variants.nodes.length, 0)),
+          currentAppInstallation: {
+            accessScopes: (store.shop?.scopes ?? ["write_orders", "read_products", "read_inventory", "read_all_orders"]).map((handle) => ({ handle })),
+          },
+        };
         break;
       }
       case "OtInventoryItem":

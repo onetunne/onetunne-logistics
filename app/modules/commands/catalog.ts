@@ -122,7 +122,7 @@ export const orderNumberInput = z
   .max(32)
   .regex(/^#?[A-Za-z0-9-]+$/, "invalid order number")
   .describe('Order number, e.g. "#1850".');
-const orderNumberOut = z.string().regex(/^#?[A-Za-z0-9-]{1,32}$/);
+const orderNumberOut = z.string().regex(/^#?[A-Za-z0-9-]{1,32}(?: \(\d{4,20}\))?$/);
 
 /** "1850" → "#1850"; інші форми без змін (те саме правило, що в modules/assistant і finance-reports). */
 export function normalizeOrderNumber(value: string): string {

@@ -63,14 +63,9 @@ export const DEFAULT_COUNTRY_RULES: DefaultCountryRule[] = [
   rule("DK", { nameEn: "Denmark", nameUk: "Данія", pattern: "^\\d{4}$", example: "1050" }),
   rule("FI", { nameEn: "Finland", nameUk: "Фінляндія", pattern: "^\\d{5}$", example: "00100" }),
   rule("PT", { nameEn: "Portugal", nameUk: "Португалія", pattern: "^\\d{4}-\\d{3}$", example: "1000-001" }),
-  rule("IE", {
-    nameEn: "Ireland",
-    nameUk: "Ірландія",
-    pattern: IE_EIRCODE,
-    example: "D02 X285",
-    postalCodeRequired: false,
-    notes: `${VERIFY} Eircode is optional; when given it must be a valid Eircode.`,
-  }),
+  // Eircode і графство обов'язкові: без них Nova Post не приймає адресу в Ірландії (create-shipments: postCode — без номера
+  // відділення одержувача; region — «when the sender or recipient country is the USA, Ireland, or Canada»).
+  rule("IE", { nameEn: "Ireland", nameUk: "Ірландія", pattern: IE_EIRCODE, example: "D02 X285", provinceRequired: true }),
   rule("LT", {
     nameEn: "Lithuania",
     nameUk: "Литва",
@@ -93,6 +88,19 @@ export const DEFAULT_COUNTRY_RULES: DefaultCountryRule[] = [
   rule("HR", { nameEn: "Croatia", nameUk: "Хорватія", pattern: "^\\d{5}$", example: "10000" }),
   rule("SI", { nameEn: "Slovenia", nameUk: "Словенія", pattern: "^\\d{4}$", example: "1000" }),
   rule("LU", { nameEn: "Luxembourg", nameUk: "Люксембург", pattern: "^(?:L-)?\\d{4}$", example: "L-1009" }),
+  // Країни, у які магазин уже отримує замовлення, та Мальта (ЄС): формат індексу — Google Address Data Service (дані пакета
+  // google-i18n-address 3.1.1, звірено 2026-12-28). Префікс країни (MD-, FL-) — лише якщо покупець його вказав.
+  rule("CY", { nameEn: "Cyprus", nameUk: "Кіпр", pattern: "^\\d{4}$", example: "2008" }),
+  rule("MT", { nameEn: "Malta", nameUk: "Мальта", pattern: "^[A-Z]{3} ?\\d{2,4}$", example: "VCT 1753" }),
+  rule("MC", { nameEn: "Monaco", nameUk: "Монако", pattern: "^980\\d{2}$", example: "98000" }),
+  rule("LI", { nameEn: "Liechtenstein", nameUk: "Ліхтенштейн", pattern: "^(?:FL-)?(?:948[5-9]|949[0-8])$", example: "9490" }),
+  rule("IS", { nameEn: "Iceland", nameUk: "Ісландія", pattern: "^\\d{3}$", example: "101" }),
+  rule("RS", { nameEn: "Serbia", nameUk: "Сербія", pattern: "^\\d{5,6}$", example: "11000" }),
+  rule("BA", { nameEn: "Bosnia and Herzegovina", nameUk: "Боснія і Герцеговина", pattern: "^\\d{5}$", example: "71000" }),
+  rule("MD", { nameEn: "Moldova", nameUk: "Молдова", pattern: "^(?:MD-?)?\\d{4}$", example: "MD-2012" }),
+  // Shopify приймає в Checkout і шестизначний індекс.
+  rule("GE", { nameEn: "Georgia", nameUk: "Грузія", pattern: "^\\d{4}(?:\\d{2})?$", example: "0101" }),
+  rule("CL", { nameEn: "Chile", nameUk: "Чилі", pattern: "^\\d{3}-?\\d{4}$", example: "8340457" }),
   rule("GB", { nameEn: "United Kingdom", nameUk: "Велика Британія", pattern: GB_POSTCODE, example: "SW1A 1AA" }),
   rule("CH", { nameEn: "Switzerland", nameUk: "Швейцарія", pattern: "^[1-9]\\d{3}$", example: "8001" }),
   rule("NO", { nameEn: "Norway", nameUk: "Норвегія", pattern: "^\\d{4}$", example: "0150" }),
@@ -161,3 +169,12 @@ export const DEFAULT_COUNTRY_RULES: DefaultCountryRule[] = [
     notes: "Shipping prohibited.",
   }),
 ];
+
+/**
+ * Попередні типові значення правил, які ми виправили. Рядок бази, який людина не змінювала, автоматичне заповнення оновлює
+ * до нинішнього типового правила (confirmDefaultCountryRules): без цього переліку старе значення виглядало б як зміна власника.
+ */
+export const PREVIOUS_DEFAULT_RULES: Readonly<Record<string, readonly Partial<DefaultCountryRule>[]>> = {
+  // До 28.12.2026 Eircode і графство вважалися необов'язковими.
+  IE: [{ postalCodeRequired: false, provinceRequired: false, notes: `${VERIFY} Eircode is optional; when given it must be a valid Eircode.` }],
+};

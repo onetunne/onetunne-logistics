@@ -45,7 +45,8 @@ import { requirePermission } from "~/domain/permissions";
 import { ConflictError, DomainError, NotFoundError } from "~/lib/errors";
 import { redact } from "~/lib/logger.server";
 import { writeAudit } from "~/modules/audit/audit.server";
-import { loadLineItems, loadOrderRow, type LineItemWithVariant, type OrderRow, type ShipmentRow } from "~/modules/orders/repository.server";
+import { loadLineItems, loadOrderRow, toValidationInput, type LineItemWithVariant, type OrderRow, type ShipmentRow } from "~/modules/orders/repository.server";
+import { validateOrderInTx } from "~/modules/orders/workflow.server";
 import { BOX_KINDS } from "~/modules/packaging/box-selection";
 import { consumeMaterialsForPacking, materialsPlanKey, planPackingMaterials, type ConsumeMaterialsResult } from "~/modules/packaging/consumption.server";
 import { manualWeightUse, minPlausibleManualWeight, parcelGoodsWeightGrams, type ParcelWeightCheck } from "~/modules/packaging/parcel";
@@ -53,10 +54,12 @@ import {
   PARCEL_WEIGHT_VERIFIED_REASON,
   isParcelWeightOwnerVerified,
   loadParcelWeightCheck,
+  planParcelBox,
   selectBoxForOrder,
 } from "~/modules/packaging/parcel.server";
 import { ACTIVE_SHIPMENT_STATUSES, findActiveShipment } from "~/modules/shipments/waybill.server";
 import { enqueueOrderResync, shopifyLinesPending, type ResyncQueueResult } from "~/modules/shopify-sync/pending-lines.server";
+import { isKnownWeight } from "~/modules/validation";
 import { addPackingEvent, ORDER_CANCELLED_AFTER_PACKING, toChecklistLines } from "./lifecycle.server";
 import type { ServiceContext } from "~/server/types";
 import {
@@ -646,9 +649,28 @@ const PARCEL_FIELDS = [
 export type ParsedParcelInput = z.infer<typeof parcelInputSchema>;
 
 /**
+ * Вагу посилки записали або прибрали, а єдина позиція замовлення не має ваги товару — її замінює саме ця вага
+ * (validation/products.ts → lineWeighedAsParcel). Тож дані замовлення перевіряються знову одразу: замовлення, яке чекало
+ * лише на зважування, стає готовим до накладної, а без ваги — знову потребує виправлення. Лише вже перевірене замовлення до
+ * накладної (нове «Оплачено» перевіряє людина або createWaybill); кілька позицій чи товар із вагою від ваги посилки не
+ * залежать. Відмову перевізника (CARRIER_REJECTED) зважування не закриває — тому trigger «automation», а не «after_edit».
+ * Рядок замовлення вже заблоковано — нових блокувань немає. Повертає поточну версію замовлення.
+ */
+async function revalidateWeighedOrder(tx: Tx, ctx: ServiceContext, order: OrderRow, version: number): Promise<number> {
+  if (order.lastValidatedAt === null || !(PRE_WAYBILL_PARCEL_STATUSES as readonly OrderStatus[]).includes(order.status)) return version;
+  const { items } = toValidationInput({ order, items: await loadLineItems(tx, order.id) });
+  if (items.length !== 1 || !items[0]!.variant || isKnownWeight(items[0]!.variant.weightGrams)) return version;
+  if (await findActiveShipment(tx, order.id)) return version;
+  await validateOrderInTx(tx, ctx, order.id, "automation");
+  return (await loadOrderRow(tx, order.id)).version;
+}
+
+/**
  * Ручне коригування посилки на рівні замовлення (orders.parcel_*: коробка, вага, габарити) з історією order_changes
  * (поля parcel.*, джерело manual) і журналом order.parcel_updated. Викликати під блокуванням рядка замовлення.
  * currentBoxId — уже вибрана коробка (її можна лишити навіть неактивною); нова — лише активна box | mailer.
+ * Змінилася вага або замовлення з уже збереженою вагою досі потребує виправлення (його зважили раніше, ніж перевіряли за цим
+ * правилом) — за потреби повторна перевірка даних (revalidateWeighedOrder); version — версія ПІСЛЯ неї.
  */
 export async function applyOrderParcel(
   tx: Tx,
@@ -695,6 +717,8 @@ export async function applyOrderParcel(
       stage: meta.stage,
     });
   }
+  const weighedBefore = order.status === "needs_correction" && order.parcelWeightGrams !== null;
+  if (patch.parcelWeightGrams !== undefined || weighedBefore) version = await revalidateWeighedOrder(tx, ctx, order, version);
   return { changes: changes.map((c) => c.field), patch, version };
 }
 
@@ -768,6 +792,34 @@ export async function saveOrderParcel(ctx: ServiceContext, orderId: string, inpu
     const r = await applyOrderParcel(tx, ctx, order, v, { packingId: null, currentBoxId: order.parcelBoxMaterialId, stage: "before_waybill" });
     return { changed: r.changes, version: r.version, weightCheck: await loadParcelWeightCheck(tx, { ...order, ...r.patch }) };
   });
+}
+
+/**
+ * Посилку не зважено, а без її ваги накладну потім не створять: вага коробки, яку отримає накладна, невідома («лише справжні
+ * дані», shipments/real-data.ts) або єдиний товар не має ваги (validation/products.ts). Лише підказка під час пакування до
+ * накладної — вирішує createWaybill. Демо-замовлення обслуговує тестовий перевізник: вага коробки йому не потрібна.
+ */
+export async function parcelWeightNeeded(db: DbOrTx, order: OrderRow, packing: PackingRow | null, items: LineItemWithVariant[]): Promise<boolean> {
+  if (packing?.parcelWeightGrams ?? order.parcelWeightGrams) return false;
+  const lines = toValidationInput({ order, items }).items;
+  if (lines.length === 1 && lines[0]!.variant && !isKnownWeight(lines[0]!.variant.weightGrams)) return true;
+  if (order.source === "demo") return false;
+  const dims =
+    dimsOf(packing?.parcelLengthMm, packing?.parcelWidthMm, packing?.parcelHeightMm) ??
+    dimsOf(order.parcelLengthMm, order.parcelWidthMm, order.parcelHeightMm);
+  // Та сама коробка, яку візьме накладна: вибрана в пакуванні або точно підібрана за габаритами товарів.
+  const { box } = await planParcelBox(
+    db,
+    {
+      id: order.id,
+      parcelBoxMaterialId: packing ? packing.boxMaterialId : order.parcelBoxMaterialId,
+      parcelLengthMm: dims?.[0] ?? null,
+      parcelWidthMm: dims?.[1] ?? null,
+      parcelHeightMm: dims?.[2] ?? null,
+    },
+    items,
+  );
+  return box === null || box.tareWeightGrams === null;
 }
 
 export type ConfirmParcelWeightResult =

@@ -17,7 +17,7 @@ import { isReissuable, reissueWaybill } from "~/modules/shipments/reissue.server
 import { cancelWaybill, createWaybill, linkWaybillManually } from "~/modules/shipments/waybill.server";
 import type { ServiceContext } from "~/server/types";
 import { createTestEnv, OWNER, STAFF, type TestEnv } from "../helpers";
-import { giveRealWaybillData } from "../helpers/real-waybill-data";
+import { giveRealWaybillData, readCabinet } from "../helpers/real-waybill-data";
 
 class StubCarrier implements CarrierAdapter {
   readonly code = "stub4";
@@ -346,6 +346,8 @@ describe("reissueWaybill: blocked steps", () => {
     await giveRealWaybillData(env, id);
     const linked = await linkWaybillManually(stubCtx, id, "MAN-4000001");
     if (linked.kind !== "created") throw new Error(linked.kind);
+    // Кабінет прочитано ПІСЛЯ прив'язки, і старої накладної там немає (людина її скасувала) — нова не буде другою.
+    await readCabinet(stubCtx);
     stub.cancelCalls = [];
     const r = await reissueWaybill(stubCtx, linked.shipment.id);
     expect(r.kind).toBe("reissued");

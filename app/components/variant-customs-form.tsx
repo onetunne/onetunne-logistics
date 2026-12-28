@@ -101,6 +101,8 @@ export function VariantCustomsForm({
       <Form method="post" key={formKey}>
         <input type="hidden" name="intent" value="updateVariant" />
         <input type="hidden" name="variantId" value={variant.id} />
+        {/* Значення, з якими форму показано: поля, яких людина не чіпала, не перезаписуються. */}
+        <input type="hidden" name="shown" value={formKey} />
         <Stack gap={3}>
           <Text variant="body-sm" tone="subdued">
             {t(isDemo ? "products.form.help.demo" : "products.form.help.production")}

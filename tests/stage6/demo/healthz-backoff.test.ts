@@ -43,10 +43,14 @@ import { loader } from "~/routes/healthz";
 const g = globalThis as unknown as { __otDemoRuntimeInit?: unknown; __otProdRuntimeInit?: unknown };
 const T0 = new Date("2026-12-02T10:00:00Z").getTime();
 
-/** Відповідь без позначки екземпляра (етап 8: `instance` — окремий тест нижче). */
+/**
+ * Відповідь без позначки екземпляра (етап 8: `instance` — окремий тест нижче) і без фонової роботи: тут вона завжди null
+ * (демо, збій бази, база-заглушка без транзакцій) і на стан не впливає; решта — tests/ops/healthz-background.test.ts.
+ */
 async function poll(): Promise<{ status: number; body: unknown }> {
   const res = await loader();
-  const { instance: _instance, ...body } = (await res.json()) as Record<string, unknown>;
+  const { instance: _instance, background, ...body } = (await res.json()) as Record<string, unknown>;
+  expect(background).toBeNull();
   return { status: res.status, body };
 }
 

@@ -3,7 +3,7 @@
  * Webhook лише ставить завдання в чергу; завдання завжди перечитує свіжі дані через GraphQL Admin API,
  * тож порядок і повтори подій не призводять до неузгодженості.
  */
-import { and, desc, eq, inArray, isNotNull, isNull, like, ne, notInArray, notLike, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, like, lt, ne, notInArray, notLike, or, sql } from "drizzle-orm";
 import type { Db, DbOrTx, Tx } from "~/db/client.server";
 import { issues, jobs, orderChanges, orderLineItems, orders, productVariants, products, shipments, shopInstallations } from "~/db/schema";
 import { isFulfilledInShopify, isShipped } from "~/domain/order-status";
@@ -58,6 +58,7 @@ import { logger } from "~/lib/logger.server";
 import { JOB, orderSyncDedupeKey } from "./jobs";
 import { startCollectionsSync } from "./collections.server";
 import { startDimensionsSync } from "./dimensions.server";
+import { customsDataChanged, queueOrderRevalidation } from "./product-revalidation.server";
 import { bindShopIfFirst, boundShop, isShopAllowed } from "./store-binding.server";
 
 export { JOB } from "./jobs";
@@ -82,6 +83,9 @@ const SHOPIFY_API_VERSION = "2026-10";
  * «неоднозначним» (безпечніше, ніж мовчки зарахувати сканування не того товару).
  * Сканування в пакуванні не вважає штрихкод видаленого варіанта «спільним» (catalogVariantLive у
  * modules/packing/packing.server.ts). Інші зміни варіанта (митні дані, габарити в застосунку) позначку не зачіпають.
+ *
+ * Митні дані, вага чи описи змінилися → у тій самій транзакції ставиться повторна перевірка відкритих замовлень із цим
+ * товаром (product-revalidation.server.ts).
  */
 export async function upsertProduct(
   db: DbOrTx,
@@ -110,7 +114,12 @@ export async function upsertProduct(
       const [row] = await tx.insert(products).values({ ...values, shopifyProductId: p.shopifyProductId }).returning({ id: products.id });
       productId = row!.id;
     }
+    const known = existing ? await tx.select().from(productVariants).where(eq(productVariants.productId, existing.id)) : [];
+    const before = new Map(known.map((v) => [v.shopifyVariantId, v]));
+    let customsChanged = false;
     for (const v of p.variants) {
+      const old = before.get(v.shopifyVariantId);
+      if (old && customsDataChanged(old, { ...old, ...v })) customsChanged = true;
       // inventorySyncedAt — час знімка залишку Shopify (opening.server.ts порівнює з ним дату замовлень).
       const data = {
         ...v,
@@ -143,6 +152,7 @@ export async function upsertProduct(
         .set({ removedAt: null, updatedAt: syncedAt })
         .where(and(eq(productVariants.productId, productId), isNotNull(productVariants.removedAt)));
     }
+    if (existing) await queueOrderRevalidation(tx, p.shopifyProductId, customsChanged);
     return "saved";
   });
 }
@@ -195,26 +205,64 @@ export async function markProductDeleted(db: DbOrTx, productGid: string) {
   await db.update(products).set({ status: "DELETED", updatedAt: new Date() }).where(eq(products.shopifyProductId, productGid));
 }
 
-/** Сторінка повної синхронізації товарів; наступна сторінка — окреме завдання (продовжується після перезапуску). */
-export async function syncProductsPage(db: Db, admin: AdminGraphql, shop: string, after: string | null, currency: string) {
+/** Товарів, яких не показав повний прохід, до перевірки за один раз; решта — після наступного проходу. */
+const ABSENT_PRODUCTS_PER_PASS = 100;
+
+/**
+ * Повний прохід завершено, а товару в ньому не було (webhook products/delete міг не дійти): окреме завдання запитує його
+ * в Shopify за id. Видаленим товар позначається лише після відповіді «такого товару немає» (syncProduct).
+ */
+async function queueAbsentProducts(db: Db, shop: string, passStartedAt: Date) {
+  const absent = await db
+    .select({ gid: products.shopifyProductId })
+    .from(products)
+    .where(and(isNotNull(products.shopifyProductId), or(isNull(products.status), ne(products.status, "DELETED")), lt(products.updatedAt, passStartedAt)))
+    .orderBy(asc(products.updatedAt))
+    .limit(ABSENT_PRODUCTS_PER_PASS);
+  for (const { gid } of absent) await enqueueJob(db, JOB.syncProduct, { shop, productGid: gid }, { dedupeKey: `product:${gid}` });
+  if (absent.length > 0) logger.info("shopify.products_absent_from_pass", { products: absent.length });
+}
+
+/**
+ * Сторінка повної синхронізації товарів; наступна сторінка — окреме завдання (продовжується після перезапуску).
+ * passStartedAt — початок проходу (передається від першої сторінки): за ним видно товари, яких прохід не показав;
+ * null на наступній сторінці (завдання попередньої версії) — перевірки відсутніх не буде.
+ */
+export async function syncProductsPage(
+  db: Db,
+  admin: AdminGraphql,
+  shop: string,
+  after: string | null,
+  currency: string,
+  passStartedAt: Date | null = null,
+) {
   const fetchedAt = new Date();
   const data = await admin<{ products: { pageInfo: PageInfo; nodes: GqlProduct[] } }>(PRODUCTS_PAGE_QUERY, {
     first: PRODUCTS_PAGE_SIZE,
     after,
   });
   for (const p of data.products.nodes) {
-    // Товар, варіанти якого не вмістилися на сторінку списку, перечитується окремо (усі сторінки варіантів).
-    if (p.variants.pageInfo?.hasNextPage) await syncProduct(db, admin, p.id, currency);
-    else await upsertProduct(db, mapProduct(p), currency, fetchedAt, { variantsComplete: true });
+    try {
+      // Товар, варіанти якого не вмістилися на сторінку списку, перечитується окремо (усі сторінки варіантів).
+      if (p.variants.pageInfo?.hasNextPage) await syncProduct(db, admin, p.id, currency);
+      else await upsertProduct(db, mapProduct(p), currency, fetchedAt, { variantsComplete: true });
+    } catch (e) {
+      // Один товар не зупиняє прохід (решта каталогу лишилася б без оновлень) — він іде окремим завданням із повторами.
+      logger.warn("shopify.product_sync_failed", { product: p.id, error: e });
+      await enqueueJob(db, JOB.syncProduct, { shop, productGid: p.id }, { dedupeKey: `product:${p.id}` });
+    }
   }
-  if (data.products.pageInfo.hasNextPage && data.products.pageInfo.endCursor) {
-    await enqueueJob(db, JOB.productsPage, { shop, after: data.products.pageInfo.endCursor }, { dedupeKey: `products:${data.products.pageInfo.endCursor}` });
+  const startedAt = after === null ? fetchedAt : passStartedAt;
+  const { hasNextPage, endCursor } = data.products.pageInfo;
+  if (hasNextPage && endCursor) {
+    await enqueueJob(db, JOB.productsPage, { shop, after: endCursor, startedAt: startedAt?.toISOString() ?? null }, { dedupeKey: `products:${endCursor}` });
   } else {
     await db.update(shopInstallations).set({ productsSyncedAt: new Date(), updatedAt: new Date() }).where(eq(shopInstallations.shop, shop));
     // Етап 5: після повної синхронізації товарів — колекції й членство (шаблони комплектації «на колекцію»).
     await startCollectionsSync(db, shop);
     // Габарити з метаполів Shopify — лише коли власник указав, де вони зберігаються (dimensions.server.ts).
     await startDimensionsSync(db, shop);
+    if (startedAt && !hasNextPage) await queueAbsentProducts(db, shop, startedAt);
   }
   return data.products.nodes.length;
 }
@@ -651,6 +699,27 @@ export async function upsertOrder(
   return finishUpsert(ctx, outcome);
 }
 
+/**
+ * Нове замовлення. Назва в Shopify не обов'язково унікальна (shopify.dev, Order.number: «nor is it guaranteed to be unique
+ * across multiple stores, or even for a single store»), а order_number у базі — так: за ним замовлення шукають люди,
+ * рахунки перевізника й бот. Тому друге замовлення з тією самою назвою зберігається з кінцем свого id Shopify — «#1001
+ * (4321)»; раніше воно не зберігалося ніколи. Те саме замовлення, вставлене паралельно, — як і було, помилка унікальності
+ * shopify_order_id і повтор завдання.
+ */
+async function insertOrder(tx: Tx, values: typeof orders.$inferInsert & { shopifyOrderId: string }): Promise<string> {
+  const id = values.shopifyOrderId.replace(/\D/g, "");
+  for (const suffix of ["", ` (${id.slice(-4)})`]) {
+    const [row] = await tx
+      .insert(orders)
+      .values({ ...values, orderNumber: `${values.orderNumber}${suffix}` })
+      .onConflictDoNothing({ target: orders.orderNumber })
+      .returning({ id: orders.id });
+    if (row) return row.id;
+  }
+  const [row] = await tx.insert(orders).values({ ...values, orderNumber: `${values.orderNumber} (${id})` }).returning({ id: orders.id });
+  return row!.id;
+}
+
 async function applyOrderInTx(tx: Tx, ctx: ServiceContext, m: MappedOrder, mode: "live" | "import") {
   // FOR NO KEY UPDATE: не блокує перевірку зовнішніх ключів (вставки рухів складу цього замовлення в ініціалізації).
   const [existing] = await tx.select().from(orders).where(eq(orders.shopifyOrderId, m.shopifyOrderId)).for("no key update");
@@ -677,42 +746,39 @@ async function applyOrderInTx(tx: Tx, ctx: ServiceContext, m: MappedOrder, mode:
       return { result: "skipped_unpaid" as const, orderId: null, process: false };
     }
     const status = initialStatus(m, mode);
-    const [row] = await tx
-      .insert(orders)
-      .values({
-        ...common,
-        source: "shopify",
-        shopifyOrderId: m.shopifyOrderId,
-        orderNumber: m.orderNumber,
-        status,
-        email: m.email,
-        contactPhone: m.contactPhone,
-        shipFirstName: m.shipping.firstName,
-        shipLastName: m.shipping.lastName,
-        shipCompany: m.shipping.company,
-        shipAddress1: m.shipping.address1,
-        shipAddress2: m.shipping.address2,
-        shipCity: m.shipping.city,
-        shipProvince: m.shipping.province,
-        shipPostalCode: m.shipping.postalCode,
-        shipCountryCode: m.shipping.countryCode,
-        shipPhone: m.shipping.phone,
-        note: m.note,
-        placedAt: m.placedAt,
-        cancelledAt: m.cancelledAt,
-      })
-      .returning({ id: orders.id });
-    await replaceLineItems(tx, row!.id, m, { addedOnUpdate: false });
+    const orderId = await insertOrder(tx, {
+      ...common,
+      source: "shopify",
+      shopifyOrderId: m.shopifyOrderId,
+      orderNumber: m.orderNumber,
+      status,
+      email: m.email,
+      contactPhone: m.contactPhone,
+      shipFirstName: m.shipping.firstName,
+      shipLastName: m.shipping.lastName,
+      shipCompany: m.shipping.company,
+      shipAddress1: m.shipping.address1,
+      shipAddress2: m.shipping.address2,
+      shipCity: m.shipping.city,
+      shipProvince: m.shipping.province,
+      shipPostalCode: m.shipping.postalCode,
+      shipCountryCode: m.shipping.countryCode,
+      shipPhone: m.shipping.phone,
+      note: m.note,
+      placedAt: m.placedAt,
+      cancelledAt: m.cancelledAt,
+    });
+    await replaceLineItems(tx, orderId, m, { addedOnUpdate: false });
     await writeAudit(tx, SYSTEM_ACTOR, mode === "import" ? "shopify.order_imported" : "shopify.order_received", {
       type: "order",
-      id: row!.id,
+      id: orderId,
     }, { status, test: m.test });
     const fulfilledOutside = status !== "cancelled" && !isShipped(status) && fulfilledInShopify(m.fulfillmentStatus, m.shippableFulfilled);
     if (fulfilledOutside) {
-      await openSyncIssue(tx, row!.id, "SHOPIFY_FULFILLED_OUTSIDE_APP", { status: m.fulfillmentStatus ?? "" });
+      await openSyncIssue(tx, orderId, "SHOPIFY_FULFILLED_OUTSIDE_APP", { status: m.fulfillmentStatus ?? "" });
     }
     // Уже виконане (частково) в Shopify — без автоматичної перевірки й накладної: рішення менеджера.
-    return { result: "created" as const, orderId: row!.id, process: mode === "live" && status === "paid" && !fulfilledOutside };
+    return { result: "created" as const, orderId, process: mode === "live" && status === "paid" && !fulfilledOutside };
   }
 
   if (existing.shopifyUpdatedAt && existing.shopifyUpdatedAt > m.shopifyUpdatedAt) {

@@ -33,12 +33,13 @@ const messages: MessageModule = {
     "settingsTabs.boxes.col.size": "Розмір, мм",
     "settingsTabs.boxes.col.tare": "Тара",
     "settingsTabs.boxes.noTare": "не вказано",
+    "settingsTabs.boxes.tareOptional": "Вага тари необов’язкова, якщо зважуєте запаковану посилку.",
 
     "settingsTabs.dimensions.title": "Габарити й вага товарів",
     "settingsTabs.dimensions.body":
       "Вага береться з варіантів Shopify. Довжина, ширина й висота в Shopify окремих полів не мають — застосунок читає їх із метаполів, які ви вкажете, або ви вводите їх у картці товару тут.",
     "settingsTabs.dimensions.mapped": "Метаполя габаритів налаштовано",
-    "settingsTabs.dimensions.notMapped": "Метаполя габаритів не вибрано",
+    "settingsTabs.dimensions.notMapped": "Без габаритів коробку вибирають під час пакування.",
     "settingsTabs.dimensions.openStore": "Вибрати метаполя",
     "settingsTabs.dimensions.openProducts": "Товари й габарити",
 
@@ -70,6 +71,18 @@ const messages: MessageModule = {
     "settingsTabs.history.filter.warehouse": "Склад",
     "settingsTabs.history.filter.shopify": "Shopify",
     "settingsTabs.history.shown": "Показано останні {count}",
+    // Дії, які застосунок виконав сам: ключ — код дії журналу (components/settings-tabs.tsx, systemActionText).
+    "settingsTabs.history.auto.filled": "Застосунок заповнив автоматично: {what}",
+    "settingsTabs.history.auto.changed": "Застосунок змінив автоматично: {what}",
+    "settingsTabs.history.auto.settings": "налаштування",
+    "settingsTabs.history.auto.product.customs_updated": "Застосунок заповнив автоматично: дані товару",
+    "settingsTabs.history.auto.country_rule.verified": "Застосунок перевірив правило країни: {ref}",
+    "settingsTabs.history.auto.country_rule.update": "Застосунок оновив правило країни: {ref}",
+    "settingsTabs.history.auto.nova_post.sender_values_applied": "Застосунок заповнив автоматично: назва відправника з ваших накладних Nova Post",
+    "settingsTabs.history.auto.nova_post.waybill_review_applied": "Застосунок заповнив автоматично: дані товарів із ваших накладних Nova Post",
+    "settingsTabs.history.auto.nova_post.waybill_review": "Застосунок прочитав ваші накладні Nova Post і звірив із ними дані",
+    "settingsTabs.history.auto.inventory_sync.location_auto_selected": "Застосунок вибрав автоматично: локація складу в Shopify",
+    "settingsTabs.history.auto.shopify.orders_check": "Застосунок порівняв замовлення із Shopify і знайшов ті, яких бракувало",
 
     "settingsTabs.transfer.title": "Імпорт налаштувань із файлу",
     "settingsTabs.transfer.body":
@@ -121,6 +134,8 @@ const messages: MessageModule = {
     "settingsTabs.section.packaging": "Упаковка",
     "settingsTabs.section.warehouse": "Склад",
     "settingsTabs.section.tracking": "Відстеження",
+    "settingsTabs.section.finance": "Фінанси",
+    "settingsTabs.section.telegram": "Telegram",
   },
   en: {
     "settingsTabs.aria": "Settings categories",
@@ -151,12 +166,13 @@ const messages: MessageModule = {
     "settingsTabs.boxes.col.size": "Size, mm",
     "settingsTabs.boxes.col.tare": "Tare",
     "settingsTabs.boxes.noTare": "not set",
+    "settingsTabs.boxes.tareOptional": "Tare weight is optional if you weigh the packed parcel.",
 
     "settingsTabs.dimensions.title": "Product dimensions and weight",
     "settingsTabs.dimensions.body":
       "Weight comes from Shopify variants. Shopify has no length, width and height fields — the app reads them from the metafields you choose, or you enter them on the product card here.",
     "settingsTabs.dimensions.mapped": "Dimension metafields are configured",
-    "settingsTabs.dimensions.notMapped": "Dimension metafields are not selected",
+    "settingsTabs.dimensions.notMapped": "Without dimensions the box is chosen while packing.",
     "settingsTabs.dimensions.openStore": "Choose metafields",
     "settingsTabs.dimensions.openProducts": "Products and dimensions",
 
@@ -188,6 +204,17 @@ const messages: MessageModule = {
     "settingsTabs.history.filter.warehouse": "Warehouse",
     "settingsTabs.history.filter.shopify": "Shopify",
     "settingsTabs.history.shown": "Showing the last {count}",
+    "settingsTabs.history.auto.filled": "The app filled in automatically: {what}",
+    "settingsTabs.history.auto.changed": "The app changed automatically: {what}",
+    "settingsTabs.history.auto.settings": "settings",
+    "settingsTabs.history.auto.product.customs_updated": "The app filled in automatically: product data",
+    "settingsTabs.history.auto.country_rule.verified": "The app checked the country rule: {ref}",
+    "settingsTabs.history.auto.country_rule.update": "The app updated the country rule: {ref}",
+    "settingsTabs.history.auto.nova_post.sender_values_applied": "The app filled in automatically: sender name from your Nova Post waybills",
+    "settingsTabs.history.auto.nova_post.waybill_review_applied": "The app filled in automatically: product data from your Nova Post waybills",
+    "settingsTabs.history.auto.nova_post.waybill_review": "The app read your Nova Post waybills and compared the data",
+    "settingsTabs.history.auto.inventory_sync.location_auto_selected": "The app chose automatically: the warehouse location in Shopify",
+    "settingsTabs.history.auto.shopify.orders_check": "The app compared the orders with Shopify and found missing ones",
 
     "settingsTabs.transfer.title": "Import settings from a file",
     "settingsTabs.transfer.body":
@@ -239,6 +266,8 @@ const messages: MessageModule = {
     "settingsTabs.section.packaging": "Packaging",
     "settingsTabs.section.warehouse": "Warehouse",
     "settingsTabs.section.tracking": "Tracking",
+    "settingsTabs.section.finance": "Finance",
+    "settingsTabs.section.telegram": "Telegram",
   },
 };
 

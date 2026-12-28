@@ -10,6 +10,7 @@ import { can, type Actor } from "~/domain/permissions";
 import { hasKey, type TFunction } from "~/i18n";
 import { localizeParams } from "~/i18n/localize";
 import type { Locale } from "~/i18n/types";
+import { documentStatusOf } from "~/integrations/carriers/document-status";
 import { DomainError, NotFoundError } from "~/lib/errors";
 import type { BlockedReason } from "~/modules/shipments/waybill.server";
 import { encodeRoute, NS, VERBS } from "../callbacks";
@@ -63,7 +64,7 @@ export function blockedReasonText(
     const substitutes = localizeParams({ substitutes: String(params.substitutes ?? "") }, t, locale)?.substitutes;
     return t("bot.waybills.blocked.substitute_data", { substitutes: String(substitutes ?? "") });
   }
-  return t(`bot.waybills.blocked.${reason}`);
+  return t(`bot.waybills.blocked.${reason}`, params);
 }
 
 /** Відомі відмови сервісів (DomainError) → ключ тексту бота (без номерів накладних і тексту перевізника). */
@@ -127,12 +128,18 @@ export function trackingHtml(t: TFunction, locale: Locale, mode: PersonalDataMod
   const s = view.shipment;
   const title = t("bot.tracking.title", { number: view.order.orderNumber });
   if (!s) return card(title, [intro ? esc(intro) : null, kv(t("bot.orders.card.status"), statusLabel(t, view.order.status)), esc(t("bot.tracking.none"))]);
+  // Стан документа — наш текст за кодом (не вільний текст перевізника): показується в будь-якому режимі.
+  const document = documentStatusOf(s.carrierStatusCode);
   const lines: Array<string | null> = [
     intro ? esc(intro) : null,
     kv(t("bot.orders.card.status"), statusLabel(t, view.order.status)),
     kv(t("bot.tracking.shipment"), `${shipmentStatusLabel(t, s.status)} · ${waybillNumberText(mode, s.waybillNumber)}`),
-    kv(t("bot.tracking.status"), trackingStatusLabel(t, s.trackingStatus)),
-    mode === "on_request" && s.carrierStatusText ? kv(t("bot.tracking.carrierStatus"), s.carrierStatusText) : null,
+    kv(t("bot.tracking.status"), s.trackingStatus === null && s.lastTrackedAt ? t("tracking.status.notFound") : trackingStatusLabel(t, s.trackingStatus)),
+    document
+      ? kv(t("bot.tracking.carrierStatus"), t("tracking.document.value", { text: t(`tracking.document.${document}`) }))
+      : mode === "on_request" && s.carrierStatusText
+        ? kv(t("bot.tracking.carrierStatus"), s.carrierStatusText)
+        : null,
     s.handedOverAt ? kv(t("bot.tracking.handedOver"), formatDateKyiv(s.handedOverAt, locale)) : null,
     s.deliveredAt ? kv(t("bot.tracking.delivered"), formatDateKyiv(s.deliveredAt, locale)) : null,
     kv(t("bot.tracking.lastCheck"), s.lastTrackedAt ? formatDateKyiv(s.lastTrackedAt, locale) : t("bot.tracking.never")),

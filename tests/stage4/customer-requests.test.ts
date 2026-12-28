@@ -45,6 +45,13 @@ describe("customer requests mapping", () => {
     expect(customerRequestFor({ code: "PHONE_NOT_MOBILE" })?.templateKey).toBe("customerRequest.item.phoneMobile");
     expect(customerRequestFor({ code: "POSTAL_CODE_REGION_MISMATCH" })?.requiredData).toEqual(["postal_code", "province"]);
     expect(customerRequestFor({ code: "ADDRESS_NO_HOUSE_NUMBER" })?.templateKey).toBe("customerRequest.item.houseNumber");
+    // Номер в адресі є, але неясно, який із них — будинок: «не вказано номер» було б неправдою, просимо адресу повністю.
+    expect(customerRequestFor({ code: "ADDRESS_BUILDING_UNCLEAR", field: "shipping.address1" })).toEqual({
+      issueCode: "ADDRESS_BUILDING_UNCLEAR",
+      field: "shipping.address1",
+      templateKey: "customerRequest.item.address",
+      requiredData: ["street", "building", "apartment_optional"],
+    });
     expect(customerRequestFor({ code: "EMAIL_MISSING" })?.templateKey).toBe("customerRequest.item.email");
     for (const code of ["ADDRESS_FIELD_TOO_LONG", "ADDRESS_DUPLICATED_FIELDS", "CITY_CONTAINS_POSTAL_CODE", "ADDRESS_LINE1_EMPTY_LINE2_FILLED"]) {
       expect(customerRequestFor({ code }), code).toBeNull();
@@ -54,6 +61,7 @@ describe("customer requests mapping", () => {
   it("merges questions about the same thing", () => {
     const keys = (codes: string[]) => customerRequestsFor(codes.map((code) => ({ code }))).map((r) => r.templateKey);
     expect(keys(["ADDRESS_NO_HOUSE_NUMBER", "ADDRESS_MISSING"])).toEqual(["customerRequest.item.address"]);
+    expect(keys(["ADDRESS_BUILDING_UNCLEAR", "ADDRESS_MISSING"])).toEqual(["customerRequest.item.address"]);
     expect(keys(["PHONE_INVALID", "PHONE_NOT_MOBILE", "PHONE_MISSING"])).toEqual(["customerRequest.item.phoneMobile"]);
     expect(keys(["EMAIL_MISSING", "EMAIL_INVALID"])).toEqual(["customerRequest.item.emailConfirm"]);
   });

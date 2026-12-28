@@ -313,9 +313,12 @@ describe("validateOrder — issues", () => {
     expect(hk.autoFixes).toEqual([]);
   });
 
-  it("Eircode is optional for IE but validated when given", () => {
-    const base = { countryCode: "IE", city: "Dublin", phone: "+353 85 123 4567" };
-    expect(validateOrder(order({ shipping: { ...base, postalCode: null } }), RULES).issues).toEqual([]);
+  it("IE: Nova Post requires the Eircode and the county", () => {
+    const base = { countryCode: "IE", address1: "12 Main Street", city: "Dublin", province: "D", phone: "+353 85 123 4567" };
+    expect(codes(validateOrder(order({ shipping: { ...base, province: null, postalCode: null } }), RULES).issues)).toEqual(["PROVINCE_MISSING", "POSTAL_CODE_MISSING"]);
+    expect(validateOrder(order({ shipping: { ...base, province: "Co. Dublin", postalCode: "D02 X285" } }), RULES).issues).toMatchObject([
+      { code: "PROVINCE_INVALID", suggestion: { candidates: ["D"] } },
+    ]);
     const fixed = validateOrder(order({ shipping: { ...base, postalCode: "d02x285" } }), RULES);
     expect(fixed.issues).toEqual([]);
     expect(fixed.autoFixes).toContainEqual({ field: "shipping.postalCode", from: "d02x285", to: "D02 X285", ruleId: "postal.normalize_format" });
@@ -326,9 +329,9 @@ describe("validateOrder — issues", () => {
   });
 
   it("province is required for US/CA/AU", () => {
-    const us = validateOrder(order({ shipping: { countryCode: "US", postalCode: "10001", province: "", phone: "+1 202 555 0123" } }), RULES);
+    const us = validateOrder(order({ shipping: { countryCode: "US", address1: "12 Main Street", postalCode: "10001", province: "", phone: "+1 202 555 0123" } }), RULES);
     expect(codes(us.issues)).toEqual(["PROVINCE_MISSING"]);
-    const ok = validateOrder(order({ shipping: { countryCode: "US", postalCode: "10001-1234", province: "NY", phone: "+1 202 555 0123" } }), RULES);
+    const ok = validateOrder(order({ shipping: { countryCode: "US", address1: "12 Main Street", postalCode: "10001-1234", province: "NY", phone: "+1 202 555 0123" } }), RULES);
     expect(ok.issues).toEqual([]);
   });
 });

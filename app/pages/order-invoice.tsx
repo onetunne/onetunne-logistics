@@ -286,7 +286,7 @@ export default function OrderInvoicePage() {
             <dd>{money(invoice.total)}</dd>
           </div>
           <div className="ot-invoice__meta-row">
-            <dt>Total net weight</dt>
+            <dt>{invoice.weightIncludesPackaging ? "Total gross weight" : "Total net weight"}</dt>
             <dd>
               <Value value={invoice.totalWeightGrams > 0 ? weight(invoice.totalWeightGrams) : null} />
             </dd>

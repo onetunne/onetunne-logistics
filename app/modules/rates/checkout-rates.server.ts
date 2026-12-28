@@ -18,9 +18,11 @@ import { inArray } from "drizzle-orm";
 import { z } from "zod";
 import type { DbOrTx } from "~/db/client.server";
 import { productVariants } from "~/db/schema";
+import { resolveCustomsPayer } from "~/modules/customs/customs-fees.server";
 import { readOverrides } from "~/modules/products/customs-overrides";
 import { checkoutReadiness } from "./nova-post-setup.server";
 import { requirePermission } from "~/domain/permissions";
+import { NOVA_POST_CODE } from "~/integrations/carriers/nova-post/mapping";
 import {
   CarrierError,
   type CarrierAdapter,
@@ -38,8 +40,9 @@ import { logger } from "~/lib/logger.server";
 import { fromMinor, toMinor } from "~/lib/money";
 import type { AllSettings } from "~/modules/settings/schema";
 import { getSettings } from "~/modules/settings/settings.server";
+import { withOfficialCheckoutRates } from "./official-fx.server";
 import { computeParcelWeights } from "~/modules/shipments/weight";
-import type { ServiceContext } from "~/server/types";
+import type { AppMode, ServiceContext } from "~/server/types";
 import {
   canPriceInCurrency,
   minimumDeclaredAmount,
@@ -284,6 +287,7 @@ function cacheKey(carrier: CarrierAdapter, req: RateRequest, settings: AllSettin
     req.declaredValue.amount,
     req.declaredValue.currency,
     req.incoterm ?? "",
+    req.dutiesPayer === undefined ? "" : String(req.dutiesPayer),
     carrierSettingsFingerprint(settings),
   ];
   return createHash("sha256").update(JSON.stringify(parts)).digest("base64url");
@@ -297,6 +301,8 @@ export interface CheckoutRatesDeps {
   db: DbOrTx;
   carriers: CarrierRegistry;
   now: () => Date;
+  /** Режим застосунку (типово робочий): у демо курси валют вигадані й у робочому режимі не діють. */
+  mode?: AppMode;
   timeoutMs?: number;
 }
 
@@ -413,13 +419,28 @@ async function runQuote(
     unitValue: i.unitValue,
     weightGrams: i.weightGrams,
   }));
+  // Хто платить мито — те саме рішення, що й у накладній (waybill.server.ts withCustomsPayer): інакше ціна в Checkout
+  // рахувалася б з митом, якого відправник не платить, або без мита, яке він платить.
+  const abroad = norm(origin.countryCode) !== norm(input.destination.countryCode);
+  const payer =
+    carrier.code === NOVA_POST_CODE && abroad
+      ? await resolveCustomsPayer(deps.db, {
+          configured: settings.customs.incoterm,
+          country: input.destination.countryCode,
+          value: input.declaredValue,
+          mode: deps.mode ?? "production",
+          now: deps.now(),
+        })
+      : null;
   const request: RateRequest = {
     origin,
     destination: input.destination,
     parcels: [parcel],
     declaredValue: input.declaredValue,
     items,
-    incoterm: settings.customs.incoterm,
+    incoterm: payer?.incoterm ?? settings.customs.incoterm,
+    ...(payer ? { dutiesPayer: payer.send ? payer.payer : null } : {}),
+    exportReason: settings.customs.exportReason,
   };
 
   const key = cacheKey(carrier, request, settings);
@@ -560,8 +581,9 @@ export async function computeCheckoutRates(deps: CheckoutRatesDeps, request: Sho
   };
 
   try {
-    const settings = await getSettings(deps.db);
-    if (!settings.checkoutRates.enabled) return finish("disabled", 200);
+    const saved = await getSettings(deps.db);
+    if (!saved.checkoutRates.enabled) return finish("disabled", 200);
+    const settings = await withOfficialCheckoutRates(deps.db, saved, deps.now());
     // Nova Post (варіант B): лише один тариф із налаштувань і лише після підтвердження валюти/договірних тарифів власником.
     const readiness = checkoutReadiness(deps.carriers.getDefault()?.code, settings);
     if (!readiness.ready) return finish(readiness.reason, 200);
@@ -766,8 +788,9 @@ export async function previewCheckoutRates(
 ): Promise<CheckoutRatesPreview> {
   requirePermission(ctx.actor, "settings.manage");
   const data = previewInputSchema.parse(input);
-  const settings = await getSettings(ctx.db);
-  const deps: CheckoutRatesDeps = { db: ctx.db, carriers: ctx.carriers, now: ctx.now, timeoutMs: opts.timeoutMs };
+  const saved = await getSettings(ctx.db);
+  const settings = ctx.mode === "production" ? await withOfficialCheckoutRates(ctx.db, saved, ctx.now()) : saved;
+  const deps: CheckoutRatesDeps = { db: ctx.db, carriers: ctx.carriers, now: ctx.now, mode: ctx.mode, timeoutMs: opts.timeoutMs };
   const value = fromMinor(toMinor(data.value));
   const base: CheckoutRatesPreview = {
     enabled: settings.checkoutRates.enabled,

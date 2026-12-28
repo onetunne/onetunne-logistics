@@ -32,6 +32,8 @@ export interface CalculationInput {
    */
   senderCompanyTin?: string | null;
   senderCompanyName?: string | null;
+  /** Код IOSS відправника (sender.ioss, до 12 символів) — за тією самою умовою, що й у накладній (mapping.ts iossApplies). */
+  senderIoss?: string | null;
   deliveryTypes?: Array<"standard" | "economy" | "express">;
   /** Дані інвойсу для розрахунку мита (необов'язково). */
   invoice?: {
@@ -39,6 +41,12 @@ export interface CalculationInput {
     currency: string;
     cost: number;
     payerFeesCustoms?: "Sender" | "Recipient";
+    /**
+     * Мета експорту (ForPersonalPurposes | Selling | Repair | Return | Other). Документація калькулятора для Європи: «failure to
+     * provide data on the codes or a value for the `exportReason` field may result in an incorrect calculation that differs
+     * from the actual calculation after the MEN is created».
+     */
+    exportReason?: string;
     items?: Array<{ hsCode: string; amount: number; cost: number }>;
   };
 }
@@ -55,6 +63,7 @@ export function buildCalculationRequest(input: CalculationInput) {
     sender: clean({
       companyTin: input.senderCompanyTin ?? undefined,
       companyName: input.senderCompanyName ?? undefined,
+      ioss: input.senderIoss ?? undefined,
       countryCode: input.senderCountry,
       divisionId: input.senderDivisionId ?? undefined,
       divisionNumber: input.senderDivisionId ? undefined : (input.senderDivisionNumber ?? undefined),

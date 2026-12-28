@@ -85,6 +85,8 @@ const messages: MessageModule = {
     "bot.picking.pack.noMaterials": "Матеріали пакування не списуються (немає коробки й шаблонів комплектації).",
     "bot.picking.pack.notPicked": "Товари ще не позначено «Зібрано» — підтвердження позначить і це.",
     "bot.picking.pack.beforeWaybill": "Накладної ще немає: статус замовлення не зміниться, коробка й вага збережуться для накладної.",
+    "bot.picking.pack.weightNeeded":
+      "⚠️ Вагу посилки не записано — без неї накладну не буде створено. Зважте посилку й запишіть вагу в застосунку: сторінка пакування замовлення, «Коробка й посилка».",
     "bot.picking.pack.done": "✅ Замовлення {order} запаковано",
     "bot.picking.pack.doneBeforeWaybill": "Посилку збережено для накладної — її створюють у застосунку.",
     "bot.picking.pack.already": "✅ Уже запаковано: {name}, {time}",
@@ -197,6 +199,8 @@ const messages: MessageModule = {
     "bot.picking.pack.noMaterials": "No packing materials are written off (no box and no kit templates).",
     "bot.picking.pack.notPicked": "The items are not marked “Picked” yet — confirming marks that too.",
     "bot.picking.pack.beforeWaybill": "There is no waybill yet: the order status does not change; the box and weight are kept for the waybill.",
+    "bot.picking.pack.weightNeeded":
+      "⚠️ The parcel weight is not saved — the waybill will not be created without it. Weigh the parcel and save the weight in the app: the packing page of the order, “Box and parcel”.",
     "bot.picking.pack.done": "✅ Order {order} is packed",
     "bot.picking.pack.doneBeforeWaybill": "The parcel is saved for the waybill — it is created in the app.",
     "bot.picking.pack.already": "✅ Already packed: {name}, {time}",

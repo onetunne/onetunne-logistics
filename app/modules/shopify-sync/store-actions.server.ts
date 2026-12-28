@@ -10,6 +10,7 @@ import type { ActionResult } from "~/components/action-banner";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { shopifyDimensionsSchema } from "~/modules/settings/schema";
 import { saveWarehouseSettings } from "~/modules/warehouse/settings.server";
+import { ordersImportStart } from "./completeness.server";
 import { listDimensionDefinitions, startDimensionsSync, type DimensionDefinitionView } from "./dimensions.server";
 import { boundShop, compareWithShopify, defaultImportSince, startFullSync, switchToShop, type CountComparison } from "./store-binding.server";
 import { currentShop } from "./sync.server";
@@ -63,13 +64,14 @@ export async function runStoreIntent(ctx: RequestContext, intent: StoreIntent, f
       // Лише читання з Shopify: прив'язаний магазин, а поки прив'язки немає — магазин поточного входу.
       const shop = (await boundShop(ctx.db)) ?? ctx.sessionShop;
       if (!shop) throw new DomainError("shopifyStore.error.notBound", 409);
-      const install = await currentShop(ctx.db);
-      const since = formString(form, "since") || defaultImportSince(install?.scopes, ctx.now());
-      const compare = await compareWithShopify(ctx.db, await adminFor(shop), since);
+      // Порожня дата — від початку імпорту: раніших замовлень у застосунку й не має бути, різниця нічого б не означала.
+      const since = formString(form, "since") || (await ordersImportStart(ctx.db))?.since || defaultImportSince(null, ctx.now());
+      const compare = await compareWithShopify(ctx.db, await adminFor(shop), since, ctx.now());
       await writeAudit(ctx.db, ctx.actor, "shopify.counts_compared", { type: "shop", id: shop }, {
         since,
         shopifyPaidOrders: compare.shopify.paidOrders,
         localOrders: compare.local.orders,
+        missingOrders: compare.check.missingCount,
         shopifyProducts: compare.shopify.products,
         localProducts: compare.local.products,
       });

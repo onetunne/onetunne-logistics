@@ -4,16 +4,17 @@
  *
  * Документація (Find Shipments List): https://api-portal.novapost.com/methods/methods/shipments.md — параметри запиту
  * `limit`, `page` (також `numbers[]`, `ids[]`, `senderDivisionId`); відповідь `current_page`, `last_page`, `per_page`,
- * `total`, `items[]` з полями id, number, status, createdAt, deletedAt, clientOrder, payerType, payerContractNumber,
- * sender{countryCode, divisionId, companyTin, companyName, phone, email, name}, recipient{countryCode, …}, parcels[]{length,
- * width, height, actual_weight}, services[]{service_type, service_name}, invoice{type, incoterm, exportReason,
- * payerFeesCustoms, currency, items[]{customerId, hsCode, name, nameEng, material, materialEng, madeInCountryCode,
- * producerAndModel, actualWeight, measurementCode, amount}}, onlineTracking{tracking_status_code}.
- * Порядок сортування списку в документації не вказано.
+ * `total`, `items[]` з полями id, number, status, createdAt, deletedAt, clientOrder, paymentStatus, currencyCode,
+ * payerType, payerContractNumber, sender{countryCode, divisionId, companyTin, companyName, phone, email, name},
+ * recipient{countryCode, …}, parcels[]{number, length, width, height, actual_weight}, services[]{service_type, service_name,
+ * payer_type, payment_status}, invoice{customerNumber, type, incoterm, exportReason, payerFeesCustoms, currency,
+ * items[]{customerId, hsCode, name, nameEng, material, materialEng, madeInCountryCode, producerAndModel, actualWeight,
+ * measurementCode, amount}}, onlineTracking{tracking_status_code}. Порядок сортування списку в документації не вказано.
  *
  * Персональні дані одержувача НІКОЛИ не читаються: з recipient береться лише countryCode; note, customerNote, адреси,
  * ПІБ, телефони, email одержувача, tracking[] і parcel_description пропускаються. Дані відправника (власника) читаються
- * лише для порівняння з налаштуваннями — у результат звірки потрапляє тільки ознака «збігається / інше».
+ * лише для порівняння з налаштуваннями. clientOrder і customerNumber — вільний текст клієнта (людина могла вписати туди
+ * ім'я): вони потрібні лише для зіставлення із замовленнями в пам'яті — не зберігаються, не показуються й не журналюються.
  */
 
 /** Позиція митного інвойсу накладної (без вартості). */
@@ -33,13 +34,26 @@ export interface ListedInvoiceItem {
 }
 
 export interface ListedParcel {
+  /** Номер місця (для накладної з кількома місцями може відрізнятися від номера накладної). */
+  number: string | null;
   lengthMm: number | null;
   widthMm: number | null;
   heightMm: number | null;
   weightGrams: number | null;
 }
 
-/** Відправник накладної — лише для порівняння з налаштуваннями (у результат значення не потрапляють). */
+/** Послуга накладної: вид, назва й хто її оплачує (вартість не читається). */
+export interface ListedService {
+  /** service_type: MainService, AdditionalServices, InternationalServices… */
+  type: string;
+  name: string | null;
+  /** payer_type: Sender / Recipient / ThirdPerson. */
+  payerType: string | null;
+  /** payment_status: Paid, NeedPay, ContractAfterPayment, FreeOfCharge, Holded. */
+  paymentStatus: string | null;
+}
+
+/** Відправник накладної — лише для порівняння з налаштуваннями (реквізити власника). */
 export interface ListedSender {
   countryCode: string | null;
   divisionId: string | null;
@@ -56,10 +70,23 @@ export interface ListedShipment {
   status: string | null;
   /** createdAt (або dateTime), як у відповіді. */
   createdAt: string | null;
+  /** Видалено: status «Deleted» (або deletedAt, коли статусу у відповіді немає). */
   deleted: boolean;
+  /**
+   * deletedAt заповнено, але статус не «Deleted». Так кабінет може позначати й ЧИННУ накладну: за документацією v.2.0 deletedAt
+   * отримує й накладна, від якої відв'язали платника — третю особу. Захист від дублів питає про таку людину.
+   */
+  deletionUnclear: boolean;
+  /** Номери замовлення, які вказав клієнт (вільний текст — лише для зіставлення). */
   clientOrder: string | null;
+  /** invoice.customerNumber — номер інвойсу клієнта (вільний текст — лише для зіставлення). */
+  customerNumber: string | null;
   payerType: string | null;
   payerContractNumber: string | null;
+  /** Стан оплати доставки: Paid, NeedPay, ContractAfterPayment… */
+  paymentStatus: string | null;
+  /** Валюта за договором платника (ISO 4217). */
+  currencyCode: string | null;
   sender: ListedSender;
   /** Лише країна одержувача (ISO 3166-1 alpha-2). */
   recipientCountry: string | null;
@@ -72,16 +99,26 @@ export interface ListedShipment {
   } | null;
   items: ListedInvoiceItem[];
   parcels: ListedParcel[];
+  services: ListedService[];
   /** Назви основних послуг (service_type = MainService). */
   mainServices: string[];
   /** onlineTracking.tracking_status_code. */
   trackingCode: string | null;
 }
 
+/** Надіслано з України (країни відправника у відповіді немає — теж: кабінет український). */
+export const isSentFromUkraine = (s: Pick<ListedShipment, "sender">): boolean => (s.sender.countryCode ?? "UA") === "UA";
+
+/** Міжнародна накладна з України — такі самі створюватиме застосунок. */
+export const isInternationalFromUkraine = (s: Pick<ListedShipment, "sender" | "recipientCountry">): boolean =>
+  isSentFromUkraine(s) && s.recipientCountry !== null && s.recipientCountry !== "UA";
+
 export interface ListedShipmentsPage {
   currentPage: number | null;
   lastPage: number | null;
   total: number | null;
+  /** Скільки рядків було у відповіді — разом із некоректними, яких немає в items (порівнюється з total). */
+  rows: number;
   items: ListedShipment[];
 }
 
@@ -158,11 +195,20 @@ function readParcel(v: unknown): ListedParcel | null {
   const p = obj(v);
   if (!p) return null;
   return {
+    number: str(p.number, 64),
     lengthMm: positiveInt(p.length),
     widthMm: positiveInt(p.width),
     heightMm: positiveInt(p.height),
     weightGrams: positiveInt(p.actual_weight),
   };
+}
+
+/** Послуга без виду нічого не каже про оплату — пропускається. */
+function readService(v: unknown): ListedService | null {
+  const s = obj(v);
+  const type = str(s?.service_type, 40);
+  if (!s || !type) return null;
+  return { type, name: str(s.service_name, 120), payerType: str(s.payer_type, 32), paymentStatus: str(s.payment_status, 40) };
 }
 
 /** Одна накладна списку → лише дозволені поля. Не об'єкт → null. */
@@ -172,15 +218,23 @@ export function readListedShipment(raw: unknown): ListedShipment | null {
   const invoice = obj(s.invoice);
   const recipient = obj(s.recipient);
   const tracking = obj(s.onlineTracking);
+  const status = str(s.status, 64);
+  const services = list(s.services, MAX_ITEMS_PER_SHIPMENT)
+    .map(readService)
+    .filter((sv): sv is ListedService => sv !== null);
   return {
     id: str(s.id, 64),
     number: str(s.number, 64),
-    status: str(s.status, 64),
+    status,
     createdAt: str(s.createdAt, 40) ?? str(s.dateTime, 40),
-    deleted: str(s.deletedAt, 40) !== null,
+    deleted: status === "Deleted" || (status === null && str(s.deletedAt, 40) !== null),
+    deletionUnclear: status !== null && status !== "Deleted" && str(s.deletedAt, 40) !== null,
     clientOrder: str(s.clientOrder, 200),
+    customerNumber: str(invoice?.customerNumber, 100),
     payerType: str(s.payerType, 32),
     payerContractNumber: str(s.payerContractNumber, 64),
+    paymentStatus: str(s.paymentStatus, 40),
+    currencyCode: str(s.currencyCode, 3)?.toUpperCase() ?? null,
     sender: readSender(s.sender),
     recipientCountry: country(recipient?.countryCode),
     invoice: invoice
@@ -198,23 +252,25 @@ export function readListedShipment(raw: unknown): ListedShipment | null {
     parcels: list(s.parcels, MAX_PARCELS_PER_SHIPMENT)
       .map(readParcel)
       .filter((p): p is ListedParcel => p !== null),
-    mainServices: list(s.services, MAX_ITEMS_PER_SHIPMENT)
-      .map(obj)
-      .filter((sv): sv is Record<string, unknown> => sv !== null && str(sv.service_type, 40) === "MainService")
-      .map((sv) => str(sv.service_name, 120))
-      .filter((n): n is string => n !== null),
+    services,
+    mainServices: services.filter((sv) => sv.type === "MainService" && sv.name !== null).map((sv) => sv.name!),
     trackingCode: str(tracking?.tracking_status_code, 10),
   };
 }
 
-/** Сторінка відповіді GET /shipments → розібрані накладні (некоректні елементи пропускаються). */
-export function readListedShipmentsPage(body: unknown): ListedShipmentsPage {
+/**
+ * Сторінка відповіді GET /shipments → розібрані накладні (некоректні елементи пропускаються). null — у відповіді немає масиву
+ * items, тобто це не список накладних (інша форма, повідомлення про помилку з HTTP 200): «накладних немає» з цього НЕ випливає.
+ * Лічильники сторінок: v.1.0 — current_page / last_page, v.2.0 — currentPage / lastPage.
+ */
+export function readListedShipmentsPage(body: unknown): ListedShipmentsPage | null {
   const b = obj(body);
-  const items = Array.isArray(b?.items) ? b.items : [];
+  if (!b || !Array.isArray(b.items)) return null;
   return {
-    currentPage: positiveInt(b?.current_page),
-    lastPage: positiveInt(b?.last_page),
-    total: num(b?.total),
-    items: items.map(readListedShipment).filter((s): s is ListedShipment => s !== null),
+    currentPage: positiveInt(b.current_page ?? b.currentPage),
+    lastPage: positiveInt(b.last_page ?? b.lastPage),
+    total: num(b.total),
+    rows: b.items.length,
+    items: b.items.map(readListedShipment).filter((s): s is ListedShipment => s !== null),
   };
 }

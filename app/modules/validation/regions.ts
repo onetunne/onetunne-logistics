@@ -1,6 +1,6 @@
 /**
  * Довідник регіонів (штатів, провінцій, територій) для країн, де регіон в адресі обов'язковий
- * (provinceRequired у типових правилах країн: US, CA, AU).
+ * (provinceRequired у типових правилах країн: US, CA, AU, IE).
  *
  * Shopify зберігає в адресі provinceCode — саме ці коди тут і перелічено (частина коду ISO 3166-2
  * після «XX-»). Якщо provinceCode немає, синхронізація зберігає назву регіону — для неї
@@ -12,9 +12,10 @@
  *   (військова пошта). Код UM (Зовнішні малі острови США) свідомо не включено: у USPS його немає.
  * - CA: ISO 3166-2:CA (10 провінцій, 3 території) = коди Canada Post.
  * - AU: ISO 3166-2:AU (6 штатів, 2 території) = скорочення Australia Post.
+ * - IE: ISO 3166-2:IE (26 графств) = коди Shopify. Nova Post вимагає `region` для Ірландії (OpenAPI «Create shipments»).
  */
 
-export type RegionKind = "state" | "province" | "territory" | "district" | "freely_associated" | "military";
+export type RegionKind = "state" | "province" | "territory" | "district" | "freely_associated" | "military" | "county";
 
 export interface Region {
   /** Код регіону без префікса країни (як provinceCode у Shopify), напр. "NY". */
@@ -121,10 +122,42 @@ const AU_REGIONS: readonly Region[] = [
   r("NT", "Northern Territory", "territory"),
 ];
 
+const county = (code: string, name: string): Region => r(code, name, "county", [`County ${name}`, `Co. ${name}`]);
+
+const IE_REGIONS: readonly Region[] = [
+  county("CW", "Carlow"),
+  county("CN", "Cavan"),
+  county("CE", "Clare"),
+  county("CO", "Cork"),
+  county("DL", "Donegal"),
+  county("D", "Dublin"),
+  county("G", "Galway"),
+  county("KY", "Kerry"),
+  county("KE", "Kildare"),
+  county("KK", "Kilkenny"),
+  county("LS", "Laois"),
+  county("LM", "Leitrim"),
+  county("LK", "Limerick"),
+  county("LD", "Longford"),
+  county("LH", "Louth"),
+  county("MO", "Mayo"),
+  county("MH", "Meath"),
+  county("MN", "Monaghan"),
+  county("OY", "Offaly"),
+  county("RN", "Roscommon"),
+  county("SO", "Sligo"),
+  county("TA", "Tipperary"),
+  county("WD", "Waterford"),
+  county("WH", "Westmeath"),
+  county("WX", "Wexford"),
+  county("WW", "Wicklow"),
+];
+
 export const REGIONS: Readonly<Record<string, readonly Region[]>> = {
   US: US_REGIONS,
   CA: CA_REGIONS,
   AU: AU_REGIONS,
+  IE: IE_REGIONS,
 };
 
 /** Регіони країни або null, якщо довідника для країни немає (перевірка коду неможлива). */
@@ -170,7 +203,7 @@ export function regionCandidates(country: string | null, value: string): string[
   for (const reg of regions) {
     if ([reg.name, ...(reg.aliases ?? [])].some((n) => regionNameKey(n) === key)) add(reg.code);
   }
-  const iso = /^([A-Za-z]{2})[-\s]([A-Za-z]{2,3})$/.exec(value.trim());
+  const iso = /^([A-Za-z]{2})[-\s]([A-Za-z]{1,3})$/.exec(value.trim());
   if (iso && iso[1]?.toUpperCase() === country.trim().toUpperCase()) {
     const reg = findRegionByCode(country, (iso[2] ?? "").toUpperCase());
     if (reg) add(reg.code);

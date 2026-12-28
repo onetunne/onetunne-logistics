@@ -1,7 +1,9 @@
-/** Габарити з метаполів (чиста логіка), назва резервної схеми, дозволи дій розділу «Магазин Shopify». */
+/** Габарити з метаполів (чиста логіка), назва резервної схеми, межа дня порівняння, дозволи дій розділу «Магазин Shopify». */
 import { describe, expect, it } from "vitest";
+import { ordersCreatedSinceQuery, ORDERS_INDEX_QUERY } from "~/integrations/shopify/store-graphql";
+import { zonedDayStart } from "~/modules/shopify-sync/completeness.server";
 import { looksLikeDimensionDefinition, metafieldToMm, resolveDimensions } from "~/modules/shopify-sync/dimensions";
-import { archiveSchemaName } from "~/modules/shopify-sync/store-binding.server";
+import { archiveSchemaName, comparisonTimeZone, defaultImportSince } from "~/modules/shopify-sync/store-binding.server";
 import { runStoreIntent } from "~/modules/shopify-sync/store-actions.server";
 import { dimensionsMappingConfigured, shopifyDimensionsSchema } from "~/modules/settings/schema";
 import type { RequestContext } from "~/server/types";
@@ -82,6 +84,25 @@ describe("archive schema name", () => {
     expect(name).toContain("rfgsje_pw");
     expect(name.length).toBeLessThanOrEqual(63);
     expect(archiveSchemaName(null, new Date("2026-12-12T21:05:09Z"))).toMatch(/^ot_archive_[a-z0-9_]+$/);
+  });
+});
+
+describe("orders since a date: one and the same moment for Shopify and the app", () => {
+  const queryFor = (date: string, zone: string | null) => ordersCreatedSinceQuery(zonedDayStart(date, comparisonTimeZone(zone)));
+  it("Shopify gets the exact moment (UTC, quoted) of midnight in the shop time zone, not a bare date", () => {
+    expect(queryFor("2026-10-20", "Europe/Kyiv")).toBe("created_at:>='2026-10-19T21:00:00Z'");
+    expect(queryFor("2026-12-01", "Europe/Kyiv")).toBe("created_at:>='2026-11-30T22:00:00Z'");
+    expect(queryFor("2026-12-01", "America/New_York")).toBe("created_at:>='2026-12-01T05:00:00Z'");
+    expect(queryFor("2026-12-01", null)).toBe("created_at:>='2026-12-01T00:00:00Z'");
+  });
+  it("the order list is read without names, addresses and contacts of the customers", () => {
+    expect(ORDERS_INDEX_QUERY).not.toMatch(/email|phone|address|customer|displayName/i);
+  });
+  it("without a date chosen by the owner: everything with read_all_orders, otherwise what Shopify returns — 60 days", () => {
+    const now = new Date("2026-12-28T10:00:00Z");
+    expect(defaultImportSince("read_all_orders", now)).toBe("2000-01-01");
+    expect(defaultImportSince("read_orders", now)).toBe("2026-10-29");
+    expect(defaultImportSince(null, now)).toBe("2026-10-29");
   });
 });
 

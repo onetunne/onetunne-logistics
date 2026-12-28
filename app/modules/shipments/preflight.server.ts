@@ -5,17 +5,19 @@
  * навіть коли реальне створення ще вимкнено (Nova Post без NOVA_POST_SHIPMENTS_ENABLED).
  *
  * Не гарантує, що перевізник прийме накладну: частину правил (довідники, договір, тарифи) перевіряє лише сам
- * перевізник під час створення. Без персональних даних у результаті (лише країна/місто одержувача).
+ * перевізник під час створення. З даних одержувача в результаті — лише країна, місто й номер будинку з квартирою.
  */
 import { isOrderFulfilledInShopify } from "~/domain/order-status";
 import { requirePermission } from "~/domain/permissions";
+import type { CustomsPayerDecision, CustomsPayerReason } from "~/integrations/carriers/nova-post/customs-fees";
 import { EU_COUNTRY_CODES, NOVA_POST_CODE, NOVA_POST_DIVISION_NUMBER_PATTERN } from "~/integrations/carriers/nova-post/mapping";
-import type { CarrierErrorDetail } from "~/integrations/carriers/types";
+import type { CarrierErrorDetail, Money } from "~/integrations/carriers/types";
 import { loadCountryRules, loadLineItems, loadOrderRow, toValidationInput } from "~/modules/orders/repository.server";
 import { validationOptions } from "~/modules/orders/workflow.server";
 import { getSettings } from "~/modules/settings/settings.server";
+import { externalBlock, externalWaybillCheck, savedCabinet } from "~/modules/shipments/external-waybills.server";
 import { requiresRealData, substituteDataParams, substituteDataProblems } from "~/modules/shipments/real-data";
-import { dryRunShipmentRequest, findActiveShipment, missingShipperFields } from "~/modules/shipments/waybill.server";
+import { dryRunShipmentRequest, findActiveShipment, missingShipperFields, withoutStaleParcel } from "~/modules/shipments/waybill.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import { validateOrder } from "~/modules/validation";
 import type { ServiceContext } from "~/server/types";
@@ -25,6 +27,8 @@ export const PREFLIGHT_CHECKS = [
   "carrier",
   "status",
   "shopify",
+  /** Накладної, зробленої поза застосунком, не видно (збережені дані; кабінет перечитує лише створення). */
+  "external",
   "shipper",
   "division",
   "validation",
@@ -41,11 +45,55 @@ export interface PreflightCheck {
   params?: Record<string, string | number>;
 }
 
+/**
+ * Попередження, які НЕ блокують створення: наслідок, про який власник має знати до натискання кнопки. Текст — i18n
+ * `order.preflight.notice.<key>`.
+ */
+export const PREFLIGHT_NOTICES = [
+  /** Налаштовано DDP, але за правилами Nova Post мито цього відправлення сплатить одержувач. */
+  "dutiesByRecipient",
+  /** Nova Post дозволяє відправнику платити, але межу вартості не порівняно (немає курсу чи самої межі). */
+  "dutiesLimitNotChecked",
+  /** Відповіді довідника Nova Post для країни немає; платника «відправник» усе одно вказано в накладній (ЄС, GB, US). */
+  "dutiesNotConfirmed",
+  /** Відповіді немає, і платника в накладній не вказуємо — типово Nova Post стягує мито з одержувача. */
+  "dutiesPayerNotSent",
+  /** Платник доставки — відправник, а номера договору немає: Nova Post мовчки переходить на готівку. */
+  "contractMissing",
+] as const;
+export type PreflightNotice = (typeof PREFLIGHT_NOTICES)[number];
+
+/** Рішення про платника мита в тому вигляді, який показують перевірка перед створенням і картка накладної. */
+export function customsPayerSummary(payer: CustomsPayerDecision | null | undefined) {
+  return payer?.reason ? { who: payer.payer, reason: payer.reason, limit: payer.limit, sent: payer.send } : null;
+}
+
+function payerNotice(payer: CustomsPayerDecision | null): PreflightNotice | null {
+  switch (payer?.reason) {
+    case "sender_not_allowed":
+    case "over_limit":
+      return "dutiesByRecipient";
+    case "limit_not_checked":
+      return "dutiesLimitNotChecked";
+    case "not_confirmed":
+      return payer.send ? "dutiesNotConfirmed" : "dutiesPayerNotSent";
+    default:
+      // Дозволено довідником або DAP вибрав сам власник — нового наслідку немає.
+      return null;
+  }
+}
+
 export interface PreflightSummary {
   senderBranch: string | null;
   senderBranchFromDirectory: boolean;
   recipientCountry: string;
   recipientCity: string;
+  /**
+   * Номер будинку й решта рядка 1 (квартира) — так, як їх отримає перевізник: людина має помітити переплутану квартиру до
+   * створення. null у building — номера не видно (carrierProblems). Вулиці тут немає навмисно.
+   */
+  recipientBuilding: string | null;
+  recipientUnit: string | null;
   packageCode: string;
   parcelSource: string;
   /** null — габарити невідомі (перевізник рахує за фактичною вагою). */
@@ -56,7 +104,10 @@ export interface PreflightSummary {
   weightSource: "manual" | "computed";
   declaredValue: { amount: string; currency: string };
   customs: {
+    /** Умова поставки, що справді піде перевізнику (може відрізнятися від налаштувань — див. payer). */
     incoterm: string;
+    /** Хто сплачує мито й чому (Nova Post, міжнародні відправлення); null — діє лише умова поставки. */
+    payer: { who: CustomsPayerDecision["payer"]; reason: CustomsPayerReason; limit: Money | null; sent: boolean } | null;
     invoiceType: string;
     total: { amount: string; currency: string };
     items: number;
@@ -72,8 +123,10 @@ export interface PreflightSummary {
 export interface WaybillPreflight {
   carrier: { code: string; displayName: string; mode: string; canCreate: boolean; canValidate: boolean } | null;
   checks: PreflightCheck[];
-  /** Помилки запиту за правилами перевізника (поле + текст перевізника англійською, як у документації). */
+  /** Помилки запиту за правилами перевізника (поле + текст англійською; мовою інтерфейсу — components/carrier-problem.ts). */
   carrierProblems: Array<{ field: string | null; message: string }>;
+  /** Попередження без блокування: на `ready` не впливають. */
+  notices: PreflightNotice[];
   summary: PreflightSummary | null;
   /** Усі перевірки пройдено (реальне створення може бути ще вимкнено — carrier.canCreate). */
   ready: boolean;
@@ -107,6 +160,8 @@ export async function preflightWaybill(ctx: ServiceContext, orderId: string): Pr
   checks.push({ key: "carrier", ok: carrier !== null, params: carrier ? { carrier: carrier.displayName } : {} });
   checks.push({ key: "status", ok: order.status === "awaiting_review", params: { status: order.status } });
   checks.push({ key: "shopify", ok: !shopifyLinesPending(order) && !isOrderFulfilledInShopify(order) });
+  const external = externalBlock(await externalWaybillCheck(ctx.db, order, await savedCabinet(ctx), ctx.now()));
+  checks.push({ key: "external", ok: external === null, params: external?.params ?? {} });
 
   const settings = await getSettings(ctx.db);
   const missing = missingShipperFields(settings);
@@ -117,11 +172,12 @@ export async function preflightWaybill(ctx: ServiceContext, orderId: string): Pr
   }
 
   const items = await loadLineItems(ctx.db, orderId);
-  const check = validateOrder(toValidationInput({ order, items }), await loadCountryRules(ctx.db), await validationOptions(ctx.db));
+  const effective = await withoutStaleParcel(ctx.db, order);
+  const check = validateOrder(toValidationInput({ order: effective, items }), await loadCountryRules(ctx.db), await validationOptions(ctx.db));
   checks.push({ key: "validation", ok: !check.blocking, params: { count: check.issues.filter((i) => i.severity === "error").length } });
 
   // Той самий запит, що й createWaybill (коробка, вага, митні позиції); reference — тимчасовий (нічого не записується).
-  const request = await dryRunShipmentRequest(ctx.db, order, items, settings, ctx.now());
+  const request = await dryRunShipmentRequest(ctx.db, order, items, settings, ctx.now(), { carrierCode: adapter?.code, mode: ctx.mode });
   if (adapter && requiresRealData(adapter)) {
     const substitutes = substituteDataProblems(request);
     checks.push({ key: "realData", ok: substitutes.length === 0, params: substituteDataParams(substitutes) });
@@ -132,6 +188,14 @@ export async function preflightWaybill(ctx: ServiceContext, orderId: string): Pr
     checks.push({ key: "carrierRules", ok: carrierProblems.length === 0, params: { count: carrierProblems.length } });
   }
 
+  const payer = request.customsPayer;
+  const notices = [payerNotice(payer)].filter((n) => n !== null);
+  // Документація (payerContractNumber): для платника Sender із безготівковою оплатою без номера договору «the payment method will
+  // automatically default to cash» — Nova Post про це не повідомляє. Сам номер тут не показується (його бачить лише власник).
+  if (adapter?.code === NOVA_POST_CODE && settings.novaPost.payerType === "Sender" && !settings.novaPost.payerContractNumber.trim()) {
+    notices.push("contractMissing");
+  }
+
   const parcel = request.parcels[0]!;
   const division = settings.shipper.senderDivision;
   const summary: PreflightSummary = {
@@ -139,6 +203,8 @@ export async function preflightWaybill(ctx: ServiceContext, orderId: string): Pr
     senderBranchFromDirectory: division !== null,
     recipientCountry: request.recipient.address.countryCode,
     recipientCity: request.recipient.address.city,
+    recipientBuilding: request.recipient.address.building ?? null,
+    recipientUnit: request.recipient.address.unit ?? null,
     packageCode: request.packageCode,
     parcelSource: request.parcelSource,
     dimensionsCm: { length: parcel.lengthCm, width: parcel.widthCm, height: parcel.heightCm },
@@ -150,6 +216,7 @@ export async function preflightWaybill(ctx: ServiceContext, orderId: string): Pr
     customs: request.customs
       ? {
           incoterm: request.customs.incoterm,
+          payer: customsPayerSummary(payer),
           invoiceType: request.customs.invoiceType,
           total: request.customs.totalValue,
           items: request.customsItems.length,
@@ -161,5 +228,5 @@ export async function preflightWaybill(ctx: ServiceContext, orderId: string): Pr
         }
       : null,
   };
-  return { carrier, checks, carrierProblems, summary, ready: checks.every((c) => c.ok) };
+  return { carrier, checks, carrierProblems, notices, summary, ready: checks.every((c) => c.ok) };
 }

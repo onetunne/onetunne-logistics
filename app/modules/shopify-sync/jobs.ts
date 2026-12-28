@@ -38,6 +38,8 @@ export const JOB = {
   dimensionsPage: "shopify.dimensions_page",
   /** Щоденна повна повторна синхронізація каталогу (товари, ціни, залишки, габарити) — ланцюжок (store-binding.server.ts). */
   scheduledCatalogSync: "shopify.catalog_scheduled",
+  /** Щоденна перевірка «усі оплачені замовлення Shopify є в застосунку» з дозавантаженням — ланцюжок (completeness.server.ts). */
+  ordersCheck: "shopify.orders_check",
 } as const;
 
 /** dedupeKey завдання синхронізації замовлення (webhooks, імпорт, повторне читання після скасування накладної). */

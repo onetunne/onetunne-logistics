@@ -1,14 +1,18 @@
 /**
  * «Звірка з накладними Nova Post» — сервер (PGlite, імітація API Nova Post; справжнього API в тестах немає):
  * лише власник; без ключа (демо) — без мережевих запитів; лише GET (нічого не створюється); сторінки кабінету;
- * відстеження тим самим адаптером; план застосовується лише до порожніх полів, повторно — «нічого не змінено».
- * Накладні й товари — вигадані.
+ * відстеження тим самим адаптером, що й робоче опитування; план застосовується лише до порожніх полів, повторно — «нічого не
+ * змінено». Накладні ↔ замовлення на справжньому ланцюжку — cabinet.test.ts. Накладні й товари — вигадані.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, isNotNull, notInArray, sql } from "drizzle-orm";
-import { auditLog, orders, productVariants, shipments } from "~/db/schema";
-import { ForbiddenError } from "~/domain/permissions";
-import { trackingDiagnosis } from "~/modules/carrier-review/nova-post-review";
+import { auditLog, orderExternalWaybills, orders, productVariants, settings, shipments } from "~/db/schema";
+import { ForbiddenError, SYSTEM_ACTOR, type Actor } from "~/domain/permissions";
+import { NovaPostAdapter } from "~/integrations/carriers/nova-post/adapter.server";
+import { NovaPostClient, NOVA_POST_ENDPOINTS } from "~/integrations/carriers/nova-post/client.server";
+import { createCarrierRegistry } from "~/integrations/carriers/registry";
+import { resetEnvCache } from "~/lib/env.server";
+import { loadTrackingSource } from "~/modules/tracking/source-state.server";
 import { applyNovaPostReviewPlan, applyNovaPostSenderValues, runNovaPostWaybillReview } from "~/modules/carrier-review/nova-post-review.server";
 import { loadSettings, updateSetting } from "~/modules/settings/settings.server";
 import { ACTIVE_SHIPMENT_STATUSES } from "~/modules/shipments/waybill.server";
@@ -17,7 +21,9 @@ import { OWNER, STAFF, createTestEnv, type TestEnv } from "../helpers";
 const BASE = "https://api.example.invalid/v.1.0";
 
 let env: TestEnv;
+/** Оплачене замовлення без накладної: у Shopify вже є номер накладної, яку створив інший застосунок (її має й кабінет). */
 let paidOrder: string;
+const PAID_WAYBILL = "20450000000001";
 let shipmentsBefore: number;
 
 beforeAll(async () => {
@@ -29,12 +35,13 @@ beforeAll(async () => {
   );
   const withWaybill = env.handle.db.select({ id: shipments.orderId }).from(shipments).where(inArray(shipments.status, [...ACTIVE_SHIPMENT_STATUSES]));
   const [paid] = await env.handle.db
-    .select({ orderNumber: orders.orderNumber })
+    .select({ id: orders.id, orderNumber: orders.orderNumber })
     .from(orders)
     .where(and(eq(orders.status, "paid"), notInArray(orders.id, withWaybill)))
     .limit(1);
   if (!paid) throw new Error("demo: no paid order without a waybill");
   paidOrder = paid.orderNumber;
+  await env.handle.db.insert(orderExternalWaybills).values({ orderId: paid.id, numberNorm: PAID_WAYBILL, numberClass: "ua14", source: "shopify_fulfillment", createdBy: "test" });
   const [row] = await env.handle.db.select({ c: sql<number>`count(*)::int` }).from(shipments);
   shipmentsBefore = Number(row?.c ?? 0);
 });
@@ -61,11 +68,11 @@ function cabinetShipment(i: number, createdAt: string, item: Record<string, unkn
 
 const TYRE = { customerId: "OT-TR-1025", hsCode: "4011.50.00.00", name: "Покришка 10x2.5", nameEng: "Scooter tyre 10x2.5", materialEng: "Rubber", madeInCountryCode: "UA", actualWeight: 900, amount: 1 };
 
-function fakeApi(opts: { lastPage?: number; shipmentsStatus?: number; trackingNotFound?: boolean; worldFound?: boolean; pages?: Record<string, unknown[]> } = {}) {
+function fakeApi(opts: { lastPage?: number; shipmentsStatus?: number; trackingNotFound?: boolean; trackingDown?: boolean; pages?: Record<string, unknown[]> } = {}) {
   const lastPage = opts.lastPage ?? 3;
   const calls: { method: string; host: string; path: string; query: URLSearchParams }[] = [];
   const pages: Record<string, unknown[]> = opts.pages ?? {
-    "1": [cabinetShipment(1, "2026-11-01T10:00:00Z", TYRE, { clientOrder: paidOrder }), cabinetShipment(2, "2026-11-02T10:00:00Z", TYRE)],
+    "1": [cabinetShipment(1, "2026-11-01T10:00:00Z", TYRE, { clientOrder: "Qwert 1" }), cabinetShipment(2, "2026-11-02T10:00:00Z", TYRE)],
     "2": [cabinetShipment(3, "2026-12-01T10:00:00Z", { ...TYRE, customerId: "OT-LT-STD", hsCode: "8512.10.00.00", nameEng: "LED light set", name: "Світло LED", materialEng: "Plastic" })],
     [String(lastPage)]: [cabinetShipment(4, "2026-12-15T10:00:00Z", TYRE, { onlineTracking: { tracking_status_code: "4" } })],
   };
@@ -84,22 +91,21 @@ function fakeApi(opts: { lastPage?: number; shipmentsStatus?: number; trackingNo
         return json(200, { current_page: 1, last_page: 1, total: wanted.length, items: all.filter((x) => wanted.includes(x.number)) });
       }
       const page = u.searchParams.get("page") ?? "1";
-      return json(200, { current_page: Number(page), last_page: lastPage, per_page: 50, total: lastPage * 50, items: pages[page] ?? [] });
+      return json(200, { current_page: Number(page), last_page: lastPage, per_page: 50, total: Object.values(pages).flat().length, items: pages[page] ?? [] });
     }
     if (method === "GET" && path === "/shipments/tracking/history") {
+      if (opts.trackingDown) return json(503, { errors: { "": "temporarily unavailable" } });
       const numbers = u.searchParams.getAll("numbers[]");
       return json(200, { items: numbers.map((n) => ({ id: "1", number: n, history_tracking: [] })) });
     }
     if (method === "GET" && path === "/shipments/tracking") {
-      if (u.host === "api.novapost.com" && opts.worldFound) {
-        const numbers = u.searchParams.getAll("numbers[]");
-        return json(200, { currentStatus: numbers.map((n) => ({ number: n, statusCode: "4", status: "x", statusDate: "2026-12-16T10:00:00Z" })) });
-      }
+      if (opts.trackingDown) return json(503, { errors: { "": "temporarily unavailable" } });
       if (opts.trackingNotFound) return json(404, { errors: { "": "Shipments not found 20450000000001" } });
       const numbers = u.searchParams.getAll("numbers[]");
       return json(200, {
-        currentStatus: numbers.map((n, i) => ({ number: n, statusCode: i === 0 ? "4242" : "4", status: "x", statusDate: "2026-12-16T10:00:00Z" })),
-        historyOnlineTracking: [],
+        currentStatus: numbers.map((n) => ({ number: n, statusCode: "4", status: "x", statusDate: "2026-12-16T10:00:00Z" })),
+        // Подія з кодом, якого немає в документації: відстеження працює, але код треба побачити.
+        historyOnlineTracking: numbers.slice(0, 1).map((n) => ({ number: n, code: "4242", eventStatus: "Passed", date: "2026-12-15T10:00:00Z" })),
       });
     }
     return json(404, { errors: { "": "not found" } });
@@ -114,10 +120,20 @@ async function variantBySku(sku: string) {
 }
 
 describe("Nova Post waybill review (server)", () => {
+  // Метод відстеження, знайдений одним тестом, збережено в базі: наступний починав би з нього.
+  beforeEach(async () => {
+    await env.handle.db.delete(settings).where(inArray(settings.key, ["state.nova_post_tracking", "state.nova_post_cabinet"]));
+  });
+
   it("owner only; without a key (demo) nothing is requested", async () => {
     const api = fakeApi();
-    await expect(runNovaPostWaybillReview(env.ctx(STAFF), { apiKey: "k", baseUrl: BASE, fetch: api.fetch })).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(applyNovaPostReviewPlan(env.ctx(STAFF), "[]")).rejects.toBeInstanceOf(ForbiddenError);
+    // Роль перевіряється окремо: навіть дозвіл settings.manage не відкриває реквізитів власника нікому, крім нього.
+    const promoted: Actor = { ...STAFF, permissions: new Set([...STAFF.permissions, "settings.manage" as const]) };
+    for (const actor of [STAFF, promoted]) {
+      await expect(runNovaPostWaybillReview(env.ctx(actor), { apiKey: "k", baseUrl: BASE, fetch: api.fetch })).rejects.toBeInstanceOf(ForbiddenError);
+      await expect(applyNovaPostReviewPlan(env.ctx(actor), "[]")).rejects.toBeInstanceOf(ForbiddenError);
+      await expect(applyNovaPostSenderValues(env.ctx(actor), { senderName: "x" })).rejects.toBeInstanceOf(ForbiddenError);
+    }
     expect(await runNovaPostWaybillReview(env.ctx(OWNER), { fetch: api.fetch })).toEqual({ ok: false, reason: "not_configured" });
     expect(api.calls).toEqual([]);
   });
@@ -132,23 +148,33 @@ describe("Nova Post waybill review (server)", () => {
     const api = fakeApi({ lastPage: 3 });
     const r = await runNovaPostWaybillReview(env.ctx(OWNER), { apiKey: "k", baseUrl: BASE, fetch: api.fetch });
     if (!r.ok) throw new Error(`review failed: ${JSON.stringify(r)}`);
-    expect(r.fetch).toEqual({ total: 150, lastPage: 3, pages: [1, 3, 2] });
+    expect(r.fetch).toEqual({ total: 4, pages: [1, 3, 2], complete: true, coveredSince: null });
     expect(r.review.shipments).toMatchObject({ read: 4, considered: 4 });
     // Лише GET: авторизація, список, відстеження. Жодного створення, зміни чи видалення.
     expect(api.calls.every((c) => c.method === "GET")).toBe(true);
     expect([...new Set(api.calls.map((c) => c.path))].sort()).toEqual(["/clients/authorization", "/shipments", "/shipments/tracking"]);
     const tracked = api.calls.find((c) => c.path === "/shipments/tracking")!.query.getAll("numbers[]");
     expect(tracked[0]).toBe("20450000000004"); // найновіша першою
-    expect(r.tracking).toMatchObject({ requested: 4, returned: 4, undocumented: ["4242"], error: null, probes: [] });
+    expect(r.tracking).toMatchObject({
+      requested: 4,
+      returned: 4,
+      undocumented: ["4242"],
+      error: null,
+      documentOnly: 0,
+      statuses: [{ value: "accepted", n: 4 }],
+      methods: { working: [{ format: "ua", source: "full", movement: true }], attempts: [{ source: "full", requested: 4, found: 4, status: 200, reason: null }] },
+    });
     // Лише форма номерів (без самих номерів).
     expect(r.tracking.requestedShapes).toEqual([{ value: "99999999999999", n: 4 }]);
-    expect(r.review.orders.shapes).toEqual([{ value: paidOrder.replace(/\d/g, "9"), n: 1 }]);
+    expect(JSON.stringify(r.tracking)).not.toMatch(/2045000000000/);
+    expect(r.review.orders.shapes.clientOrder).toEqual([{ value: "AAAAA·9", n: 1 }]);
+    expect(Object.keys(r.appOrders).sort()).toEqual(["from", "to", "total"]);
     expect(r.appOrders.total).toBeGreaterThan(0);
-    expect(r.appOrders.shapes[0]?.value).toMatch(/^#9+$/);
+    expect(r.review.orders.shapes.order[0]?.value).toMatch(/^#9+$/);
     expect(r.review.shipments.eu).toBe(4);
 
     // Ризик дубля: оплачене замовлення без накладної в застосунку, а в кабінеті накладна вже є.
-    expect(r.review.orders).toMatchObject({ withClientOrder: 1, matched: 1, duplicateRisk: 1, duplicateRiskOrders: [paidOrder] });
+    expect(r.review.orders).toMatchObject({ waybills: 4, matched: 1, by: { tracking_number: 1 }, risk: { total: 1, orders: [paidOrder] }, unmatchedTails: ["0004", "0003", "0002"] });
     // План: покришка (без митних даних у демо) — з її рядків; у світла заповнюється лише порожній опис українською,
     // наявні HS-код, опис англійською й матеріал не чіпаються.
     const tyre = await variantBySku("OT-TR-1025");
@@ -169,7 +195,7 @@ describe("Nova Post waybill review (server)", () => {
 
     // Журнал і аудит — лише кількості; персональних даних одержувача у відповіді немає.
     const [audit] = await env.handle.db.select().from(auditLog).where(eq(auditLog.action, "nova_post.waybill_review"));
-    expect(audit?.details).toEqual({ read: 4, considered: 4, pages: 3, planRows: r.review.plan.length, duplicateRisk: 1, tracked: 4 });
+    expect(audit?.details).toEqual({ read: 4, considered: 4, pages: 3, planRows: r.review.plan.length, matched: 1, by: "tracking_number:1", risk: 1, tracked: 4 });
     const text = JSON.stringify(r);
     expect(text).not.toContain("Fictional Person");
     expect(text).not.toContain("+49000000000");
@@ -191,75 +217,61 @@ describe("Nova Post waybill review (server)", () => {
     expect(appliedAudit.at(-1)?.details).toEqual({ rows: r.review.plan.length, ok: true });
   });
 
-  it("tracking finds nothing → read-only probes explain why; an app order number with a prefix still matches by digits", async () => {
-    // Замовлення застосунку з префіксом у назві («#OT7777»), а в кабінеті — лише цифри «7777».
-    const withWaybill = env.handle.db.select({ id: shipments.orderId }).from(shipments).where(inArray(shipments.status, [...ACTIVE_SHIPMENT_STATUSES]));
-    const [other] = await env.handle.db
-      .select({ id: orders.id, orderNumber: orders.orderNumber })
-      .from(orders)
-      .where(and(eq(orders.status, "paid"), notInArray(orders.id, withWaybill), sql`${orders.orderNumber} <> ${paidOrder}`))
-      .limit(1);
-    if (!other) throw new Error("demo: need a second paid order without a waybill");
-    await env.handle.db.update(orders).set({ orderNumber: "#OT7777" }).where(eq(orders.id, other.id));
-    try {
-      const api = fakeApi({
-        lastPage: 1,
-        trackingNotFound: true,
-        pages: {
-          "1": [
-            cabinetShipment(11, "2026-12-10T10:00:00Z", TYRE, { id: "9011", clientOrder: "7777" }),
-            cabinetShipment(12, "2026-12-11T10:00:00Z", TYRE, { id: "9012" }),
-          ],
-        },
-      });
-      const r = await runNovaPostWaybillReview(env.ctx(OWNER), { apiKey: "k", baseUrl: BASE, fetch: api.fetch });
-      if (!r.ok) throw new Error(`review failed: ${JSON.stringify(r)}`);
-      expect(r.review.orders).toMatchObject({ withClientOrder: 1, matched: 1, duplicateRisk: 1, duplicateRiskOrders: ["#OT7777"], shapes: [{ value: "9999", n: 1 }] });
+  const TWO = { "1": [cabinetShipment(11, "2026-12-10T10:00:00Z", TYRE), cabinetShipment(12, "2026-12-11T10:00:00Z", TYRE)] };
 
-      // Відстеження: пакет 404 → по одному 404 → 0; тоді пробні запити (лише GET).
-      expect(r.tracking).toMatchObject({ requested: 2, returned: 0, error: null });
-      expect(r.tracking.probes.map((p) => [p.kind, p.status, p.found, p.requested])).toEqual([
-        ["tracking_numbers", 404, 0, 2],
-        ["tracking_ids", 404, 0, 2],
-        ["tracking_history", 200, 2, 2],
-        ["list_numbers", 200, 2, 2],
-        ["tracking_world", 404, 0, 2],
-      ]);
-      expect(trackingDiagnosis(r.tracking)).toBe("history_works");
-      // Проба міжнародного ендпоінта — лише GET на api.novapost.com (JWT — від нього ж).
-      const world = api.calls.filter((c) => c.host === "api.novapost.com");
-      expect(world.map((c) => c.path)).toEqual(["/clients/authorization", "/shipments/tracking"]);
-      const [byNumbers, , history, list] = r.tracking.probes;
-      // Помилка — без цифр (номер у тексті помилки маскується), ключі відповіді — лише імена.
-      expect(byNumbers?.error).toBe("Shipments not found #");
-      expect(history?.keys).toEqual(["items"]);
-      expect(list?.keys).toEqual(expect.arrayContaining(["items", "total"]));
-      expect(list?.shapes).toEqual([{ value: "99999999999999", n: 2 }]);
-      const idsCall = api.calls.find((c) => c.path === "/shipments/tracking" && c.query.getAll("ids[]").length > 0);
-      expect(idsCall?.query.getAll("ids[]")).toEqual(["9012", "9011"]);
-      expect(api.calls.every((c) => c.method === "GET")).toBe(true);
-      // Жодного номера накладної чи замовлення в результаті проб.
-      expect(JSON.stringify(r.tracking)).not.toMatch(/2045000000001[12]/);
-    } finally {
-      await env.handle.db.update(orders).set({ orderNumber: other.orderNumber }).where(eq(orders.id, other.id));
-    }
-  });
-
-  it("tracking works only on the international endpoint → «world_works»; no probe when the app already uses it", async () => {
-    const pages = { "1": [cabinetShipment(21, "2026-12-10T10:00:00Z", TYRE), cabinetShipment(22, "2026-12-11T10:00:00Z", TYRE)] };
-    const api = fakeApi({ lastPage: 1, trackingNotFound: true, worldFound: true, pages });
+  it("tracking methods do not know the numbers → the state of the document from the cabinet list; the walk over the methods is reported", async () => {
+    const api = fakeApi({ lastPage: 1, trackingNotFound: true, pages: TWO });
     const r = await runNovaPostWaybillReview(env.ctx(OWNER), { apiKey: "k", baseUrl: BASE, fetch: api.fetch });
     if (!r.ok) throw new Error(`review failed: ${JSON.stringify(r)}`);
-    expect(r.tracking.probes.find((p) => p.kind === "tracking_world")).toMatchObject({ status: 200, found: 2, requested: 2 });
-    // BasicTracking у фейку знаходить номери, але id-проби немає (id — не числа): висновок за пріоритетом — міжнародний ендпоінт.
-    expect(trackingDiagnosis(r.tracking)).toBe("world_works");
+    expect(r.tracking).toMatchObject({ requested: 2, returned: 2, documentOnly: 2, error: null, undocumented: [] });
+    expect(r.tracking.methods?.working).toMatchObject([{ format: "ua", source: "list", movement: false }]);
+    // Що відповів кожен метод — назва, HTTP-статус і скільки знайдено, без номерів.
+    expect(r.tracking.methods?.attempts).toEqual(expect.arrayContaining([expect.objectContaining({ source: "full", status: 404, reason: "not_found", found: 0, requested: 2 }), expect.objectContaining({ source: "list", status: 200, found: 2, requested: 2 })]));
+    expect(JSON.stringify(r.tracking)).not.toMatch(/2045000000001[12]/);
     expect(api.calls.every((c) => c.method === "GET")).toBe(true);
+    // Знайдений метод збережено: робоче опитування починає з нього.
+    expect(await loadTrackingSource(env.ctx(OWNER))).toMatchObject({ working: [{ source: "list" }], last: { requested: 2, found: 2, origin: "check" } });
+  });
 
-    // Робочий ендпоінт уже міжнародний → окремої проби немає.
-    const api2 = fakeApi({ lastPage: 1, trackingNotFound: true, pages });
-    const r2 = await runNovaPostWaybillReview(env.ctx(OWNER), { apiKey: "k", baseUrl: "https://api.novapost.com/v.1.0", fetch: api2.fetch });
-    if (!r2.ok) throw new Error("review failed");
-    expect(r2.tracking.probes.map((p) => p.kind)).not.toContain("tracking_world");
+  it("tracking is down → its error and the attempts are shown, the rest of the review is complete; «works», proven earlier, is not erased", async () => {
+    const before = fakeApi({ lastPage: 1, trackingNotFound: true, pages: TWO });
+    expect(await runNovaPostWaybillReview(env.ctx(OWNER), { apiKey: "k", baseUrl: BASE, fetch: before.fetch })).toMatchObject({ ok: true, tracking: { returned: 2 } });
+    const works = await loadTrackingSource(env.ctx(OWNER));
+    expect(works?.last).toMatchObject({ requested: 2, found: 2 });
+
+    const api = fakeApi({ lastPage: 1, trackingDown: true, pages: { "1": [cabinetShipment(13, "2026-12-10T10:00:00Z", TYRE, { number: "20459999000013" })] } });
+    const down = { ...api, fetch: vi.fn(async (url: string, init?: RequestInit) => (url.includes("numbers%5B%5D") || url.includes("numbers[]") ? new Response("{}", { status: 503 }) : api.fetch(url, init))) };
+    const r = await runNovaPostWaybillReview(env.ctx(OWNER), { apiKey: "k", baseUrl: BASE, fetch: down.fetch });
+    if (!r.ok) throw new Error(`review failed: ${JSON.stringify(r)}`);
+    expect(r.tracking).toMatchObject({ requested: 1, returned: 0, documentOnly: 0 });
+    expect(r.tracking.error).toMatch(/^unavailable: /);
+    expect(r.review.shipments.considered).toBe(1);
+    expect(r.tracking.methods?.attempts).toEqual(expect.arrayContaining([expect.objectContaining({ source: "list", status: 503, reason: "unavailable", found: 0, requested: 1 })]));
+    // Збій — не «Nova Post не знає накладних»: збережений стан відстеження (його показує «Готовність до запуску») той самий.
+    expect(await loadTrackingSource(env.ctx(OWNER))).toEqual(works);
+  });
+
+  it("production: the check runs through the adapter of the hourly polling, and the method it finds is used there at once", async () => {
+    vi.stubEnv("NOVA_POSHTA_API_KEY", "k");
+    resetEnvCache();
+    const api = fakeApi({ lastPage: 1, trackingNotFound: true, pages: TWO });
+    vi.stubGlobal("fetch", api.fetch);
+    try {
+      const client = new NovaPostClient({ apiKey: "k", baseUrl: NOVA_POST_ENDPOINTS.ua });
+      const adapter = new NovaPostAdapter({ client, settings: async () => (await loadSettings(env.handle.db)).values, allowShipmentCreation: false });
+      const ctx = { ...env.ctx(SYSTEM_ACTOR), mode: "production" as const, carriers: createCarrierRegistry([adapter], "nova_post") };
+      expect(adapter.trackingMethods.state().working).toEqual([]);
+      const r = await runNovaPostWaybillReview(ctx);
+      if (!r.ok) throw new Error(`review failed: ${JSON.stringify(r)}`);
+      expect(r.tracking.returned).toBe(2);
+      expect(adapter.trackingMethods.state().working).toMatchObject([{ format: "ua", source: "list" }]);
+      expect(api.calls.map((c) => c.host)).toContain(new URL(NOVA_POST_ENDPOINTS.ua).host);
+      expect(api.calls.every((c) => c.method === "GET")).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      resetEnvCache();
+    }
   });
 
   it("sender values: shown to the owner on mismatch (contract masked); «take from waybills» updates only chosen fields", async () => {
@@ -277,24 +289,28 @@ describe("Nova Post waybill review (server)", () => {
     const sender = { countryCode: "UA", divisionId: "div-1", companyName: "ФОП Тест Кабінет", name: "Тест Кабінет", phone: "+380 67 000 0001", email: "SENDER@example.invalid", companyTin: "1234567890" };
     const pages = {
       "1": [
-        cabinetShipment(31, "2026-12-10T10:00:00Z", TYRE, { sender, payerType: "ThirdPerson", payerContractNumber: "ДОГ-777123" }),
-        cabinetShipment(32, "2026-12-11T10:00:00Z", TYRE, { sender, payerType: "ThirdPerson", payerContractNumber: "ДОГ-777123" }),
+        cabinetShipment(31, "2026-12-10T10:00:00Z", TYRE, { sender, payerContractNumber: "ДОГ-777123" }),
+        cabinetShipment(32, "2026-12-11T10:00:00Z", TYRE, { sender, payerContractNumber: "ДОГ-777123" }),
+        cabinetShipment(33, "2026-12-11T10:00:00Z", TYRE, { sender, payerType: "ThirdPerson", payerContractNumber: "ЧУЖ-555888" }),
       ],
     };
     try {
       const r = await runNovaPostWaybillReview(env.ctx(OWNER), { apiKey: "k", baseUrl: BASE, fetch: fakeApi({ lastPage: 1, pages }).fetch });
       if (!r.ok) throw new Error("review failed");
       const row = (k: string) => r.review.settings.find((x) => x.key === k)!;
-      expect(row("senderCompany").shown).toEqual({ ours: "ONE TUNNE TEST", theirs: [{ value: "ФОП Тест Кабінет", n: 2 }], distinct: 1 });
-      expect(row("senderName").shown).toEqual({ ours: "Тест Застосунок", theirs: [{ value: "Тест Кабінет", n: 2 }], distinct: 1 });
+      expect(row("senderCompany").shown).toEqual({ ours: "ONE TUNNE TEST", theirs: [{ value: "ФОП Тест Кабінет", n: 3 }], distinct: 1 });
+      expect(row("senderName").shown).toEqual({ ours: "Тест Застосунок", theirs: [{ value: "Тест Кабінет", n: 3 }], distinct: 1 });
       for (const k of ["senderPhone", "senderEmail", "senderTin"]) expect(row(k)).toMatchObject({ verdict: "match" });
-      expect(row("payerContract").shown?.theirs).toEqual([{ value: "••••7123", n: 2 }]);
-      expect(JSON.stringify(r)).not.toContain("777123");
+      expect(row("payerContract")).toMatchObject({ otherPayer: 1, shown: { theirs: [{ value: "••••7123", n: 2 }] } });
+      expect(JSON.stringify(r)).not.toMatch(/777123|5888/);
+      // Три накладні — замало, щоб вважати назву доведеною (потрібно 5).
+      expect(r.review.legalSender).toBeNull();
 
       await expect(applyNovaPostSenderValues(env.ctx(STAFF), { senderName: "x" })).rejects.toBeInstanceOf(ForbiddenError);
       expect(await applyNovaPostSenderValues(env.ctx(OWNER), {})).toEqual({ ok: false, reason: "nothing_selected" });
       expect(await applyNovaPostSenderValues(env.ctx(OWNER), { senderPhone: "+380" })).toEqual({ ok: false, reason: "invalid_field" });
-      expect(await applyNovaPostSenderValues(env.ctx(OWNER), { senderName: "x".repeat(121) })).toEqual({ ok: false, reason: "invalid_value" });
+      // Nova Post приймає назву й контактну особу до 100 знаків.
+      expect(await applyNovaPostSenderValues(env.ctx(OWNER), { senderName: "x".repeat(101) })).toEqual({ ok: false, reason: "invalid_value" });
       expect(await applyNovaPostSenderValues(env.ctx(OWNER), { senderCompany: "ФОП Тест Кабінет", senderName: "Тест Кабінет" })).toEqual({
         ok: true,
         changed: ["senderCompany", "senderName"],

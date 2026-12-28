@@ -4,6 +4,7 @@ import { adminClientFor, type AdminGraphql } from "~/integrations/shopify/admin-
 import { SHOP_CURRENCY_QUERY } from "~/integrations/shopify/graphql";
 import type { JobHandlers } from "~/modules/jobs/worker.server";
 import type { ServiceContext } from "~/server/types";
+import { applyWheelieBarMaterial } from "~/modules/products/wheelie-bar-material.server";
 import { runTrackingPollJob } from "~/modules/tracking/tracking.server";
 import { createInventorySyncHandlers } from "~/modules/inventory-sync/handlers.server";
 import { createFinanceJobHandlers } from "~/modules/finance/jobs.server";
@@ -23,12 +24,14 @@ import {
   syncCollectionsPage,
   syncProductCollections,
 } from "./collections.server";
-import { fulfillShipment, reportFulfillmentFailure } from "./fulfillment.server";
+import { ORDERS_CHECK_AFTER_FAILURE_MS, requestOrdersCheck, runOrdersCheck, settleBrokenImport } from "./completeness.server";
+import { fulfillShipment, reportFulfillmentFailure, requeueDeferredFulfillment } from "./fulfillment.server";
 import { runFulfillmentRefresh } from "./fulfillment-refresh.server";
 import { syncDimensionsPage } from "./dimensions.server";
+import { revalidateProductOrders } from "./product-revalidation.server";
 import { runScheduledCatalogSync } from "./store-binding.server";
 import { openNewVariantsFromShopify } from "./inventory-opening.server";
-import { ensureWebhookSubscriptions, type WebhookRegistrar } from "./webhook-subscriptions.server";
+import { enqueueWebhookSubscriptionCheck, ensureWebhookSubscriptions, type WebhookRegistrar } from "./webhook-subscriptions.server";
 import {
   JOB,
   importOrdersPage,
@@ -61,6 +64,8 @@ async function shopCurrency(admin: AdminGraphql, shop: string): Promise<string> 
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v : null);
+/** Час із корисного навантаження завдання (ISO) або null. */
+const time = (v: unknown) => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? new Date(v) : null);
 
 /**
  * Етап 5 (gap-14): варіанти, що з'явилися після ініціалізації складу, відкриваються тією самою формулою (знімок локації
@@ -76,6 +81,19 @@ async function autoOpenNewVariants(db: Db, admin: AdminGraphql, productGid: stri
   }
 }
 
+/**
+ * Матеріал «Steel» нових WHEELIE BAR (правило власника — products/wheelie-bar-material.server.ts). Збій не зриває
+ * синхронізацію: наступна синхронізація товару або щоденне автоматичне заповнення спробує знову.
+ */
+async function fillWheelieBarMaterial(ctx: ServiceContext) {
+  try {
+    const { filled } = await applyWheelieBarMaterial(ctx);
+    if (filled > 0) logger.info("products.material_filled", { filled });
+  } catch (e) {
+    logger.warn("products.material_fill_failed", { error: e });
+  }
+}
+
 /** Обробники фонових завдань синхронізації Shopify. */
 export function createSyncHandlers(deps: SyncDeps): JobHandlers {
   const ctx = () => ({ ...deps.serviceContext(), actor: SYSTEM_ACTOR });
@@ -87,15 +105,34 @@ export function createSyncHandlers(deps: SyncDeps): JobHandlers {
         const mode = p.mode === "import" || p.mode === "refresh" ? p.mode : "live";
         await syncOrder(ctx(), admin, String(p.orderGid), mode);
       },
+      // Замовлення остаточно не завантажилось: перевірка за хвилину назве його власнику й спробує ще раз. Не для завдань
+      // самої перевірки (check) — їх повторить розклад, інакше замовлення з постійною помилкою крутилося б безперервно, — і
+      // не для refresh: таке замовлення вже є в застосунку.
+      onDead: async (job) => {
+        const p = job.payload as Record<string, unknown>;
+        if (p.check || p.mode === "refresh") return;
+        await requestOrdersCheck(deps.db, { now: ctx().now(), delayMs: ORDERS_CHECK_AFTER_FAILURE_MS });
+      },
+    },
+    // Щодня: чи всі оплачені замовлення Shopify є в застосунку (лише читання Shopify; пропущені — завданнями syncOrder).
+    [JOB.ordersCheck]: {
+      run: async () => {
+        await runOrdersCheck(ctx(), deps.admin);
+      },
     },
     [JOB.syncProduct]: {
       run: async (job) => {
         const p = job.payload as Record<string, unknown>;
         const shop = String(p.shop);
-        const admin = await deps.admin(shop);
         const productGid = String(p.productGid);
+        // Дані товару вже збережено — лише повторна перевірка замовлень із ним (Shopify не запитується).
+        if (p.revalidateOrders === true) return revalidateProductOrders(ctx(), productGid, str(p.after));
+        const admin = await deps.admin(shop);
         const result = await syncProduct(deps.db, admin, productGid, await shopCurrency(admin, shop));
-        if (result === "saved") await autoOpenNewVariants(deps.db, admin, productGid);
+        if (result === "saved") {
+          await fillWheelieBarMaterial(ctx());
+          await autoOpenNewVariants(deps.db, admin, productGid);
+        }
         // Етап 5: колекції товару (автоматичні колекції змінюються зі зміною товару — collections/update тоді не приходить).
         if (result !== "deleted") await syncProductCollections(deps.db, admin, productGid);
       },
@@ -169,7 +206,8 @@ export function createSyncHandlers(deps: SyncDeps): JobHandlers {
         const p = job.payload as Record<string, unknown>;
         const shop = String(p.shop);
         const admin = await deps.admin(shop);
-        await syncProductsPage(deps.db, admin, shop, str(p.after), await shopCurrency(admin, shop));
+        await syncProductsPage(deps.db, admin, shop, str(p.after), await shopCurrency(admin, shop), time(p.startedAt));
+        await fillWheelieBarMaterial(ctx());
         await autoOpenNewVariants(deps.db, admin, null);
       },
     },
@@ -184,6 +222,8 @@ export function createSyncHandlers(deps: SyncDeps): JobHandlers {
     [JOB.scheduledCatalogSync]: {
       run: async () => {
         const outcome = await runScheduledCatalogSync(deps.db);
+        // Раз на добу — чи підписки на webhooks досі є в самому Shopify (після невдалих доставок він видаляє їх без сліду).
+        await enqueueWebhookSubscriptionCheck(deps.db, { force: true });
         logger.info("shopify.catalog_scheduled", { outcome });
       },
     },
@@ -201,6 +241,12 @@ export function createSyncHandlers(deps: SyncDeps): JobHandlers {
           failed: Array.isArray(p.failed) ? p.failed.map(String) : [],
         });
       },
+      // Ланцюжок сторінок обірвано: стан — «не завершено», а решту замовлень знайде й завантажить перевірка.
+      onDead: async () => {
+        const now = ctx().now();
+        await settleBrokenImport(deps.db, now);
+        await requestOrdersCheck(deps.db, { now, delayMs: ORDERS_CHECK_AFTER_FAILURE_MS });
+      },
     },
     [JOB.pushOrder]: {
       run: async (job) => {
@@ -212,10 +258,16 @@ export function createSyncHandlers(deps: SyncDeps): JobHandlers {
     [JOB.fulfillShipment]: {
       run: async (job) => {
         const p = job.payload as Record<string, unknown>;
-        await fulfillShipment(deps.db, await deps.admin(String(p.shop)), deps.serviceContext().carriers, {
+        const { carriers, now } = deps.serviceContext();
+        const at = now();
+        const deferredSince = time(p.deferredSince);
+        const outcome = await fulfillShipment(deps.db, await deps.admin(String(p.shop)), carriers, {
           shopifyOrderId: String(p.shopifyOrderId),
           shipmentId: String(p.shipmentId),
+          deferredSince,
+          now: at,
         });
+        if (outcome === "deferred") await requeueDeferredFulfillment(deps.db, job, deferredSince ?? at, at);
       },
       onDead: async (job, error) => reportFulfillmentFailure(deps.db, String((job.payload as Record<string, unknown>).shipmentId), error),
     },

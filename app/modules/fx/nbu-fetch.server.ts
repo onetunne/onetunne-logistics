@@ -69,12 +69,12 @@ async function fetchAndStore(
     rows = await input.source.fetchRates({ from: input.from, to: input.to, ...(input.currency ? { currency: input.currency } : {}) });
   } catch (error) {
     const code = error instanceof NbuFetchError ? error.code : "unknown";
-    await recordStatus(db, input.now, `error:${code}`);
+    if (!input.currency) await recordStatus(db, input.now, `error:${code}`);
     logger.warn("fx.nbu_fetch_failed", { code, currency: input.currency ?? null });
     throw jobError(error);
   }
   const stored = await storeOfficialRates(db, rows, { fetchedAt: input.now, mode: input.mode });
-  await recordStatus(db, input.now, rows.length === 0 ? "empty" : "ok");
+  if (!input.currency) await recordStatus(db, input.now, rows.length === 0 ? "empty" : "ok");
   if (stored.inserted > 0) await enqueueValuationPending(db);
   logger.info("fx.nbu_fetched", { rows: rows.length, inserted: stored.inserted, unchanged: stored.unchanged, conflicts: stored.conflicts });
   return { status: rows.length === 0 ? "empty" : "ok", ...stored };
@@ -203,6 +203,10 @@ export async function setNbuEnabled(ctx: OwnerCtx, input: { enabled: boolean; re
     reason: input.reason ?? null,
     ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
   });
-  if (r.ok && input.enabled) await scheduleFxChain(ctx.db, { now: ctx.now(), delayMs: FINANCE_JOB_TIMING.fxFetchFirstDelayMs });
+  if (r.ok && input.enabled) {
+    // Ланцюжок зазвичай уже стоїть у черзі (наступна ланка — до 6 год), тож перше отримання — окремим завданням одразу.
+    await scheduleFxChain(ctx.db, { now: ctx.now(), delayMs: FINANCE_JOB_TIMING.fxFetchFirstDelayMs });
+    if (settings.fx.autoFetch) await enqueueFxFetch(ctx.db, ctx.now());
+  }
   return { ok: r.ok, version: r.ok ? r.version : null };
 }

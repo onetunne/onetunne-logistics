@@ -70,6 +70,49 @@ describe("normalizePostalCode — reformatters", () => {
   });
 });
 
+describe("normalizePostalCode — a country mark before the code", () => {
+  // Такі індекси приймає Shopify Checkout (zip_regex «worldwide» 4.0.2); позначка країни — не частина індексу.
+  const cases: Array<[string, string, string]> = [
+    ["DE", "D-10115", "10115"],
+    ["DE", "de 10115", "10115"],
+    ["PL", "PL-00-950", "00-950"],
+    ["PL", "PL00950", "00-950"],
+    ["CZ", "CZ-110 00", "110 00"],
+    ["CZ", "cz11000", "110 00"],
+    ["SE", "SE-11455", "114 55"],
+    ["PT", "P1000-001", "1000-001"],
+    ["AT", "AT 1010", "1010"],
+    ["EE", "EST10111", "10111"],
+    ["SI", "SLO-1000", "1000"],
+    ["LV", "LV1050", "1050"],
+    ["LI", "LI-9490", "9490"],
+    ["RS", "SRB11000", "11000"],
+    ["US", "US 10001", "10001"],
+  ];
+  it.each(cases)("%s: %j → %j", (country, raw, expected) => {
+    expect(normalizePostalCode(raw, rule(country))).toEqual({ value: expected, changed: true });
+  });
+
+  it("the mark stays when the rest is not a code of the same country, and official prefixes are kept", () => {
+    const kept: Array<[string, string]> = [
+      ["DE", "D-1011"], // чотири цифри — не німецький індекс
+      ["DE", "A-10115"], // позначка іншої країни
+      ["DE", "PL-10115"],
+      ["GB", "GB SW1A 1AA"], // перед літерами індексу позначку не відрізнити
+      ["MT", "MT-VCT 1753"],
+      ["LT", "LT-01100"],
+      ["LU", "L-1009"],
+    ];
+    for (const [country, raw] of kept) expect(normalizePostalCode(raw, rule(country)).value, `${country} ${raw}`).toBe(raw);
+  });
+
+  it("a strange country code or an over-long value is safe", () => {
+    expect(() => normalizePostalCode("(10115", { ...rule("DE"), countryCode: "(" })).not.toThrow();
+    expect(normalizePostalCode("DE-10115", { ...rule("DE"), countryCode: "" }).value).toBe("DE-10115");
+    expect(normalizePostalCode(`D-${"1".repeat(60)}`, rule("DE")).value).toBe(`D-${"1".repeat(60)}`);
+  });
+});
+
 describe("normalizePostalCode — never adds or removes characters", () => {
   const rejected: Array<[string, string]> = [
     ["PL", "1234"], // не доповнюємо нулем до 01-234
@@ -85,7 +128,6 @@ describe("normalizePostalCode — never adds or removes characters", () => {
     ["PT", "100001"],
     ["JP", "10000001"],
     ["IE", "D02X28"],
-    ["SE", "SE-11455"],
     ["CZ", "1100"],
     ["SK", "811011"],
   ];
@@ -134,6 +176,30 @@ describe("DEFAULT_COUNTRY_RULES postal data", () => {
         changed: false,
       });
     }
+  });
+
+  it("covers the EU and the other countries the shop ships to; formats follow Google's address data", () => {
+    // Зразки (zipex) — Google Address Data Service; «ні» — інша довжина або діапазон поза країною.
+    const cases: Record<string, { ok: string[]; bad: string[] }> = {
+      CY: { ok: ["2008", "3304"], bad: ["200", "20088"] },
+      MT: { ok: ["NXR 01", "BZN 1130", "VCT 1753"], bad: ["1753", "VC 1753"] },
+      MC: { ok: ["98000", "98020"], bad: ["98100", "06000"] },
+      LI: { ok: ["9490", "9485", "9498", "FL-9490"], bad: ["9484", "9499", "8001"] },
+      IS: { ok: ["101", "320"], bad: ["10", "1010"] },
+      RS: { ok: ["11000", "106314"], bad: ["1100", "1100000"] },
+      BA: { ok: ["71000", "75273"], bad: ["7100", "BA-71000"] },
+      MD: { ok: ["2012", "MD-2012", "MD2012"], bad: ["201", "MD-20122"] },
+      GE: { ok: ["0101", "0179", "010112"], bad: ["101", "01011"] },
+      CL: { ok: ["8340457", "834-0457"], bad: ["834045", "83404577"] },
+    };
+    for (const [country, { ok, bad }] of Object.entries(cases)) {
+      const re = compilePostalPattern(rule(country)!.postalCodePattern!);
+      for (const v of ok) expect(re?.test(v), `${country} ${v}`).toBe(true);
+      for (const v of bad) expect(re?.test(v), `${country} ${v}`).toBe(false);
+      expect(rule(country)!.shippingEnabled, country).toBe(true);
+    }
+    const eu = "AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK".split(" ");
+    for (const code of eu) expect(RULES.get(code), code).toBeDefined();
   });
 
   it("country codes are unique uppercase ISO2", () => {

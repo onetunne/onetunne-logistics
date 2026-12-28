@@ -193,6 +193,38 @@ describe("NovaPostAdapter.createShipment", () => {
     expect(post.body).not.toHaveProperty("payerContractNumber");
   });
 
+  it("who pays customs is what the caller decided — outside the EU too", async () => {
+    const { adapter, api } = setup(() => ({ status: 201, json: CREATED }));
+    const req = request();
+    req.recipient = {
+      ...req.recipient,
+      phone: "+447400123456",
+      address: { countryCode: "GB", city: "London", postalCode: "SW1A 1AA", province: null, address1: "221 Example Street", address2: null, street: "Example Street", building: "221" },
+      registrationAddress: null,
+    };
+    await adapter.createShipment({ ...req, customs: { ...req.customs!, incoterm: "DDP", dutiesPayer: "Sender" } });
+    await adapter.createShipment({ ...req, customs: { ...req.customs!, incoterm: "DAP", dutiesPayer: "Recipient" } });
+    await adapter.createShipment({ ...req, customs: { ...req.customs!, incoterm: "DDP", dutiesPayer: null } });
+    expect(api.apiCalls().map((c) => (c.body as { invoice: Record<string, unknown> }).invoice).map((i) => [i.incoterm, i.payerFeesCustoms ?? "not sent"])).toEqual([
+      ["DDP", "Sender"],
+      ["DAP", "Recipient"],
+      ["DDP", "not sent"],
+    ]);
+  });
+
+  it("validation rules of 14 December 2026: named before the request, both in the pre-check and in the creation itself", async () => {
+    const { adapter, api } = setup(() => ({ status: 201, json: CREATED }));
+    const bad = { ...request(), recipient: { ...request().recipient, name: "Test <Recipient>", phone: `+${"1".repeat(20)}` } };
+    expect((await adapter.validateShipmentRequest(bad)).map((d) => [d.carrierCode, d.field])).toEqual([
+      ["recipient.name", "order"],
+      ["recipient.phone", "shipping.phone"],
+    ]);
+    const err = await carrierError(adapter.createShipment(bad));
+    expect(err.kind).toBe("rejected");
+    expect(err.message).toContain('does not accept the characters "<" and ">"');
+    expect(api.fetch).not.toHaveBeenCalled();
+  });
+
   it("uses serviceCode, then settings deliveryType; passes the contract number", async () => {
     const { adapter, api } = setup(() => ({ status: 201, json: CREATED }), {
       settings: { novaPost: { ...SETTINGS.novaPost, deliveryType: "economy", payerContractNumber: "CN-12345" } },
@@ -591,13 +623,16 @@ describe("NovaPostAdapter.getTracking", () => {
   });
 
   it("chunks requests (20 numbers) and de-duplicates", async () => {
-    const { adapter, api } = setup(() => ({ status: 200, json: { currentStatus: [], historyOnlineTracking: [] } }));
+    const { adapter, api } = setup((c) => ({
+      status: 200,
+      json: { currentStatus: c.query.getAll("numbers[]").map((number) => ({ number, statusCode: "5", status: "x", statusDate: "2026-11-21T08:00:00Z" })), historyOnlineTracking: [] },
+    }));
     const numbers = Array.from({ length: 45 }, (_, i) => `2045${String(i).padStart(10, "0")}`);
-    expect(await adapter.getTracking([...numbers, numbers[0]!, " "])).toEqual([]);
-    expect(api.apiCalls().map((c) => c.query.getAll("numbers[]").length)).toEqual([20, 20, 5]);
+    expect((await adapter.getTracking([...numbers, numbers[0]!, " "])).map((s) => s.waybillNumber)).toEqual(numbers);
+    expect(api.apiCalls().map((c) => [c.path, c.query.getAll("numbers[]").length])).toEqual([["/shipments/tracking", 20], ["/shipments/tracking", 20], ["/shipments/tracking", 5]]);
   });
 
-  it("404 for a batch → retries one by one, unknown numbers are skipped", async () => {
+  it("404 for a batch → the cabinet list, then halves of the batch: a known number is not lost because of an unknown one", async () => {
     const { adapter, api } = setup((c) => {
       const nums = c.query.getAll("numbers[]");
       if (nums.length > 1 || nums[0] !== A) return { status: 404, json: { errors: { errorMessage: "not_found" } } };
@@ -605,7 +640,7 @@ describe("NovaPostAdapter.getTracking", () => {
     });
     const snaps = await adapter.getTracking([B, A]);
     expect(snaps.map((s) => [s.waybillNumber, s.status, s.events.length])).toEqual([[A, "in_transit", 0]]);
-    expect(api.apiCalls()).toHaveLength(3);
+    expect(api.apiCalls().map((c) => [c.path, c.query.getAll("numbers[]").length])).toEqual([["/shipments/tracking", 2], ["/shipments", 2], ["/shipments/tracking", 1], ["/shipments/tracking", 1]]);
   });
 
   it("auth and availability errors are thrown", async () => {
@@ -715,12 +750,81 @@ describe("NovaPostAdapter.quoteRates", () => {
       payerType: "Sender",
       payerContractNumber: "CN-1",
       deliveryTypes: ["standard"],
-      invoice: { incoterm: "DAP", currency: "EUR", cost: 49.8, payerFeesCustoms: "Recipient", items: [{ hsCode: "6109100010", amount: 2, cost: 24.9 }] },
+      invoice: {
+        incoterm: "DAP",
+        currency: "EUR",
+        cost: 49.8,
+        payerFeesCustoms: "Recipient",
+        exportReason: "Selling",
+        items: [{ hsCode: "6109100010", amount: 2, cost: 24.9 }],
+      },
       sender: { companyTin: "12345678", companyName: "Test Shop LLC", countryCode: "UA", divisionNumber: "32521/1", addressParts: {} },
       recipient: { countryCode: "DE", addressParts: { city: "Berlin", postCode: "10178" } },
       // 49.80 EUR × 45 = 2241.00 UAH (insuranceCost — у валюті країни відправника).
       parcels: [{ rowNumber: 1, cargoCategory: "parcel", actualWeight: 480, length: 350, width: 250, height: 80, insuranceCost: 2241 }],
     });
+  });
+
+  /** Інвойс і відправник, які пішли в розрахунок. */
+  const calculated = async (over: Partial<RateRequest>, settings: Partial<NovaPostAdapterSettings> = {}) => {
+    const { adapter, api } = setup(() => ({ status: 200, json: CALC }), { settings: { checkoutRates: { fxRates: [{ currency: "EUR", rate: "45" }, { currency: "USD", rate: "41" }] }, ...settings } });
+    await adapter.quoteRates(rateRequest(over));
+    const body = api.apiCalls()[0]!.body as { invoice?: Record<string, unknown>; sender: Record<string, unknown> };
+    return { invoice: body.invoice, sender: body.sender };
+  };
+  const to = (countryCode: string, province: string | null = null) => ({ countryCode, city: "Test city", postalCode: "12345", province, address1: "", address2: null });
+
+  it("customs terms of the calculation = the decision for the waybill (payer, Incoterms, purpose of export)", async () => {
+    const pays = async (over: Partial<RateRequest>) => {
+      const { invoice } = await calculated(over);
+      return [invoice!.incoterm, invoice!.payerFeesCustoms ?? "not sent", invoice!.exportReason];
+    };
+    // Рішення передав викликач.
+    expect(await pays({ destination: to("GB"), incoterm: "DDP", dutiesPayer: "Sender" })).toEqual(["DDP", "Sender", "Selling"]);
+    expect(await pays({ destination: to("GB"), incoterm: "DAP", dutiesPayer: "Recipient" })).toEqual(["DAP", "Recipient", "Selling"]);
+    expect(await pays({ destination: to("CA", "ON"), incoterm: "DDP", dutiesPayer: "Sender" })).toEqual(["DDP", "Sender", "Selling"]);
+    expect(await pays({ destination: to("GB"), incoterm: "DDP", dutiesPayer: null, exportReason: "personal" })).toEqual(["DDP", "not sent", "ForPersonalPurposes"]);
+    // Не передав — рішення без довідника: ЄС, Велика Британія й США з полем, решта — без нього.
+    expect(await pays({ destination: to("GB"), incoterm: "DDP" })).toEqual(["DDP", "Sender", "Selling"]);
+    expect(await pays({ destination: to("US", "TX"), incoterm: "DDP" })).toEqual(["DDP", "Sender", "Selling"]);
+    expect(await pays({ destination: to("DE"), incoterm: "DDP" })).toEqual(["DDP", "Sender", "Selling"]);
+    expect(await pays({ destination: to("GB"), incoterm: "DAP" })).toEqual(["DAP", "Recipient", "Selling"]);
+    expect(await pays({ destination: to("CA", "ON"), incoterm: "DDP" })).toEqual(["DDP", "not sent", "Selling"]);
+  });
+
+  it("USA without HS codes: the payer is left out — items are required to calculate the sender's duties there", async () => {
+    const items = [{ hsCode: null, quantity: 1, unitValue: { amount: "49.80", currency: "EUR" }, weightGrams: 150 }];
+    expect((await calculated({ destination: to("US", "TX"), incoterm: "DDP", dutiesPayer: "Sender", items })).invoice).toEqual({
+      incoterm: "DDP",
+      currency: "EUR",
+      cost: 49.8,
+      exportReason: "Selling",
+    });
+    expect((await calculated({ destination: to("GB"), incoterm: "DDP", dutiesPayer: "Sender", items })).invoice).toMatchObject({ payerFeesCustoms: "Sender" });
+  });
+
+  it("IOSS goes to the calculation under the same condition as to the waybill", async () => {
+    const shipper = { ...SETTINGS.shipper, ioss: " IM1234567890 " };
+    const ioss = async (over: Partial<RateRequest>, s: NovaPostAdapterSettings["shipper"] = shipper) => (await calculated(over, { shipper: s })).sender.ioss ?? null;
+    expect(await ioss({})).toBe("IM1234567890"); // UA → DE, 49,80 EUR
+    expect(await ioss({ declaredValue: { amount: "150.00", currency: "EUR" } })).toBe("IM1234567890");
+    expect(await ioss({ declaredValue: { amount: "150.01", currency: "EUR" } })).toBeNull();
+    expect(await ioss({ declaredValue: { amount: "49.80", currency: "USD" } })).toBeNull();
+    expect(await ioss({ destination: to("GB") })).toBeNull();
+    // Код не за форматом накладна відхилить до запиту; розрахунок для покупця через це не зупиняється.
+    expect(await ioss({}, { ...shipper, ioss: "IM 12345678901234" })).toBeNull();
+    expect(await ioss({}, SETTINGS.shipper)).toBeNull();
+  });
+
+  it("the currency named in the response is used instead of the setting", async () => {
+    const { adapter } = setup(() => ({ status: 200, json: { ...CALC, services: [{ ...CALC.services[0]!, currencyCode: "UAH" }] } }), {
+      settings: { novaPost: { ...SETTINGS.novaPost, tariffCurrency: "PLN" } },
+    });
+    const UAH = (amount: string) => ({ amount, currency: "UAH" });
+    const [quote] = await adapter.quoteRates(
+      rateRequest({ declaredValue: UAH("2400.00"), items: [{ hsCode: "6109100010", quantity: 2, unitValue: UAH("1200.00"), weightGrams: 150 }] }),
+    );
+    expect(quote).toMatchObject({ price: UAH("615.40"), dutiesEstimate: UAH("0.00") });
   });
 
   it("a private sender gets no company name or tax ID in the calculation request", async () => {

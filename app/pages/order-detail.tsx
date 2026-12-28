@@ -1,4 +1,6 @@
 import { useState, type ReactNode } from "react";
+import type { CustomsPayerDecision } from "~/integrations/carriers/nova-post/customs-fees";
+import { carrierProblemText } from "~/components/carrier-problem";
 import { desc, eq } from "drizzle-orm";
 import {
   Form,
@@ -19,6 +21,7 @@ import { OverriddenBadge, VariantCustomsForm } from "~/components/variant-custom
 import { OrderStatusBadge, SeverityBadge, ShipmentStatusBadge, TestBadge } from "~/components/status-badge";
 import { TrackingStatusBadge, isTrackingStatus, trackingTimelineTone } from "~/components/tracking-badge";
 import { shipmentTrackingEvents } from "~/db/schema";
+import { documentStatusOf } from "~/integrations/carriers/document-status";
 import { isOrderFulfilledInShopify, isShipped, type OrderStatus } from "~/domain/order-status";
 import { can as actorCan, requirePermission } from "~/domain/permissions";
 import { hasKey, makeT, useLocale, useT, type TFunction } from "~/i18n";
@@ -70,8 +73,9 @@ import {
   reconcileShipment,
   type CreateWaybillResult,
 } from "~/modules/shipments/waybill.server";
-import { preflightWaybill } from "~/modules/shipments/preflight.server";
-import { WaybillPreflightPanel } from "~/components/waybill-preflight";
+import { acceptExternalWaybills, openExternalWaybills, savedCabinet } from "~/modules/shipments/external-waybills.server";
+import { customsPayerSummary, preflightWaybill } from "~/modules/shipments/preflight.server";
+import { payerText, WaybillPreflightPanel } from "~/components/waybill-preflight";
 import { isReissuable, reissueWaybill, type ReissueResult } from "~/modules/shipments/reissue.server";
 import { requestShopifyResync, shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import { loadShopifyPushState, resendOrderToShopify } from "~/modules/shopify-sync/sync.server";
@@ -92,6 +96,7 @@ import {
   Button,
   Card,
   ConfirmSubmitButton,
+  Disclosure,
   Divider,
   FormLayout,
   Grid,
@@ -118,6 +123,8 @@ import {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_WAYBILL_INPUT = 60;
+/** Перелік номерів у формі рішення власника (через кому). */
+const MAX_EXTERNAL_NUMBERS_INPUT = 2_000;
 
 /** Поля форми «Виправити дані»: ім'я input → максимальна довжина (як у orderDataPatchSchema). */
 const SHIPPING_MAX_LENGTH: Record<ShippingField, number> = {
@@ -196,6 +203,32 @@ function customerRequestDrafts(
   return uk || en ? { uk, en } : null;
 }
 
+/**
+ * Накладні, зроблені поза застосунком, — лише зі збережених даних (сторінка кабінет перевізника не читає). Номери повністю:
+ * сторінку бачать ті самі люди, що й номери накладних застосунку. null — показувати нічого: посилку вже передано, замовлення
+ * скасовано чи виконано в Shopify (там свій блок) або накладна застосунку ще створюється.
+ */
+async function externalWaybillsView(ctx: RequestContext, agg: Awaited<ReturnType<typeof loadOrderAggregate>>) {
+  const { order } = agg;
+  if (isShipped(order.status) || order.status === "cancelled") return null;
+  const active = agg.shipments.find((s) => (ACTIVE_SHIPMENT_STATUSES as readonly string[]).includes(s.status));
+  if (active ? active.status !== "created" : isOrderFulfilledInShopify(order)) return null;
+  const check = await openExternalWaybills(ctx.db, order, await savedCabinet(ctx), ctx.now());
+  if (check.kind !== "exists" && check.kind !== "possible") return null;
+  const canLink = !active && order.status === "awaiting_review";
+  return {
+    /** second — накладна застосунку вже є, а поруч ще одна: товар може поїхати двічі. */
+    kind: active ? ("second" as const) : check.kind,
+    /** Прив'язати можна після перевірки даних і без активної накладної (linkWaybillManually). */
+    canLink,
+    numbers: [...check.certain, ...check.possible].map((number) => ({
+      number,
+      // Номер, який уже прив'язували й зняли, вдруге не прив'язується.
+      linkable: canLink && !agg.shipments.some((s) => s.waybillNumber === number),
+    })),
+  };
+}
+
 export async function loader({ request, params }: LoaderFunctionArgs) {
   const ctx = await getRequestContext(request);
   try {
@@ -250,6 +283,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     !hasActiveShipment && order.status !== "cancelled" && actorCan(ctx.actor, "waybills.create")
       ? await preflightWaybill(ctx, orderId).catch(() => null)
       : null;
+  const externalWaybills = await externalWaybillsView(ctx, agg);
   const now = ctx.now().getTime();
   const carrier = ctx.carriers.getDefault();
   const packageNames = new Map(settings.packaging.packages.map((p) => [p.code, p.name]));
@@ -380,6 +414,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         actualWeightGrams: s.actualWeightGrams,
         /** Етап 5: зважену вручну вагу не надіслано (менша за 90 % ваги товарів за Shopify, не підтверджена власником). */
         manualWeightIgnored: manualWeightIgnoredOf(s.requestSnapshot),
+        /** Хто платить мито в цій накладній і чому — рішення, з яким вона створювалася (зокрема з Telegram чи масово). */
+        customsPayer: customsPayerSummary((s.requestSnapshot as { customsPayer?: CustomsPayerDecision | null } | null)?.customsPayer),
         volumetricWeightGrams: s.volumetricWeightGrams,
         chargeableWeightGrams: s.chargeableWeightGrams,
         declaredValue: s.declaredValue,
@@ -496,6 +532,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     missingShipperFields: missingShipperFields(settings),
     /** Перевірка перед створенням накладної (null — є активна накладна, немає права або збій перевірки). */
     preflight,
+    /** Накладні, зроблені поза застосунком: заважають новій або лежать поруч із власною (null — показувати нічого). */
+    externalWaybills,
     /** Етап 6: «Фінанси замовлення» — лише власнику; працівнику null. */
     finance,
   };
@@ -561,11 +599,16 @@ function reissueResult(r: ReissueResult, t: TFunction): ActionResult {
     const validation = r.reason === "validation";
     if (validation) {
       // Коди проблем пробної перевірки → назви (дані замовлення з накладною не редагуються — шлях через «Скасувати й виправити»).
-      params.issues = String(r.params?.issues ?? "")
-        .split(",")
-        .filter(Boolean)
-        .map((code) => (hasKey(`issue.${code}.title`) ? t(`issue.${code}.title`) : code))
-        .join(", ");
+      params.issues = r.params?.carrier
+        ? String(r.params.carrier)
+            .split("\n")
+            .map((message) => carrierProblemText(message, t))
+            .join("; ")
+        : String(r.params?.issues ?? "")
+            .split(",")
+            .filter(Boolean)
+            .map((code) => (hasKey(`issue.${code}.title`) ? t(`issue.${code}.title`) : code))
+            .join(", ");
     }
     return {
       ok: true,
@@ -730,7 +773,7 @@ export async function action({ request, params }: ActionFunctionArgs): Promise<A
         try {
           // Усі поля форми — рядки; порожнє поле = значення з Shopify.
           const input = Object.fromEntries(OVERRIDE_FIELDS.map((f) => [f, formString(form, f)])) as Record<OverrideField, string>;
-          const r = await updateVariantCustomsData(ctx, variantId, input);
+          const r = await updateVariantCustomsData(ctx, variantId, input, { shown: formString(form, "shown") });
           return { ok: true, message: "result.product.updated", params: { count: r.revalidated } };
         } catch (e) {
           // Помилки полів прив'язуємо до конкретного варіанта (на сторінці кілька форм товарів).
@@ -760,6 +803,14 @@ export async function action({ request, params }: ActionFunctionArgs): Promise<A
         return { ok: true, message: "result.waybill.linked", params: { number: r.shipment.waybillNumber ?? input } };
       }
 
+      case "acceptExternalWaybills": {
+        // Рішення власника (роль, причину й ті самі номери перевіряє сервіс). Без номерів — «кабінет Nova Post переглянув сам».
+        const numbers = formString(form, "numbers").slice(0, MAX_EXTERNAL_NUMBERS_INPUT).split(",").filter(Boolean);
+        const r = await acceptExternalWaybills(ctx, orderId, { numbers, reason: formString(form, "reason") });
+        if (r.kind === "not_needed") return { ok: true, message: "result.waybill.externalNotNeeded", tone: "info" };
+        return { ok: true, message: r.count > 0 ? "result.waybill.externalAccepted" : "result.waybill.cabinetChecked" };
+      }
+
       case "confirmNotCreated": {
         const shipmentId = await ownShipmentId();
         if (!shipmentId) return { ok: false, error: "error.notFound" };
@@ -783,10 +834,16 @@ export async function action({ request, params }: ActionFunctionArgs): Promise<A
       }
 
       case "reissueWaybill": {
-        const shipmentId = await ownShipmentId();
-        if (!shipmentId) return { ok: false, error: "error.notFound" };
+        const shipment = await ownShipment();
+        if (!shipment) return { ok: false, error: "error.notFound" };
         const trigger = formString(form, "trigger") === "shopify_changed" ? "shopify_changed" : "order_page";
-        return reissueResult(await reissueWaybill(ctx, shipmentId, { trigger }), t);
+        const r = await reissueWaybill(ctx, shipment.id, { trigger });
+        const result = reissueResult(r, t);
+        // Прив'язану вручну накладну застосунок у перевізника не скасовує — пояснюємо, як усе ж зробити нову.
+        if (result.ok && r.kind === "not_started" && r.reason === "external_waybill_exists" && isManualLink(shipment)) {
+          return { ...result, extra: ["order.external.reissueManual"] };
+        }
+        return result;
       }
 
       case "resendShopify":
@@ -818,6 +875,7 @@ export async function action({ request, params }: ActionFunctionArgs): Promise<A
         const shipmentId = await ownShipmentId();
         if (!shipmentId) return { ok: false, error: "error.notFound" };
         const summary = await refreshShipmentTracking(ctx, shipmentId);
+        if (summary.notFound > 0) return { ok: true, message: "tracking.result.notFound", tone: "info" };
         if (summary.updated === 0 && summary.handedOver === 0) {
           return { ok: true, message: "tracking.result.unchanged", tone: "info" };
         }
@@ -974,6 +1032,9 @@ export default function OrderDetailPage() {
   const active = data.shipments.find((s) => s.active) ?? null;
   const unresolvedWaybill = Boolean(active && active.status !== "created");
   const fieldErrors: FieldErrors = actionData && !actionData.ok ? actionData.fieldErrors : undefined;
+  // Щойно відмовлено, бо кабінет Nova Post перевірити не вдалося: лише тоді власник може записати, що переглянув його сам.
+  const cabinetUnread =
+    actionData?.ok === true && [actionData.message, ...(actionData.extra ?? [])].includes("result.waybill.blocked.duplicate_check_unavailable");
 
   // Головна дія — наступний крок: «Перевірити дані» → (перевірено, без проблем) «Створити накладну» →
   // (накладна є) «Переглянути накладну». Повторна перевірка після успіху — другорядна кнопка.
@@ -1085,7 +1146,7 @@ export default function OrderDetailPage() {
             <ItemsCard data={data} fieldErrors={fieldErrors} />
           </Stack>
           <Stack gap={4}>
-            <WaybillCard data={data} />
+            <WaybillCard data={data} cabinetUnread={cabinetUnread} />
             <PackingCard data={data} />
             {data.finance ? <OrderFinanceCard data={data.finance} /> : null}
             <SummaryCard order={order} />
@@ -1707,7 +1768,7 @@ function CustomsEditor({
 // 6. Накладна
 // ---------------------------------------------------------------------------
 
-function WaybillCard({ data }: { data: Data }) {
+function WaybillCard({ data, cabinetUnread }: { data: Data; cabinetUnread: boolean }) {
   const t = useT();
   const active = data.shipments.find((s) => s.active) ?? null;
   const previous = data.shipments.filter((s) => !s.active);
@@ -1737,10 +1798,106 @@ function WaybillCard({ data }: { data: Data }) {
     <Card id="waybill" title={t("order.waybill.title")}>
       <Stack gap={4}>
         {data.order.shopifyLinesPending ? <ShopifyLinesPendingBanner data={data} hasActive={Boolean(active)} /> : null}
+        <ExternalWaybillsBanner data={data} />
+        {cabinetUnread && data.isOwner ? <CabinetCheckedForm /> : null}
         {body}
         {previous.length > 0 ? <PreviousShipments shipments={previous} /> : null}
       </Stack>
     </Card>
+  );
+}
+
+/**
+ * Накладна, зроблена поза застосунком (інший застосунок магазину, кабінет Nova Post). Вихід — прив'язати її номер; ще одну
+ * накладну може дозволити лише власник. Блок є тільки в замовленнях, де така накладна знайшлася.
+ */
+function ExternalWaybillsBanner({ data }: { data: Data }) {
+  const t = useT();
+  const can = useCan();
+  const busy = useBusy();
+  const found = data.externalWaybills;
+  if (!found) return null;
+  const canManage = can("waybills.manage");
+  const second = found.kind === "second";
+  return (
+    <Banner tone="warning" title={t(`order.external.${found.kind}.title`)}>
+      <Stack gap={3}>
+        <p>{t(`order.external.${found.kind}.body`)}</p>
+        <Stack as="ul" gap={2}>
+          {found.numbers.map(({ number, linkable }) => (
+            <Stack as="li" key={number} direction="horizontal" gap={2} align="center">
+              <InlineCode>{number}</InlineCode>
+              {linkable && canManage ? (
+                <Form method="post">
+                  <Hidden intent="linkWaybill" fields={{ waybillNumber: number }} />
+                  <Button type="submit" size="sm" loading={busy("linkWaybill", ["waybillNumber", number])}>
+                    {t("order.waybill.link.submit")}
+                  </Button>
+                </Form>
+              ) : null}
+              {found.canLink && !linkable ? <Text variant="body-sm">{t("order.external.linkedBefore")}</Text> : null}
+            </Stack>
+          ))}
+        </Stack>
+        {!second && !found.canLink ? <p>{t("order.external.linkLater")}</p> : null}
+        {!second && found.canLink && !canManage ? <p>{t("order.external.linkPermission")}</p> : null}
+        {/* Доки створення накладних вимкнено, дозволяти нічого. */}
+        {!data.carrier?.canCreate ? null : data.isOwner ? (
+          <Disclosure summary={t(`order.external.allow.title.${found.kind}`)}>
+            <Form method="post">
+              <Hidden intent="acceptExternalWaybills" fields={{ numbers: found.numbers.map((n) => n.number).join(",") }} />
+              <Stack gap={2}>
+                <TextField
+                  id="external-waybill-reason"
+                  name="reason"
+                  label={t("order.external.allow.reason")}
+                  helpText={t("order.external.allow.help")}
+                  multiline={2}
+                  maxLength={MAX_OVERRIDE_REASON_LENGTH}
+                  required
+                />
+                <div>
+                  <Button type="submit" loading={busy("acceptExternalWaybills")}>
+                    {t(`order.external.allow.submit.${found.kind}`)}
+                  </Button>
+                </div>
+              </Stack>
+            </Form>
+          </Disclosure>
+        ) : (
+          <p>{t("order.external.ownerOnly")}</p>
+        )}
+      </Stack>
+    </Banner>
+  );
+}
+
+/** Власник сам переглянув кабінет Nova Post, бо застосунок перевірити його не зміг: накладну можна створити протягом 30 хвилин. */
+function CabinetCheckedForm() {
+  const t = useT();
+  const busy = useBusy();
+  return (
+    <Banner tone="info" title={t("order.external.checked.title")}>
+      <Form method="post">
+        <Hidden intent="acceptExternalWaybills" />
+        <Stack gap={2}>
+          <p>{t("order.external.checked.body")}</p>
+          <TextField
+            id="cabinet-checked-reason"
+            name="reason"
+            label={t("order.external.checked.reason")}
+            multiline={2}
+            maxLength={MAX_OVERRIDE_REASON_LENGTH}
+            required
+          />
+          <div>
+            <Button type="submit" loading={busy("acceptExternalWaybills")}>
+              {t("order.external.checked.submit")}
+            </Button>
+          </div>
+        </Stack>
+      </Form>
+    </Banner>
   );
 }
 
@@ -1788,6 +1945,7 @@ function CreatedWaybill({
         formatWeight(s.actualWeightGrams, locale)
       ),
     },
+    ...(s.customsPayer ? [{ key: "payer", label: t("order.preflight.payer"), value: payerText(s.customsPayer, t, locale) }] : []),
     { key: "volumetric", label: t("order.waybill.weightVolumetric"), value: formatWeight(s.volumetricWeightGrams, locale) },
     { key: "chargeable", label: t("order.waybill.weightChargeable"), value: formatWeight(s.chargeableWeightGrams, locale) },
     { key: "declared", label: t("order.waybill.declaredValue"), value: formatMoney(s.declaredValue, s.currency, locale) },
@@ -1946,8 +2104,13 @@ function TrackingSection({ shipment: s, canHandOver }: { shipment: Shipment; can
   const t = useT();
   const locale = useLocale();
 
+  // Перевізник знає накладну, але про рух посилки ще не повідомив: стан документа — словами, без технічного коду.
+  const document = documentStatusOf(s.carrierStatusCode);
+
   let carrierStatus: ReactNode = null;
-  if (s.carrierStatusText && s.carrierStatusCode) {
+  if (document) {
+    carrierStatus = t("tracking.document.value", { text: t(`tracking.document.${document}`) });
+  } else if (s.carrierStatusText && s.carrierStatusCode) {
     carrierStatus = t("tracking.field.carrierStatusValue", { text: s.carrierStatusText, code: s.carrierStatusCode });
   } else if (s.carrierStatusText) {
     carrierStatus = s.carrierStatusText;
@@ -1974,7 +2137,7 @@ function TrackingSection({ shipment: s, canHandOver }: { shipment: Shipment; can
   }
 
   const kv: KeyValueItem[] = [
-    { key: "status", label: t("tracking.field.status"), value: <TrackingStatusBadge status={s.trackingStatus} /> },
+    { key: "status", label: t("tracking.field.status"), value: <TrackingStatusBadge status={s.trackingStatus} checked={Boolean(s.lastTrackedAt)} /> },
     ...(carrierStatus ? [{ key: "carrierStatus", label: t("tracking.field.carrierStatus"), value: carrierStatus }] : []),
     ...(s.carrierStatusAt ? [{ key: "statusAt", label: t("tracking.field.statusAt"), value: <TimeText value={s.carrierStatusAt} /> }] : []),
     ...(s.trackingSupported
@@ -2016,6 +2179,11 @@ function TrackingSection({ shipment: s, canHandOver }: { shipment: Shipment; can
         </Text>
       ) : null}
       {s.deliveryOutcomePending ? <DeliveryOutcomePanel shipment={s} /> : null}
+      {document && canHandOver ? (
+        <Text variant="body-sm" tone="subdued">
+          {t("tracking.document.help")}
+        </Text>
+      ) : null}
       <Text variant="body-sm" tone="subdued">
         {s.trackingSupported ? t("tracking.refresh.help") : t("tracking.unsupported")}
         {/* Підказка про ручну передачу — лише коли кнопка «Передано перевізнику» є на екрані. */}
@@ -2869,6 +3037,7 @@ const EVENT_TONE: Record<string, TimelineItem["tone"]> = {
   shopify_fulfilled: "success",
   return_detected: "warning",
   delivery_unconfirmed: "warning",
+  external_waybill_found: "critical",
   returned: "warning",
   delivery_confirmed: "success",
 };
@@ -2918,7 +3087,8 @@ function HistoryCard({ data }: { data: Data }) {
           title: t("order.history.change", {
             field: fieldLabel(c.field, data.items, t) ?? c.field,
             from: c.oldValue ?? empty,
-            to: c.newValue ?? empty,
+            // Рішення власника «кабінет перевірено» зберігається кодом, номери — як є.
+            to: c.newValue ? (c.field === "waybill.external" ? codeText(c.newValue, t) : c.newValue) : empty,
           }),
           description,
           time: <TimeText value={c.createdAt} />,

@@ -172,6 +172,8 @@ export const INTERNAL_POSTING_FUNCTIONS = {
   runFxFetchScheduled: "~/modules/fx/nbu-fetch.server",
   enqueueFxFetch: "~/modules/fx/nbu-fetch.server",
   scheduleFxChain: "~/modules/fx/nbu-fetch.server",
+  enqueueNbuGaps: "~/modules/fx/nbu-gaps.server",
+  findNbuGaps: "~/modules/fx/nbu-gaps.server",
   // WP3 — фінансові факти Shopify (запис фактів, позначка «не читається», завдання синхронізації й довантаження).
   writeOrderFinanceFacts: "~/modules/finance-sync/facts.server",
   markOrderUnreadable: "~/modules/finance-sync/facts.server",
@@ -254,6 +256,7 @@ export const INTERNAL_ONLY_MODULES = [
   "~/modules/fx/conversions-internal.server",
   "~/modules/fx/rates-store.server",
   "~/modules/fx/impact.server",
+  "~/modules/fx/nbu-gaps.server",
   "~/modules/fx/demo-rates.server",
   "~/modules/finance-sync/facts.server",
   "~/modules/finance-sync/sync-order.server",

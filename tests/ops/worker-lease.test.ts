@@ -8,14 +8,15 @@
  *   чисте звільнення (SIGTERM) — наступний екземпляр бере одразу;
  * - зупинка чекає поточне завдання й звільняє оренду;
  * - завдання невідомого типу лишається в черзі; dead через job.unknownType (стара версія) — відроджується один раз;
- * - покинуте завдання мертвого процесу (без пульсу) перехоплюється через 2 хв, а не 10; «зомбі» не перезапише стан.
+ * - покинуте завдання мертвого процесу (без пульсу) перехоплюється через 2 хв, а не 10; «зомбі» не перезапише стан;
+ * - загублений ланцюжок за розкладом лідер поновлює сам (раз на 30 хв), без перезапуску сервера.
  * Годинник обробників — підставний (детерміновані паузи й строки); паралельні екземпляри (два пули з'єднань) — лише
  * PostgreSQL (TEST_DATABASE_URL). Мережевих запитів немає. Дані вигадані.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { openPostgres, type DatabaseHandle, type Db } from "~/db/client.server";
-import { appLeases, auditLog, jobs } from "~/db/schema";
+import { appLeases, auditLog, jobs, settings } from "~/db/schema";
 import { DomainError } from "~/lib/errors";
 import {
   acquireLease,
@@ -43,6 +44,7 @@ import {
 } from "~/modules/jobs/queue.server";
 import {
   createJobWorker,
+  ENSURE_CHAINS_EVERY_MS,
   isRetryable,
   jobErrorMessage,
   newLeaseWorkerId,
@@ -50,7 +52,7 @@ import {
   type JobWorker,
   type JobWorkerOptions,
 } from "~/modules/jobs/worker.server";
-import { scheduleRecurringJobs } from "~/server/production-runtime.server";
+import { ensureRecurringChains, scheduleRecurringJobs } from "~/server/production-runtime.server";
 import { openTestDatabase } from "../helpers";
 
 const PG = Boolean(process.env.TEST_DATABASE_URL);
@@ -643,6 +645,112 @@ describe("recurring chains are not doubled", () => {
       expect(chain.n, chain.type).toBe(1);
     }
     expect(second.map((c) => c.type)).toContain("shipments.reconcile_stuck");
+  });
+
+  /** Ланки в черзі: ключ → коли запуск (ключів не більше одного — частковий унікальний індекс). */
+  async function links() {
+    const rows = await db.select({ key: jobs.dedupeKey, runAt: jobs.runAt }).from(jobs).where(eq(jobs.status, "queued"));
+    return new Map(rows.map((r) => [String(r.key), r.runAt.getTime()]));
+  }
+
+  it("the same leader restores a removed or dead chain within 30 min; waiting links are not moved and nothing is doubled", async () => {
+    expect(ENSURE_CHAINS_EVERY_MS).toBe(30 * MIN);
+    const { handlers } = recorder(["t"]);
+    const onLeadership = vi.fn(() => scheduleRecurringJobs(db));
+    const a = leaseWorker("wl-A", handlers, { onLeadership, onEnsure: () => ensureRecurringChains(db) });
+    await a.step();
+    const before = await links();
+    expect(before.size).toBeGreaterThan(10);
+    // Одна ланка зникла, друга стала «не виконано» — сам ланцюжок уже не відновиться.
+    await db.delete(jobs).where(eq(jobs.type, "monitoring.detect"));
+    await db.update(jobs).set({ status: "dead", lastError: "boom" }).where(eq(jobs.type, "finance.reconcile_scheduled"));
+
+    nowMs += ENSURE_CHAINS_EVERY_MS - 1_000;
+    await a.step();
+    expect((await links()).size).toBe(before.size - 2);
+    nowMs += 1_000;
+    await a.step();
+    const after = await links();
+    expect([...after.keys()].sort()).toEqual([...before.keys()].sort());
+    const restored = ["monitoring.detect", "finance.reconcile_scheduled"];
+    const restoredKeys = (await db.select({ key: jobs.dedupeKey, type: jobs.type, status: jobs.status }).from(jobs))
+      .filter((r) => restored.includes(r.type) && r.status === "queued")
+      .map((r) => String(r.key));
+    expect(restoredKeys).toHaveLength(2);
+    for (const [key, runAt] of after) if (!restoredKeys.includes(key)) expect(runAt, key).toBe(before.get(key));
+    // Це той самий лідер, а не повторне планування після вступу.
+    expect(onLeadership).toHaveBeenCalledTimes(1);
+
+    // Далі — теж раз на 30 хв; повторні поновлення рядків не додають.
+    const rows = async () => (await db.select({ id: jobs.id }).from(jobs)).length;
+    const count = await rows();
+    for (let i = 0; i < 3; i++) {
+      nowMs += ENSURE_CHAINS_EVERY_MS;
+      await a.step();
+    }
+    expect(await rows()).toBe(count);
+  });
+
+  it("the stock push sweep is a chain only while the push to Shopify is switched on", async () => {
+    await db.delete(settings);
+    await ensureRecurringChains(db);
+    expect((await queuedChains()).map((c) => c.type)).not.toContain("inventory.push");
+    await db.insert(settings).values({ key: "warehouse", value: { shopifyPush: "deltas" }, updatedBy: "test" });
+    try {
+      await ensureRecurringChains(db);
+      expect((await queuedChains()).filter((c) => c.type === "inventory.push")).toMatchObject([{ n: 1 }]);
+    } finally {
+      await db.delete(settings);
+    }
+  });
+
+  it("a failed renewal does not stop the jobs: it is logged without SQL and repeated in 30 min; only the leader renews", async () => {
+    const lines: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((line: unknown) => {
+      lines.push(String(line));
+    });
+    const renewA = vi.fn(async () => {
+      throw new Error("Failed query: insert into jobs (type) values ($1) params: secret-ish (test)");
+    });
+    const renewB = vi.fn(async () => {});
+    let ready = false;
+    const { runs, handlers } = recorder(["t"]);
+    const a = leaseWorker("wl-A", handlers, {
+      onLeadership: async () => {
+        if (!ready) throw new Error("not yet (test)");
+      },
+      onEnsure: renewA,
+    });
+    const b = leaseWorker("wl-B", handlers, { onEnsure: renewB });
+    // Поки планування після вступу не вдалося, діє його власний (частіший) повтор — поновлення ще не потрібне.
+    await a.step();
+    nowMs += ENSURE_CHAINS_EVERY_MS - 1_000;
+    await a.step();
+    expect(renewA).not.toHaveBeenCalled();
+    ready = true;
+    nowMs += 5 * MIN;
+    await a.step();
+    expect(renewA).not.toHaveBeenCalled();
+
+    nowMs += ENSURE_CHAINS_EVERY_MS;
+    await enqueue("t");
+    expect(await a.step()).toBe(1);
+    expect(renewA).toHaveBeenCalledTimes(1);
+    expect(await a.step()).toBe(0); // не на кожному кроці
+    expect(renewA).toHaveBeenCalledTimes(1);
+    nowMs += ENSURE_CHAINS_EVERY_MS;
+    await enqueue("t");
+    expect(await a.step()).toBe(1);
+    expect(renewA).toHaveBeenCalledTimes(2);
+    expect(runs).toHaveLength(2);
+    expect(await b.step()).toBe(0);
+    expect(renewB).not.toHaveBeenCalled();
+    const failed = lines.map((l) => JSON.parse(l) as { message: string; data?: Record<string, unknown> }).filter((l) => l.message === "job.ensure_failed");
+    expect(failed.map((l) => l.data)).toEqual([
+      { workerId: "wl-A", errorType: "Error" },
+      { workerId: "wl-A", errorType: "Error" },
+    ]);
+    expect(lines.join("\n")).not.toMatch(/secret-ish|insert into/);
   });
 });
 

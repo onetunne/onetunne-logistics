@@ -50,13 +50,32 @@ describe("preflightWaybill", () => {
     expect(p.checks.map((c) => c.key)).toEqual(PREFLIGHT_CHECKS.filter((k) => k !== "division" && k !== "realData"));
     expect(p.carrier).toMatchObject({ mode: "test", canCreate: true, canValidate: true });
     expect(p.carrierProblems).toEqual([]);
+    // Довідник мита й договір — правила Nova Post: тестового перевізника вони не стосуються.
+    expect(p.notices).toEqual([]);
     expect(p.summary).not.toBeNull();
+    expect(p.summary!.customs).toMatchObject({ payer: null });
     expect(p.summary!.chargeableWeightGrams).toBeGreaterThan(0);
-    // Лише країна й місто одержувача — без імені, телефону, адреси.
+    // Лише країна, місто й номер будинку одержувача — без імені, телефону, вулиці.
     const json = JSON.stringify(p);
     const [order] = await env.handle.db.select().from(orders).where(eq(orders.id, readyOrderId));
     for (const pii of [order!.shipPhone, order!.email, order!.shipAddress1, order!.shipLastName].filter((v): v is string => Boolean(v && v.length > 3))) {
       expect(json).not.toContain(pii);
+    }
+  });
+
+  it("the house number and the flat of address line 1 are listed separately, without the street", async () => {
+    const [order] = await env.handle.db.select().from(orders).where(eq(orders.id, readyOrderId));
+    const lineOf = async (shipAddress1: string, shipCountryCode: string) => {
+      await env.handle.db.update(orders).set({ shipAddress1, shipCountryCode }).where(eq(orders.id, readyOrderId));
+      const { summary } = (await preflightWaybill(env.ctx(), readyOrderId))!;
+      return [summary!.recipientBuilding, summary!.recipientUnit];
+    };
+    try {
+      expect(await lineOf("Flat 3, 12 High Street", "GB")).toEqual(["12", "Flat 3"]);
+      expect(await lineOf("Hauptstr. 12", "DE")).toEqual(["12", null]);
+      expect(await lineOf("3 Oak House, 12 High Street", "GB")).toEqual([null, null]);
+    } finally {
+      await env.handle.db.update(orders).set({ shipAddress1: order!.shipAddress1, shipCountryCode: order!.shipCountryCode }).where(eq(orders.id, readyOrderId));
     }
   });
 

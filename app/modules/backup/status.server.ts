@@ -1,6 +1,7 @@
 /**
- * Резервна копія: стан для сторінки й головної — дата останнього завантаження (журнал `backup.downloaded`) і
- * нагадування, якщо копії не було BACKUP_REMIND_AFTER_DAYS днів (або не було зовсім). Без персональних даних.
+ * Резервна копія: стан для вкладки «Імпорт і копія» й пункту «За бажанням» у «Готовності до запуску» — дата останнього
+ * завантаження (журнал `backup.downloaded`) і ознака, що копія стара. На головній про копії не нагадуємо (рішення власника
+ * 2026-12-28: лише за технічної потреби — платна база сама відновлюється за 3 дні). Без персональних даних.
  */
 import { sql } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
@@ -16,12 +17,12 @@ export interface BackupStatus {
   lastDownloadAt: string | null;
   /** Повних днів від останнього завантаження. */
   daysSince: number | null;
-  /** Потрібне нагадування: копії не було або вона старша за remindAfterDays днів. */
+  /** Копії не було або вона старша за remindAfterDays днів. */
   stale: boolean;
   remindAfterDays: number;
 }
 
-/** Стан копії для головної сторінки чи банера (один запит за індексом audit_log_entity_idx). */
+/** Стан копії (один запит за індексом audit_log_entity_idx). */
 export async function loadBackupStatus(db: DbOrTx, opts: { now?: Date } = {}): Promise<BackupStatus> {
   const [row] = rowsOf(
     await db.execute(sql`

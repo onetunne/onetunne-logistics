@@ -122,7 +122,7 @@ function ruleView(r: CountryRuleRow) {
     phoneRequired: r.phoneRequired,
     dutyPayer: r.dutyPayer,
     notes: r.notes,
-    /** Примітки для показу: без англійської службової позначки (її замінює значок «Потребує перевірки»). */
+    /** Примітки для показу: без англійської службової позначки (її замінює значок «Ще не звірено»). */
     notesDisplay: withoutVerifyMarker(r.notes),
     version: r.version,
     hasDefault: def !== undefined,
@@ -317,7 +317,7 @@ export default function CountryRulesPage() {
         <ActionBanner data={topResult} />
         <Banner tone="info">{t(data.canManage ? "countryRules.info.owner" : "countryRules.info.readOnly")}</Banner>
         {data.verifyCount > 0 ? (
-          <Banner tone="warning" title={t("countryRules.verify.title")}>
+          <Banner tone="info" title={t("countryRules.verify.title")}>
             {t("countryRules.verify.body", { count: data.verifyCount })}
           </Banner>
         ) : null}
@@ -477,7 +477,7 @@ function RuleBadges({ rule }: { rule: Pick<Rule, "changed" | "hasDefault" | "nee
         </Badge>
       )}
       {rule.needsVerification ? (
-        <Badge tone="warning" size="sm">
+        <Badge tone="neutral" size="sm">
           {t("countryRules.badge.verify")}
         </Badge>
       ) : null}
@@ -520,7 +520,7 @@ function RuleDetail({
         <RuleBadges rule={rule} />
         <ActionBanner data={result} />
         {rule.needsVerification ? (
-          <Banner tone="warning">
+          <Banner tone="info">
             <Stack gap={3}>
               <Text>{t(canManage ? "countryRules.verify.rule" : "countryRules.verify.ruleReadOnly")}</Text>
               {canManage ? (
@@ -622,10 +622,7 @@ function RuleDetail({
             <Timeline
               items={history.map((h) => ({
                 id: h.id,
-                title: t("countryRules.history.entry", {
-                  version: h.version,
-                  source: t(`countryRules.history.source.${h.source}`),
-                }),
+                title: t("countryRules.history.entry", { version: h.version, source: historySource(t, h) }),
                 time: `${formatDateTime(h.changedAt, locale)} · ${t(`countryRules.history.by.${h.by}`)}`,
                 description:
                   h.changes.length > 0 ? (
@@ -654,6 +651,12 @@ function RuleDetail({
 
 function yesNoText(t: TFunction, v: boolean): string {
   return v ? t("common.yes") : t("common.no");
+}
+
+/** Перевірку й оновлення типових правил застосунок виконує сам (confirmDefaultCountryRules) — так і пишемо. */
+function historySource(t: TFunction, h: Pick<HistoryEntry, "source" | "by">): string {
+  const auto = `countryRules.history.auto.${h.source}`;
+  return t(h.by === "system" && hasKey(auto) ? auto : `countryRules.history.source.${h.source}`);
 }
 
 function historyValue(t: TFunction, field: string, value: HistoryValue): string {
@@ -738,6 +741,7 @@ function RuleFields({
           id={`${idPrefix}-dutyPayer`}
           name="dutyPayer"
           label={t("countryRules.field.dutyPayer")}
+          helpText={t("countryRules.field.dutyPayerHelp")}
           defaultValue={values.dutyPayer}
           options={dutyPayers.map((d) => ({ value: d, label: t(`planned.countryRules.duty.${d}`) }))}
           error={fieldError("dutyPayer")}

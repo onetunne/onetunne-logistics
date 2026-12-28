@@ -1,18 +1,19 @@
 /**
- * «Налаштування → Готовність до запуску» (лише власник): ЄДИНИЙ перелік того, що ще потрібно заповнити чи перевірити
- * перед першою реальною накладною й щоденною роботою. Лише читання: жодних змін у базі, Shopify, Nova Post чи Telegram
- * (перевірку підключення Nova Post власник запускає окремою кнопкою — тут лише її останній результат із журналу).
+ * «Налаштування → Готовність до запуску» (лише власник): ЄДИНИЙ перелік того, що залишилось вирішити людині перед першою
+ * реальною накладною й щоденною роботою. Лише читання бази: жодних змін і жодних запитів до Shopify, Nova Post чи Telegram
+ * (відповіді Nova Post — останні збережені: звірка, читання кабінету, відстеження, довідник мита).
  *
- * Правила ті самі, що блокують накладну (без дублювання логіки): обов'язкові поля відправника —
- * missingRequiredShipperFields, митні дані товару — missingCustomsCondition (сторінка «Товари»), HS-код Nova Post —
- * 8–10 цифр (mapping.ts), номер виробника для ЄС — customs.manufacturerConfirmed (real-data.ts), адреса реєстрації —
- * REGISTRATION_ADDRESS_COUNTRIES, коробки — внутрішні габарити й вага тари (без них — шаблонна упаковка, real-data.ts).
+ * todo — ЛИШЕ те, що справді зупиняє накладну або роботу й чого застосунок не може зробити сам. Правила ті самі, що
+ * блокують накладну: обов'язкові поля відправника — missingSenderFields (sender-fields.ts), HS-код Nova Post — 8–10
+ * цифр (mapping.ts), номер виробника для ЄС — customs.manufacturerConfirmed (real-data.ts), адреса реєстрації —
+ * REGISTRATION_ADDRESS_COUNTRIES, коробка — внутрішні габарити (real-data.ts; вага тари потрібна лише тоді, коли посилку
+ * не зважують).
  *
  * Без персональних даних і секретів: лише кількості, стани, назви полів, домен магазину й номер відділення відправника
  * (не номер договору, не ключі, не значення змінних середовища).
  */
-import { and, count, desc, eq, gte, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import type { DbOrTx } from "~/db/client.server";
+import { carrierFailure, REVIEW_OK_SHARE } from "~/modules/carrier-review/review-verdicts";
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import {
   auditLog,
   countryRules,
@@ -28,6 +29,7 @@ import {
   webhookEvents,
 } from "~/db/schema";
 import { getEnv } from "~/lib/env.server";
+import { customsLimitCurrency, decideCustomsPayer, type CustomsFeesSnapshot } from "~/integrations/carriers/nova-post/customs-fees";
 import {
   EU_COUNTRY_CODES,
   NOVA_POST_CODE,
@@ -35,28 +37,24 @@ import {
   REGISTRATION_ADDRESS_COUNTRIES,
 } from "~/integrations/carriers/nova-post/mapping";
 import { loadBackupStatus } from "~/modules/backup/status.server";
+import { loadCabinetState } from "~/modules/carrier-review/cabinet-state.server";
+import type { ReviewCount } from "~/modules/carrier-review/nova-post-review";
+import type { SavedWaybillReview } from "~/modules/carrier-review/review-state.server";
+import { loadCustomsFees } from "~/modules/customs/customs-fees.server";
 import { getInventoryOpeningStatus } from "~/modules/inventory/opening.server";
 import { BOX_KINDS } from "~/modules/packaging/box-selection";
-import { missingCustomsCondition } from "~/modules/products/repository.server";
+import { classifyCatalog } from "~/modules/products/wheelie-bar-material.server";
 import { hasScope } from "~/modules/rates/carrier-service.server";
-import { missingRequiredShipperFields } from "~/modules/settings/schema";
 import { loadSettings } from "~/modules/settings/settings.server";
 import { boundShop, storeNeedsSwitch } from "~/modules/shopify-sync/store-binding.server";
 import { webhookConfigKey, webhookSubscriptionStatus } from "~/modules/shopify-sync/webhook-subscriptions.server";
 import { telegramStatus } from "~/modules/telegram/setup.server";
+import { loadTrackingSource } from "~/modules/tracking/source-state.server";
 import type { RequestContext } from "~/server/types";
+import { READINESS_STATES, type ReadinessState } from "./sections";
+import { missingSenderFields } from "./sender-fields";
 
-/**
- * Стан пункту:
- * - ok — готово;
- * - todo — потрібні ваші дані чи дія (лічильник вкладки й головної);
- * - api — можна зробити лише тоді, коли запрацює API Nova Post (довідник відділень, перевірка підключення);
- * - later — останній крок запуску, лише після перевірки й вашого окремого дозволу (реальне створення накладних);
- * - info — довідка або необов'язково зараз (дія не потрібна);
- * - na — не стосується цього режиму (демо без Shopify і Nova Post).
- */
-export const READINESS_STATES = ["todo", "api", "later", "ok", "info", "na"] as const;
-export type ReadinessState = (typeof READINESS_STATES)[number];
+export * from "./sections";
 
 /**
  * Пункти за групами (порядок показу) і стани, які кожен пункт може мати. Текст — i18n
@@ -74,13 +72,14 @@ export const READINESS_CHECKS = {
   },
   sender: {
     fields: ["ok", "todo"],
-    division: ["ok", "api", "na"],
+    division: ["ok", "todo", "api", "na"],
   },
   carrier: {
     apiKey: ["ok", "todo", "na"],
-    connection: ["ok", "api", "na"],
+    connection: ["ok", "todo", "api", "na"],
     payer: ["ok", "todo", "na"],
-    tracking: ["ok", "todo"],
+    tracking: ["ok", "todo", "api", "info", "na"],
+    duplicates: ["ok", "api", "na"],
     shipments: ["ok", "later", "na"],
   },
   customs: {
@@ -90,25 +89,25 @@ export const READINESS_CHECKS = {
     countries: ["ok", "todo", "info"],
   },
   products: {
-    customs: ["ok", "todo", "info"],
-    hsLength: ["ok", "todo", "info"],
-    dimensions: ["ok", "info"],
+    customs: ["ok", "todo", "optional", "info"],
+    hsLength: ["ok", "todo"],
+    dimensions: ["ok", "optional"],
   },
   packaging: {
-    boxes: ["ok", "todo"],
+    boxes: ["ok", "todo", "optional"],
   },
   warehouse: {
-    inventory: ["ok", "todo"],
+    inventory: ["ok", "optional"],
   },
   telegram: {
     bot: ["ok", "todo", "na"],
     owner: ["ok", "todo"],
-    staff: ["ok", "todo", "info"],
+    staff: ["ok", "optional", "info"],
   },
   operations: {
     automation: ["info"],
-    monitoring: ["ok", "todo"],
-    backup: ["ok", "todo"],
+    monitoring: ["ok", "optional"],
+    backup: ["ok", "optional"],
   },
 } as const satisfies Record<string, Record<string, readonly ReadinessState[]>>;
 
@@ -116,9 +115,36 @@ export const READINESS_CHECKS = {
  * Пункти, текст стану яких залежить від причини (`params.reason`): ключ `readiness.<group>.<item>.<state>.<reason>`.
  */
 export const READINESS_REASONS = {
+  "carrier.connection.api": ["unknown", "failed"],
+  "carrier.connection.todo": ["refused"],
+  "carrier.payer.todo": ["sender", "third"],
+  "carrier.tracking.api": ["never", "not_found"],
+  "carrier.duplicates.api": ["never", "stale", "unmatched"],
+  "customs.terms.info": ["dap", "ddp", "pending"],
+  "customs.countries.info": ["none", "disabled"],
+  "products.customs.info": ["none", "auto"],
+  "products.hsLength.todo": ["length", "ten"],
+  "packaging.boxes.optional": ["tare", "size"],
+  "warehouse.inventory.optional": ["closed", "partial"],
   "telegram.bot.todo": ["disabled", "no_token", "not_connected"],
-  "operations.backup.todo": ["never", "stale"],
+  "operations.backup.optional": ["never", "stale"],
 } as const satisfies Record<string, readonly string[]>;
+
+/**
+ * Додаткові речення після основного тексту — лише коли є про що сказати (`item.notes`): ключ
+ * `readiness.<group>.<item>.note.<note>`.
+ */
+export const READINESS_NOTES = {
+  "carrier.payer": ["otherPayer"],
+  "customs.terms": ["sender", "recipient", "unknown", "limit", "invoice"],
+  "customs.manufacturer": ["risk"],
+  "customs.registrationAddress": ["risk"],
+  "customs.countries": ["disabled"],
+  "products.customs": ["weight", "auto"],
+  "products.hsLength": ["ten"],
+  "operations.automation": ["paused"],
+} as const satisfies Record<string, readonly string[]>;
+type ReadinessNote = (typeof READINESS_NOTES)[keyof typeof READINESS_NOTES][number];
 
 type Checks = typeof READINESS_CHECKS;
 export type ReadinessGroup = keyof Checks;
@@ -132,13 +158,30 @@ export interface ReadinessItem {
   state: ReadinessState;
   /** Параметри тексту: лише кількості, коди, дати (ISO) і назви — без персональних даних і секретів. */
   params: Record<string, string | number>;
+  /** Додаткові речення (READINESS_NOTES), які зараз доречні. */
+  notes: ReadinessNote[];
   /** Шлях у застосунку відносно basePath (`settings?tab=sender`, `products?missing=1`) або null. */
   href: string | null;
+}
+
+/**
+ * Що показує збережена звірка накладних поруч із запитаннями до власника. Окремо від params: назва виробника — дані
+ * магазину, тож її бачить лише власник на цій сторінці (не головна, не журнал). Показуємо як є — навіть коли виробник
+ * не ви: саме тоді підтверджувати не варто.
+ */
+export interface ReadinessEvidence {
+  /** Виробники з рядків прийнятих накладних (найчастіші) і кількість усіх рядків. */
+  producers: ReviewCount[];
+  lines: number;
+  /** Прийняті накладні до країн, для яких потрібна адреса реєстрації: код країни й кількість. */
+  registrationCountries: ReviewCount[];
 }
 
 export interface LaunchReadiness {
   items: ReadinessItem[];
   counts: Record<ReadinessState, number>;
+  /** null — звірки накладних ще не було або сторінка її не передала. */
+  evidence: ReadinessEvidence | null;
   checkedAt: string;
 }
 
@@ -147,12 +190,23 @@ export const READINESS_ORDERS_WINDOW_DAYS = 90;
 /** Дані покупців: перевіряються замовлення за останні N днів; висновок «не передаються» — лише з MIN замовлень. */
 export const CUSTOMER_DATA_WINDOW_DAYS = 30;
 export const CUSTOMER_DATA_MIN_ORDERS = 3;
-/** Скільки країн замовлень показати в переліку (решта — «…»). */
+/** Скільки країн замовлень і скільки країн у «хто платить мито» показати в переліку (решта — «та ще N»). */
 export const READINESS_MAX_COUNTRIES = 15;
+export const CUSTOMS_COUNTRIES_SHOWN = 12;
 /** Невдалі (dead) завдання синхронізації Shopify за останні N днів. */
 export const SYNC_FAILURE_WINDOW_DAYS = 7;
-/** HS-код для Nova Post — щонайменше 8 цифр (mapping.ts: 8–10; MD/CA — рівно 10). */
+/** Прочитаний кабінет Nova Post доводить, що ключ працює, протягом N днів. */
+export const CONNECTION_PROOF_DAYS = 7;
+/** Захист від дублів: кабінет читається щодня; 2 години — запас на чергу завдань і повторні спроби. */
+export const CABINET_FRESH_HOURS = 26;
+/** HS-код для Nova Post — 8–10 цифр; для Канади й Молдови — рівно 10 (mapping.ts; збіг перевіряє тест). */
 export const NOVA_POST_MIN_HS_DIGITS = 8;
+export const NOVA_POST_MAX_HS_DIGITS = 10;
+export const HS_TEN_DIGIT_COUNTRIES: ReadonlySet<string> = new Set(["CA", "MD"]);
+/** Скільки виробників із накладних показати поруч із запитанням. */
+const EVIDENCE_PRODUCERS = 3;
+/** Дані товару для накладної в порядку показу (вага — необов'язкова, якщо посилку зважують). */
+const PRODUCT_FIELDS = ["hsCode", "customsDescription", "material", "countryOfOrigin", "weightGrams"] as const;
 
 /** Дозволи Shopify, без яких робочий процес неповний (читання замовлень і товарів, трек-номер у Shopify). */
 const REQUIRED_SCOPES: ReadonlyArray<{ scope: string; alternatives: readonly string[] }> = [
@@ -164,9 +218,10 @@ const REQUIRED_SCOPES: ReadonlyArray<{ scope: string; alternatives: readonly str
 ];
 const FULFILLMENT_SCOPE = "write_merchant_managed_fulfillment_orders";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
-/** Лічильники станів (головна й лічильник вкладки — лише todo). */
+/** Лічильники станів (головна — лише todo). */
 export function countReadiness(items: readonly Pick<ReadinessItem, "state">[]): Record<ReadinessState, number> {
   const counts = Object.fromEntries(READINESS_STATES.map((s) => [s, 0])) as Record<ReadinessState, number>;
   for (const i of items) counts[i.state] += 1;
@@ -181,21 +236,31 @@ class Collector {
     state: StateOf<G, I>,
     params: Record<string, string | number> = {},
     href: string | null = null,
+    notes: ReadinessNote[] = [],
   ): void {
-    this.items.push({ group, item, state: state as ReadinessState, params, href });
+    this.items.push({ group, item, state: state as ReadinessState, params, notes, href });
   }
 }
 
 const iso = (d: Date | null | undefined): string => (d ? d.toISOString() : "");
 const num = (v: unknown): number => Number(v ?? 0) || 0;
+/** Коди через кому; понад межу — «+N» (сторінка підставляє назви країн і «та ще N»). */
+const listed = (codes: readonly string[], limit: number): string =>
+  [...codes.slice(0, limit), ...(codes.length > limit ? [`+${codes.length - limit}`] : [])].join(",");
 
-/** Замовлення за останні N днів до вказаних країн (без тестових замовлень Shopify). */
-async function recentOrdersTo(db: DbOrTx, countries: ReadonlySet<string>, since: Date): Promise<number> {
-  const [row] = await db
-    .select({ n: count() })
-    .from(orders)
-    .where(and(gte(orders.placedAt, since), eq(orders.shopifyTest, false), inArray(orders.shipCountryCode, [...countries])));
-  return num(row?.n);
+/** Хто платить мито у звичайному випадку, за країнами (та сама таблиця рішень, що й у накладній). */
+function customsPayers(countries: readonly string[], configured: "DAP" | "DDP", fees: CustomsFeesSnapshot | null) {
+  const by = { sender: [] as string[], recipient: [] as string[], unknown: [] as string[], limited: false };
+  for (const country of countries) {
+    const entry = fees && Object.hasOwn(fees.countries, country) ? fees.countries[country]! : null;
+    // Вартість 0 — посилка завжди в межах довідника; про дорожчі каже окреме речення (limit).
+    const value = { amount: "0.00", currency: customsLimitCurrency(country) ?? "EUR" };
+    const d = decideCustomsPayer({ configured, country, value, entry, valueInCountryCurrency: null });
+    if (d.reason === "not_confirmed") by.unknown.push(country);
+    else (d.payer === "Sender" ? by.sender : by.recipient).push(country);
+    if (d.payer === "Sender" && d.limit) by.limited = true;
+  }
+  return by;
 }
 
 async function checkShopify(ctx: RequestContext, c: Collector, pushToShopify: boolean): Promise<void> {
@@ -261,8 +326,12 @@ async function checkShopify(ctx: RequestContext, c: Collector, pushToShopify: bo
   else c.add("shopify", "trackingPush", "ok", {}, "settings?tab=carriers");
 }
 
-/** Повний перелік (лише читання). Дозвіл перевіряє сторінка: власник (роль owner). */
-export async function loadLaunchReadiness(ctx: RequestContext): Promise<LaunchReadiness> {
+/**
+ * Повний перелік (лише читання). Дозвіл перевіряє сторінка: власник (роль owner). saved — збережена звірка накладних
+ * (сторінка читає її один раз і передає далі); без неї (головна) кількість ваших справ та сама — від звірки залежать лише
+ * «чекаємо» / «готово» й пояснення.
+ */
+export async function loadLaunchReadiness(ctx: RequestContext, saved: SavedWaybillReview | null = null): Promise<LaunchReadiness> {
   const db = ctx.db;
   const now = ctx.now();
   const { values } = await loadSettings(db);
@@ -271,163 +340,272 @@ export async function loadLaunchReadiness(ctx: RequestContext): Promise<LaunchRe
   const novaPost = ctx.carriers.get(NOVA_POST_CODE);
   // Nova Post у робочому режимі — завжди (навіть без ключа); у демо — лише якщо перевізника зареєстровано.
   const novaPostRelevant = isProduction || novaPost !== undefined;
+  const review = saved?.last?.review ?? null;
+
+  // Нещодавні замовлення за країнами — один запит на всі пункти, що залежать від країни. Код нормалізується (у старих
+  // записах трапляється нижній регістр): одна країна = один рядок.
+  const since = new Date(now.getTime() - READINESS_ORDERS_WINDOW_DAYS * DAY_MS);
+  const perCountry = new Map<string, number>();
+  for (const r of await db
+    .select({ code: orders.shipCountryCode, n: count() })
+    .from(orders)
+    .where(and(gte(orders.placedAt, since), eq(orders.shopifyTest, false), isNotNull(orders.shipCountryCode)))
+    .groupBy(orders.shipCountryCode)) {
+    const code = (r.code ?? "").trim().toUpperCase();
+    if (code) perCountry.set(code, (perCountry.get(code) ?? 0) + num(r.n));
+  }
+  const orderCountries = [...perCountry].map(([code, n]) => ({ code, n })).sort((a, b) => b.n - a.n || a.code.localeCompare(b.code));
+  const ordersTo = (codes: ReadonlySet<string>) => orderCountries.reduce((sum, r) => sum + (codes.has(r.code) ? r.n : 0), 0);
+  const rules = new Map(
+    (await db.select({ code: countryRules.countryCode, enabled: countryRules.shippingEnabled }).from(countryRules)).map((r) => [
+      r.code.trim().toUpperCase(),
+      r.enabled,
+    ]),
+  );
 
   // ---------------------------------------------------------------- Shopify
   await checkShopify(ctx, c, values.tracking.pushToShopify);
 
   // ---------------------------------------------------------------- відправник
-  const missing = missingRequiredShipperFields(values.shipper);
+  const shipper = values.shipper;
+  const missing = missingSenderFields(shipper, ctx.carriers.getDefault()?.code ?? null);
   if (missing.length > 0) c.add("sender", "fields", "todo", { count: missing.length, fields: missing.join(",") }, "settings?tab=sender");
   else c.add("sender", "fields", "ok", {}, "settings?tab=sender");
-  const shipper = values.shipper;
+  const branch = shipper.carrierBranch.trim();
   if (!novaPostRelevant) c.add("sender", "division", "na");
-  else if (shipper.senderDivision) c.add("sender", "division", "ok", { number: shipper.senderDivision.number }, "settings?tab=sender");
-  else if (NOVA_POST_DIVISION_NUMBER_PATTERN.test(shipper.carrierBranch.trim())) {
-    c.add("sender", "division", "ok", { number: shipper.carrierBranch.trim() }, "settings?tab=sender");
-  } else c.add("sender", "division", "api", {}, "settings?tab=sender");
+  else if (shipper.senderDivision) c.add("sender", "division", "ok", { number: shipper.senderDivision.number || shipper.senderDivision.name }, "settings?tab=sender");
+  else if (NOVA_POST_DIVISION_NUMBER_PATTERN.test(branch)) c.add("sender", "division", "ok", { number: branch }, "settings?tab=sender");
+  // Довідник відділень відкривається з ключем: з ним вибір — за вами, без нього — нема з чого вибирати.
+  else c.add("sender", "division", novaPost ? "todo" : "api", {}, "settings?tab=sender");
 
   // ---------------------------------------------------------------- Nova Post
   if (!novaPostRelevant) {
-    c.add("carrier", "apiKey", "na");
-    c.add("carrier", "connection", "na");
-    c.add("carrier", "payer", "na");
+    for (const item of ["apiKey", "connection", "payer", "tracking", "duplicates"] as const) c.add("carrier", item, "na");
   } else {
     c.add("carrier", "apiKey", novaPost ? "ok" : "todo", {}, "settings?tab=carriers");
+
+    // Чи діє ключ — за найновішим доказом: перевірка підключення, прочитаний кабінет або відмова за ключем (401/403).
     const [check] = await db
       .select({ at: auditLog.createdAt, details: auditLog.details })
       .from(auditLog)
       .where(eq(auditLog.action, "nova_post.connection_check"))
       .orderBy(desc(auditLog.createdAt))
       .limit(1);
-    if (check && (check.details as { authorized?: unknown }).authorized === true) {
-      c.add("carrier", "connection", "ok", { at: iso(check.at) }, "settings?tab=carriers");
-    } else c.add("carrier", "connection", "api", { at: iso(check?.at) }, "settings?tab=carriers");
+    const checkedAt = check?.at.getTime() ?? 0;
+    const checkPassed = (check?.details as { authorized?: unknown } | undefined)?.authorized === true;
+    const readAt = saved?.last ? Date.parse(saved.last.checkedAt) : 0;
+    const readProves = readAt >= now.getTime() - CONNECTION_PROOF_DAYS * DAY_MS;
+    const refusal = saved?.failure;
+    const works = Math.max(checkPassed ? checkedAt : 0, readProves ? readAt : 0);
+    // Відмову ключа адаптер кидає помилкою «auth: …» без HTTP-статусу — розпізнається так само, як на сторінці звірки.
+    const refused = refusal && carrierFailure(refusal.status, refusal.error) === "refused" ? Date.parse(refusal.at) : 0;
+    const failed = Math.max(checkPassed ? 0 : checkedAt, refused);
+    if (works > failed) c.add("carrier", "connection", "ok", { at: iso(new Date(works)) }, "settings?tab=carriers");
+    else if (refused > 0 && refused === failed) c.add("carrier", "connection", "todo", { reason: "refused", at: iso(new Date(refused)) }, "settings?tab=carriers");
+    else {
+      const params: ReadinessItem["params"] = failed > 0 ? { reason: "failed", at: iso(new Date(failed)) } : { reason: "unknown" };
+      c.add("carrier", "connection", "api", params, "settings?tab=carriers");
+    }
+
+    // Без номера договору Nova Post мовчки оформлює готівку («will automatically default to cash»); для платника-одержувача
+    // готівка й очікується.
     const np = values.novaPost;
-    if (np.payerType === "ThirdPerson" && np.payerContractNumber.trim() === "") c.add("carrier", "payer", "todo", { payer: np.payerType }, "settings?tab=carriers");
-    else c.add("carrier", "payer", "ok", { payer: np.payerType }, "settings?tab=carriers");
+    if (np.payerType !== "Recipient" && np.payerContractNumber.trim() === "") {
+      c.add("carrier", "payer", "todo", { reason: np.payerType === "Sender" ? "sender" : "third" }, "settings?tab=carriers");
+    } else {
+      const otherPayer = review?.settings.find((r) => r.otherPayer)?.otherPayer ?? 0;
+      const params = { payer: np.payerType, otherPayer, considered: review?.shipments.considered ?? 0 };
+      c.add("carrier", "payer", "ok", params, "settings?tab=carriers", otherPayer > 0 ? ["otherPayer"] : []);
+    }
+
+    const [source, cabinet] = await Promise.all([loadTrackingSource(ctx), loadCabinetState(ctx)]);
+    const answer = source?.last && source.last.requested > 0 ? source.last : null;
+    const documentsOnly = source !== null && source.working.length > 0 && source.working.every((w) => !w.movement);
+    if (!values.tracking.enabled) c.add("carrier", "tracking", "todo", {}, "settings?tab=carriers");
+    else if (!answer) c.add("carrier", "tracking", "api", { reason: "never" }, "settings?tab=carriers");
+    else if (answer.found === 0) {
+      c.add("carrier", "tracking", "api", { reason: "not_found", at: answer.at, requested: answer.requested }, "settings?tab=carriers");
+    } else {
+      const params = { at: answer.at, found: answer.found, requested: answer.requested, minutes: values.tracking.intervalMinutes };
+      c.add("carrier", "tracking", documentsOnly ? "info" : "ok", params, "settings?tab=carriers");
+    }
+
+    if (!isProduction) c.add("carrier", "duplicates", "na");
+    else if (cabinet && Date.parse(cabinet.readAt) >= now.getTime() - CABINET_FRESH_HOURS * HOUR_MS) {
+      // Кабінет прочитано, але більшість накладних не зіставлено із замовленнями — «захищено» було б неправдою.
+      const o = review?.orders;
+      const waybills = o ? o.waybills - (o.older ?? 0) : 0;
+      if (o && waybills > 0 && o.matched < waybills * REVIEW_OK_SHARE) {
+        c.add("carrier", "duplicates", "api", { reason: "unmatched", at: cabinet.readAt, matched: o.matched, waybills }, "settings?tab=carriers");
+      } else c.add("carrier", "duplicates", "ok", { at: cabinet.readAt }, "settings?tab=carriers");
+    } else c.add("carrier", "duplicates", "api", cabinet ? { reason: "stale", at: cabinet.readAt } : { reason: "never" }, "settings?tab=carriers");
   }
-  if (values.tracking.enabled) c.add("carrier", "tracking", "ok", { minutes: values.tracking.intervalMinutes }, "settings?tab=carriers");
-  else c.add("carrier", "tracking", "todo", {}, "settings?tab=carriers");
   if (!isProduction) c.add("carrier", "shipments", "na");
   else if (novaPost?.capabilities.createShipment) c.add("carrier", "shipments", "ok");
   else c.add("carrier", "shipments", "later");
 
   // ---------------------------------------------------------------- митниця
   const customs = values.customs;
-  c.add("customs", "terms", "info", { incoterm: customs.incoterm, exportReason: customs.exportReason, invoiceType: customs.invoiceType }, "settings?tab=sender");
-  const since = new Date(now.getTime() - READINESS_ORDERS_WINDOW_DAYS * DAY_MS);
-  if (customs.manufacturerConfirmed) c.add("customs", "manufacturer", "ok", {}, "settings?tab=sender");
-  else {
-    const euOrders = await recentOrdersTo(db, EU_COUNTRY_CODES, since);
-    c.add("customs", "manufacturer", euOrders > 0 ? "todo" : "info", { count: euOrders, days: READINESS_ORDERS_WINDOW_DAYS }, "settings?tab=sender");
-  }
-  // Перелік країн — у заголовку пункту для будь-якого стану («Адреса реєстрації (DE, SK, HU, FR)»).
-  const registrationCountries = [...REGISTRATION_ADDRESS_COUNTRIES].join(", ");
-  if (customs.recipientRegistrationAddress === "shipping" && customs.recipientRegistrationAddressConfirmed) {
-    c.add("customs", "registrationAddress", "ok", { countries: registrationCountries }, "settings?tab=sender");
-  } else {
-    const regOrders = await recentOrdersTo(db, REGISTRATION_ADDRESS_COUNTRIES, since);
-    c.add(
-      "customs",
-      "registrationAddress",
-      regOrders > 0 ? "todo" : "info",
-      { count: regOrders, days: READINESS_ORDERS_WINDOW_DAYS, countries: registrationCountries },
-      "settings?tab=sender",
-    );
-  }
+  // Країни, куди справді можна оформити посилку: спершу з замовлень (найчастіші), далі — дозволені правилами країн.
+  const home = shipper.countryCode.trim().toUpperCase();
+  const enabledRules = [...rules].flatMap(([code, enabled]) => (enabled ? [code] : [])).sort();
+  const abroad = [...new Set([...orderCountries.map((r) => r.code), ...enabledRules])].filter((code) => code !== home && rules.get(code) !== false);
+  const payers = customsPayers(abroad, customs.incoterm, await loadCustomsFees(db));
+  const terms = customs.incoterm === "DAP" ? "dap" : payers.sender.length + payers.recipient.length === 0 ? "pending" : "ddp";
+  c.add(
+    "customs",
+    "terms",
+    "info",
+    {
+      reason: terms,
+      exportReason: customs.exportReason,
+      invoiceType: customs.invoiceType,
+      senderCount: payers.sender.length,
+      sender: listed(payers.sender, CUSTOMS_COUNTRIES_SHOWN),
+      recipientCount: payers.recipient.length,
+      recipient: listed(payers.recipient, CUSTOMS_COUNTRIES_SHOWN),
+      unknownCount: payers.unknown.length,
+      unknown: listed(payers.unknown, CUSTOMS_COUNTRIES_SHOWN),
+    },
+    "settings?tab=sender",
+    [
+      ...(terms === "ddp" ? (["sender", "recipient", "unknown"] as const).filter((k) => payers[k].length > 0) : []),
+      ...(terms === "ddp" && payers.limited ? (["limit"] as const) : []),
+      "invoice",
+    ],
+  );
 
-  // Країни замовлень: без правила країни (COUNTRY_UNSUPPORTED) або з вимкненою доставкою (COUNTRY_SHIPPING_DISABLED)
-  // замовлення не проходять перевірку — власник додає країну на сторінці «Правила країн».
-  const byCountry = await db
-    .select({ code: orders.shipCountryCode, n: count() })
-    .from(orders)
-    .where(and(gte(orders.placedAt, since), eq(orders.shopifyTest, false), isNotNull(orders.shipCountryCode)))
-    .groupBy(orders.shipCountryCode)
-    .orderBy(desc(count()), orders.shipCountryCode);
-  if (byCountry.length === 0) c.add("customs", "countries", "info", { days: READINESS_ORDERS_WINDOW_DAYS }, "country-rules");
-  else {
-    const rules = new Map(
-      (await db.select({ code: countryRules.countryCode, enabled: countryRules.shippingEnabled }).from(countryRules)).map((r) => [
-        r.code.trim().toUpperCase(),
-        r.enabled,
-      ]),
-    );
-    // Код країни нормалізується (у старих записах трапляється нижній регістр) — одна країна = один рядок.
-    const merged = new Map<string, number>();
-    for (const r of byCountry) {
-      const code = (r.code ?? "").trim().toUpperCase();
-      if (code) merged.set(code, (merged.get(code) ?? 0) + num(r.n));
-    }
-    const codes = [...merged.entries()].map(([code, n]) => ({ code, n })).sort((a, b) => b.n - a.n || a.code.localeCompare(b.code));
-    const blocked = codes.filter((r) => rules.get(r.code) !== true).map((r) => r.code);
+  // Дві заяви для митниці від імені власника: відповідь — лише його дотиком (confirmations.server.ts), ризик — поруч.
+  const days = READINESS_ORDERS_WINDOW_DAYS;
+  const euOrders = ordersTo(EU_COUNTRY_CODES);
+  if (customs.manufacturerConfirmed) c.add("customs", "manufacturer", "ok", {}, "settings?tab=sender");
+  else if (euOrders > 0) c.add("customs", "manufacturer", "todo", { count: euOrders, days }, "settings?tab=sender", ["risk"]);
+  else c.add("customs", "manufacturer", "info", { days }, "settings?tab=sender");
+  const registrationOrders = ordersTo(REGISTRATION_ADDRESS_COUNTRIES);
+  const countries = [...REGISTRATION_ADDRESS_COUNTRIES].join(",");
+  if (customs.recipientRegistrationAddress === "shipping" && customs.recipientRegistrationAddressConfirmed) {
+    c.add("customs", "registrationAddress", "ok", {}, "settings?tab=sender");
+  } else if (registrationOrders > 0) {
+    c.add("customs", "registrationAddress", "todo", { count: registrationOrders, days, countries }, "settings?tab=sender", ["risk"]);
+  } else c.add("customs", "registrationAddress", "info", { days, countries }, "settings?tab=sender");
+
+  // Без правила країни замовлення не проходить перевірку (COUNTRY_UNSUPPORTED) — правило додає людина. Вимкнена доставка
+  // (COUNTRY_SHIPPING_DISABLED) — чиєсь свідоме рішення, а не недороблена справа.
+  const withoutRule = orderCountries.filter((r) => !rules.has(r.code)).map((r) => r.code);
+  const disabled = orderCountries.filter((r) => rules.get(r.code) === false).map((r) => r.code);
+  const countryParams = {
+    days,
+    count: orderCountries.length,
     // Коди з кількістю («DE:4,PL:3»); назви країн мовою інтерфейсу підставляє сторінка (countryName).
-    const shown = codes.slice(0, READINESS_MAX_COUNTRIES).map((r) => `${r.code}:${r.n}`);
-    const countries = codes.length > READINESS_MAX_COUNTRIES ? `${shown.join(",")},…` : shown.join(",");
-    c.add(
-      "customs",
-      "countries",
-      blocked.length > 0 ? "todo" : "ok",
-      { days: READINESS_ORDERS_WINDOW_DAYS, count: codes.length, countries, blocked: blocked.join(",") },
-      "country-rules",
-    );
-  }
+    countries: listed(orderCountries.map((r) => `${r.code}:${r.n}`), READINESS_MAX_COUNTRIES),
+    blocked: withoutRule.join(","),
+    disabled: disabled.join(","),
+  };
+  if (withoutRule.length > 0) c.add("customs", "countries", "todo", countryParams, "country-rules", disabled.length > 0 ? ["disabled"] : []);
+  else if (disabled.length > 0) c.add("customs", "countries", "info", { ...countryParams, reason: "disabled" }, "country-rules");
+  else if (orderCountries.length === 0) c.add("customs", "countries", "info", { days, reason: "none" }, "country-rules");
+  else c.add("customs", "countries", "ok", countryParams, "country-rules");
 
   // ---------------------------------------------------------------- товари (активні в Shopify, без вилучених варіантів)
   // Статус без значення (демо-каталог, записи до синхронізації статусу) вважається активним; чернетки й архівні товари
-  // Shopify не продаються — не рахуються.
+  // Shopify не продаються — не рахуються. Діє перевизначення застосунку, інакше — Shopify (як effectiveVariant; збіг із
+  // переліком «Без митних даних» на сторінці «Товари» перевіряє тест). Ключі — константи коду.
   const liveVariant = and(sql`coalesce(${products.status}, 'ACTIVE') = 'ACTIVE'`, isNull(productVariants.removedAt));
-  const hsDigits = sql`length(regexp_replace(coalesce(${productVariants.customsOverrides} ->> 'hsCode', ${productVariants.hsCode}, ''), '[^0-9]', '', 'g'))`;
-  const [variantStats] = await db
+  const override = (key: string) => sql`${productVariants.customsOverrides} ->> ${sql.raw(`'${key}'`)}`;
+  const lacksText = (key: "hsCode" | "countryOfOrigin" | "customsDescription" | "material") =>
+    sql`((${override(key)}) is null and coalesce(btrim(${productVariants[key]}), '') = '')`;
+  const lacksNumber = (key: "weightGrams" | "lengthMm" | "widthMm" | "heightMm") => sql`((${override(key)}) is null and ${productVariants[key]} is null)`;
+  const lacks = {
+    hsCode: lacksText("hsCode"),
+    countryOfOrigin: lacksText("countryOfOrigin"),
+    customsDescription: lacksText("customsDescription"),
+    material: lacksText("material"),
+    weightGrams: lacksNumber("weightGrams"),
+  };
+  const hsDigits = sql`length(regexp_replace(coalesce(${override("hsCode")}, ${productVariants.hsCode}, ''), '[^0-9]', '', 'g'))`;
+  const counted = (condition: SQL) => sql<number>`count(*) filter (where ${condition})`.mapWith(Number);
+  const [stats] = await db
     .select({
       total: count(),
-      missingCustoms: sql<number>`count(*) filter (where ${missingCustomsCondition()})`.mapWith(Number),
-      shortHs: sql<number>`count(*) filter (where ${hsDigits} between 1 and ${NOVA_POST_MIN_HS_DIGITS - 1})`.mapWith(Number),
-      withHs: sql<number>`count(*) filter (where ${hsDigits} > 0)`.mapWith(Number),
-      noDimensions: sql<number>`count(*) filter (where ${productVariants.lengthMm} is null or ${productVariants.widthMm} is null or ${productVariants.heightMm} is null)`.mapWith(Number),
+      required: counted(sql`${lacks.hsCode} or ${lacks.countryOfOrigin} or ${lacks.customsDescription} or ${lacks.material}`),
+      hsCode: counted(lacks.hsCode),
+      countryOfOrigin: counted(lacks.countryOfOrigin),
+      customsDescription: counted(lacks.customsDescription),
+      material: counted(lacks.material),
+      weightGrams: counted(lacks.weightGrams),
+      withHs: counted(sql`${hsDigits} > 0`),
+      wrongHs: counted(sql`${hsDigits} > 0 and ${hsDigits} not between ${NOVA_POST_MIN_HS_DIGITS} and ${NOVA_POST_MAX_HS_DIGITS}`),
+      notTenHs: counted(sql`${hsDigits} between ${NOVA_POST_MIN_HS_DIGITS} and ${NOVA_POST_MAX_HS_DIGITS - 1}`),
+      noDimensions: counted(sql`${lacksNumber("lengthMm")} or ${lacksNumber("widthMm")} or ${lacksNumber("heightMm")}`),
     })
     .from(productVariants)
     .innerJoin(products, eq(products.id, productVariants.productId))
     .where(liveVariant);
-  const totalVariants = num(variantStats?.total);
-  const missingCustoms = num(variantStats?.missingCustoms);
-  const shortHs = num(variantStats?.shortHs);
-  const withHs = num(variantStats?.withHs);
-  const noDimensions = num(variantStats?.noDimensions);
-  if (totalVariants === 0) {
+  const total = num(stats?.total);
+  if (total === 0) {
     // Активних товарів ще немає (демо без каталогу або синхронізація не завершена) — один рядок замість трьох.
-    c.add("products", "customs", "info", { total: 0 }, "products");
+    c.add("products", "customs", "info", { reason: "none", total: 0 }, "products");
   } else {
-    c.add("products", "customs", missingCustoms > 0 ? "todo" : "ok", { count: missingCustoms, total: totalVariants }, "products?missing=1");
-    // Без жодного HS-коду «Готово» було б порожньою правдою: «info» — коди ще не заповнені (їх рахує пункт «Митні дані»).
-    c.add(
-      "products",
-      "hsLength",
-      shortHs > 0 ? "todo" : withHs === 0 ? "info" : "ok",
-      { count: shortHs, withHs, total: totalVariants, digits: NOVA_POST_MIN_HS_DIGITS },
-      "products",
-    );
-    c.add("products", "dimensions", noDimensions > 0 ? "info" : "ok", { count: noDimensions, total: totalVariants }, "settings?tab=dimensions");
+    // Матеріал сталевих WHEELIE BAR, до яких правило «Steel» ще не дійшло, — не питання власнику: застосунок запише його сам,
+    // і блоки відповідей нижче про нього не питають (та сама умова, що lacksAnswer у products/product-answers.ts).
+    const auto =
+      num(stats?.material) > 0
+        ? (await classifyCatalog(db)).filter((v) => v.live && !v.hasMaterial && v.verdict.kind === "steel" && !v.filledBefore)
+        : [];
+    const onlyMaterial = auto.filter(({ effective: e }) => [e.hsCode, e.countryOfOrigin, e.customsDescription].every((x) => (x ?? "").trim() !== ""));
+    const required = num(stats?.required) - onlyMaterial.length;
+    const missingOf = { ...stats, material: num(stats?.material) - auto.length };
+    const noWeight = num(stats?.weightGrams);
+    const autoNote = auto.length > 0 ? (["auto"] as const) : [];
+    // Чого саме бракує й скільком варіантам («hsCode:5,material:2»); назви полів підставляє сторінка.
+    const lacking = PRODUCT_FIELDS.flatMap((f) => (num(missingOf[f]) > 0 ? [`${f}:${num(missingOf[f])}`] : [])).join(",");
+    if (required > 0) c.add("products", "customs", "todo", { count: required, total, lacking, auto: auto.length }, "products?missing=1", [...(noWeight > 0 ? (["weight"] as const) : []), ...autoNote]);
+    else if (noWeight > 0) c.add("products", "customs", "optional", { count: noWeight, total, auto: auto.length }, "products?missing=1", [...autoNote]);
+    else if (auto.length > 0) c.add("products", "customs", "info", { reason: "auto", total, auto: auto.length }, "products?missing=1");
+    else c.add("products", "customs", "ok", { total }, "products?missing=1");
+
+    // Рядок про довжину — лише коли є що перевіряти: про відсутні HS-коди вже питає «Дані товарів для митниці».
+    const withHs = num(stats?.withHs);
+    const wrongHs = num(stats?.wrongHs);
+    const tenDigitOrders = ordersTo(HS_TEN_DIGIT_COUNTRIES);
+    const notTenHs = tenDigitOrders > 0 ? num(stats?.notTenHs) : 0;
+    const ten = {
+      ten: notTenHs,
+      orders: tenDigitOrders,
+      days,
+      countries: orderCountries.filter((r) => HS_TEN_DIGIT_COUNTRIES.has(r.code)).map((r) => r.code).join(","),
+    };
+    if (wrongHs > 0) c.add("products", "hsLength", "todo", { ...ten, count: wrongHs, reason: "length" }, "products", notTenHs > 0 ? ["ten"] : []);
+    else if (notTenHs > 0) c.add("products", "hsLength", "todo", { ...ten, reason: "ten" }, "products");
+    else if (withHs > 0) c.add("products", "hsLength", "ok", { withHs, total }, "products");
+
+    const noDimensions = num(stats?.noDimensions);
+    c.add("products", "dimensions", noDimensions > 0 ? "optional" : "ok", { count: noDimensions, total }, "settings?tab=dimensions");
   }
 
   // ---------------------------------------------------------------- коробки
   const [boxes] = await db
     .select({
       total: count(),
-      complete: sql<number>`count(*) filter (where ${packagingMaterials.innerLengthMm} is not null and ${packagingMaterials.innerWidthMm} is not null and ${packagingMaterials.innerHeightMm} is not null and ${packagingMaterials.tareWeightGrams} is not null)`.mapWith(Number),
+      complete: counted(
+        sql`${packagingMaterials.innerLengthMm} is not null and ${packagingMaterials.innerWidthMm} is not null and ${packagingMaterials.innerHeightMm} is not null`,
+      ),
+      noTare: counted(sql`${packagingMaterials.tareWeightGrams} is null`),
     })
     .from(packagingMaterials)
     .where(and(eq(packagingMaterials.active, true), inArray(packagingMaterials.kind, [...BOX_KINDS])));
-  const boxTotal = num(boxes?.total);
-  const boxComplete = num(boxes?.complete);
-  if (boxTotal === 0 || boxComplete < boxTotal) {
-    c.add("packaging", "boxes", "todo", { total: boxTotal, complete: boxComplete, incomplete: boxTotal - boxComplete }, "warehouse/materials");
-  } else c.add("packaging", "boxes", "ok", { total: boxTotal }, "warehouse/materials");
+  const box = { total: num(boxes?.total), complete: num(boxes?.complete), noTare: num(boxes?.noTare) };
+  if (box.complete === 0) c.add("packaging", "boxes", "todo", box, "warehouse/materials");
+  else if (box.noTare > 0) c.add("packaging", "boxes", "optional", { ...box, reason: "tare" }, "warehouse/materials");
+  else if (box.complete < box.total) c.add("packaging", "boxes", "optional", { ...box, reason: "size" }, "warehouse/materials");
+  else c.add("packaging", "boxes", "ok", box, "warehouse/materials");
 
-  // ---------------------------------------------------------------- склад
+  // ---------------------------------------------------------------- склад (накладним не заважає)
   const opening = await getInventoryOpeningStatus(db);
-  if (!opening.initializedAt) c.add("warehouse", "inventory", "todo", { count: opening.trackedVariants, opened: 0 }, "warehouse");
-  else if (opening.unopenedTracked > 0) c.add("warehouse", "inventory", "todo", { count: opening.unopenedTracked, opened: opening.openedVariants }, "warehouse");
-  else c.add("warehouse", "inventory", "ok", { opened: opening.openedVariants, at: iso(opening.initializedAt) }, "warehouse");
+  if (!opening.initializedAt) c.add("warehouse", "inventory", "optional", { reason: "closed", count: opening.trackedVariants }, "warehouse");
+  else if (opening.unopenedTracked > 0) {
+    c.add("warehouse", "inventory", "optional", { reason: "partial", count: opening.unopenedTracked, opened: opening.openedVariants }, "warehouse");
+  } else c.add("warehouse", "inventory", "ok", { opened: opening.openedVariants }, "warehouse");
 
   // ---------------------------------------------------------------- Telegram
   const telegram = await telegramStatus(ctx);
@@ -448,11 +626,11 @@ export async function loadLaunchReadiness(ctx: RequestContext): Promise<LaunchRe
     .where(and(eq(staffMembers.active, true), eq(staffMembers.role, "staff")));
   const staffLinked = linked("staff");
   if (staffLinked > 0) c.add("telegram", "staff", "ok", { count: staffLinked }, "telegram");
-  else if (num(staff?.n) > 0) c.add("telegram", "staff", "todo", { staff: num(staff?.n) }, "telegram");
+  else if (num(staff?.n) > 0) c.add("telegram", "staff", "optional", { staff: num(staff?.n) }, "telegram");
   else c.add("telegram", "staff", "info", {}, "staff");
 
   // ---------------------------------------------------------------- робота й безпека
-  c.add("operations", "automation", "info", { mode: values.automation.mode, paused: values.automation.globalPause ? 1 : 0 }, "settings?tab=automation");
+  c.add("operations", "automation", "info", { mode: values.automation.mode }, "settings?tab=automation", values.automation.globalPause ? ["paused"] : []);
   const m = values.monitoring;
   if (m.enabled) {
     c.add(
@@ -462,17 +640,17 @@ export async function loadLaunchReadiness(ctx: RequestContext): Promise<LaunchRe
       { noWaybill: m.noWaybillHours, notHandedOver: m.notHandedOverHours, customs: m.customsDays, stale: m.staleDays },
       "settings?tab=notifications",
     );
-  } else c.add("operations", "monitoring", "todo", {}, "settings?tab=notifications");
+  } else c.add("operations", "monitoring", "optional", {}, "settings?tab=notifications"); // накладним не заважає: вимкнув власник
+  // Копія бази — завжди «за бажанням»: власник просив не нагадувати про неї без технічної потреби.
   const backup = await loadBackupStatus(db, { now });
   if (backup.stale) {
-    c.add(
-      "operations",
-      "backup",
-      "todo",
-      { reason: backup.lastDownloadAt ? "stale" : "never", at: backup.lastDownloadAt ?? "", days: backup.remindAfterDays },
-      "settings?tab=backup",
-    );
+    c.add("operations", "backup", "optional", { reason: backup.lastDownloadAt ? "stale" : "never", at: backup.lastDownloadAt ?? "" }, "settings?tab=backup");
   } else c.add("operations", "backup", "ok", { at: backup.lastDownloadAt ?? "" }, "settings?tab=backup");
 
-  return { items: c.items, counts: countReadiness(c.items), checkedAt: now.toISOString() };
+  const evidence = review && {
+    producers: review.products.producers.slice(0, EVIDENCE_PRODUCERS),
+    lines: review.products.lines,
+    registrationCountries: review.countries.filter((r) => REGISTRATION_ADDRESS_COUNTRIES.has(r.value)),
+  };
+  return { items: c.items, counts: countReadiness(c.items), evidence, checkedAt: now.toISOString() };
 }

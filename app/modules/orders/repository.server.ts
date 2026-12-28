@@ -139,6 +139,7 @@ export function toValidationInput(agg: Pick<OrderAggregate, "order" | "items">):
     email: agg.order.email,
     contactPhone: agg.order.contactPhone,
     shipping: shippingAddressOf(agg.order),
+    parcelWeightGrams: agg.order.parcelWeightGrams,
     // Етап 5: перевіряються лише одиниці, що відправляються (effectiveLineQuantity — Shopify currentQuantity), ті
     // самі, що пакуються, зважуються й декларуються в накладній. Повністю повернені/видалені позиції не перевіряються;
     // замовлення без жодної такої позиції (повністю повернене, але не скасоване) — ORDER_NO_ITEMS, що блокує накладну:

@@ -12,11 +12,15 @@ import { createCarrierRegistry, NovaGlobalAdapter } from "~/integrations/carrier
 import { NovaPostAdapter, NOVA_POST_CODE } from "~/integrations/carriers/nova-post/adapter.server";
 import { NovaPostClient, NOVA_POST_ENDPOINTS } from "~/integrations/carriers/nova-post/client.server";
 import type { CarrierAdapter, CarrierRegistry } from "~/integrations/carriers/types";
-import { getSettings } from "~/modules/settings/settings.server";
+import { businessDate } from "~/lib/periods";
+import { loadOfficialRates } from "~/modules/rates/official-fx.server";
+import { getSetting, getSettings } from "~/modules/settings/settings.server";
 import { getEnv } from "~/lib/env.server";
 import { logger } from "~/lib/logger.server";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
+import { createAutoConfigJobHandlers, scheduleAutoConfig, scheduleAutoConfigStart } from "~/modules/autoconfig/jobs.server";
 import { startJobWorker, type JobHandlers, type JobWorker } from "~/modules/jobs/worker.server";
+import { ORDERS_CHECK_FIRST_DELAY_MS, scheduleOrdersCheck } from "~/modules/shopify-sync/completeness.server";
 import { createSyncHandlers, defaultAdmin } from "~/modules/shopify-sync/handlers.server";
 import {
   createShipmentJobHandlers,
@@ -76,7 +80,12 @@ async function init(step: (name: RuntimeInitStep) => void): Promise<ProductionRu
     if (env.NOVA_POSHTA_API_KEY) {
       const client = new NovaPostClient({ apiKey: env.NOVA_POSHTA_API_KEY, baseUrl: env.NOVA_POSHTA_API_BASE ?? NOVA_POST_ENDPOINTS.ua });
       adapters.push(
-        new NovaPostAdapter({ client, settings: () => getSettings(db), allowShipmentCreation: env.NOVA_POST_SHIPMENTS_ENABLED }),
+        new NovaPostAdapter({
+          client,
+          settings: () => getSettings(db),
+          officialRates: (base) => loadOfficialRates(db, { base, date: businessDate(new Date()) }),
+          allowShipmentCreation: env.NOVA_POST_SHIPMENTS_ENABLED,
+        }),
       );
       defaultCode = NOVA_POST_CODE;
     }
@@ -115,8 +124,11 @@ let shutdownPromise: Promise<void> | undefined;
 /** Скільки зупинка процесу (SIGTERM) чекає поточне фонове завдання (server.mjs обмежує все 25 с; SIGKILL Render — 30 с). */
 export const WORKER_SHUTDOWN_TIMEOUT_MS = 20_000;
 
-/** Усі обробники фонових завдань робочого середовища (типи, яких тут немає, обробник не бере — вони чекають у черзі). */
-function productionJobHandlers(runtime: ProductionRuntime): JobHandlers {
+/**
+ * Усі обробники фонових завдань робочого середовища (типи, яких тут немає, обробник не бере — вони чекають у черзі).
+ * Експорт — для тесту назв завдань: новий обробник без назви uk/en у modules/jobs/labels.ts ламає його.
+ */
+export function productionJobHandlers(runtime: ProductionRuntime): JobHandlers {
   const serviceContext = () => productionServiceContext(runtime);
   return {
     ...createSyncHandlers({
@@ -130,6 +142,8 @@ function productionJobHandlers(runtime: ProductionRuntime): JobHandlers {
     }),
     // Завислі «Створюється» → звірка лише читанням (без створення накладних; stuck-creating.server.ts).
     ...createShipmentJobHandlers({ db: runtime.handle.db, serviceContext }),
+    // Автоматичне заповнення порожніх налаштувань (modules/autoconfig): коміт — щоб після оновлення виконалися всі правила.
+    ...createAutoConfigJobHandlers({ db: runtime.handle.db, serviceContext, build: process.env.RENDER_GIT_COMMIT ?? null, admin: defaultAdmin }),
   };
 }
 
@@ -172,6 +186,8 @@ export async function ensureJobWorker(): Promise<void> {
       worker = startJobWorker(db, productionJobHandlers(runtime), {
         // Новий лідер (після старту, після іншого екземпляра) планує ланцюжки; збій — повтор із затримкою 5 с … 5 хв.
         onLeadership: () => scheduleRecurringJobs(db),
+        // Далі поновлює їх кожні 30 хв: обірваний ланцюжок інакше чекав би наступного розгортання.
+        onEnsure: () => ensureRecurringChains(db),
       });
     }
     workerStartAttempts = 0;
@@ -185,45 +201,92 @@ export async function ensureJobWorker(): Promise<void> {
   }
 }
 
-/** Після невдалого запуску — повтор не частіше, ніж дозволяє затримка (initRuntimeWithBackoff), журнал production.runtime_failed. */
+/** Крок планування: назва (для журналу) і постановка завдання в чергу. */
+type ScheduleStep = readonly [name: string, run: () => Promise<unknown>];
+
 /**
- * Повторювані ланцюжки фонових завдань (кожен — одне очікуване завдання з dedupe: частковий унікальний індекс
- * jobs_queued_dedupe_uq, тож повторний чи паралельний виклик з іншого екземпляра другого ланцюжка не створює).
- * Викликається новим лідером черги (ensureJobWorker → onLeadership) і після переходу на інший магазин
- * (store-binding.server.ts очищає чергу).
+ * Кроки незалежні: збій одного не лишає без розкладу решту. Після всіх — перша помилка: новий лідер повторить усі кроки
+ * із затримкою (уже заплановане не дублюється).
  */
-export async function scheduleRecurringJobs(db: DatabaseHandle["db"]): Promise<void> {
-  // Підписки на webhooks наявного встановлення: нові теми після оновлення (етап 5 — collections/*) без повторної
-  // авторизації власника (afterAuth для встановленого застосунку не гарантований).
-  await enqueueWebhookSubscriptionCheck(db);
-  // Ланцюжок опитування відстеження: одне очікуване завдання (dedupe), перше — через хвилину після старту.
-  await scheduleTrackingPoll(db, new Date(Date.now() + 60_000));
-  // Страхова передача складських змін у Shopify (етап 5): ланцюжок зупиняється сам, якщо передачу вимкнено.
-  await ensureInventoryPushSweep(db);
-  // Планова повна звірка залишків із Shopify (кожні 6 год; лише читання; звіряє, коли облік відкрито).
-  await scheduleFullReconcileCheck(db, { delayMs: SCHEDULED_RECONCILE_FIRST_DELAY_MS });
-  // Щоденна повна синхронізація колекцій (шаблони комплектації «на колекцію»; лише читання Shopify).
-  await scheduleCollectionsSyncCheck(db, { delayMs: SCHEDULED_COLLECTIONS_SYNC_FIRST_DELAY_MS });
-  // Застарілий статус виконання відправлених замовлень (загублений webhook) → повторне читання; лише читання Shopify.
-  await scheduleFulfillmentRefreshCheck(db, { delayMs: FULFILLMENT_REFRESH_FIRST_DELAY_MS });
-  // Етап 6 (точка підключення): ланцюжки фінансів (FX — лише з fx.nbuEnabled, звірка, початкове заповнення, знімки,
-  // очікувані оцінки) — один виклик статичного реєстру modules/finance/jobs.server.ts.
-  await ensureFinanceSchedules(db);
-  // Етап 7: щоденне очищення журналу команд і старих масових операцій (180 днів).
-  await scheduleCommandsPurge(db, { delayMs: COMMANDS_PURGE_FIRST_DELAY_MS });
-  // Етап 8: щоденне очищення таблиць Telegram-бота (журнал 180 днів, підтвердження, черга, коди прив'язки).
-  await scheduleMessengerPurge(db, { delayMs: MESSENGER_PURGE_FIRST_DELAY_MS });
-  // Етап 8 (S8-3A): сповіщення бота — ланцюжок messenger.notify кожні 2 хв (джерела → черга, щоденні звіти; відправник
-  // messenger.outbox ставиться ним, коли в черзі є рядки). Без TELEGRAM_BOT_TOKEN проходи лише переводять курсори.
-  await scheduleMessengerNotify(db, { delayMs: MESSENGER_NOTIFY_FIRST_DELAY_MS });
-  // Щоденна страхова повна синхронізація каталогу (товари, ціни, залишки, вага; далі колекції й габарити).
-  await scheduleCatalogSyncCheck(db, { delayMs: SCHEDULED_CATALOG_SYNC_FIRST_DELAY_MS });
-  // Контроль проблем: детектор кожні 10 хв (перший прохід — через 3 хв після старту).
-  await scheduleMonitoringDetect(db, { delayMs: MONITORING_DETECT_FIRST_DELAY_MS });
-  // Завислі «Створюється» (процес загинув посеред запиту до перевізника): звірка кожні 5 хв, лише читання.
-  await scheduleStuckCreatingCheck(db, { delayMs: STUCK_CREATING_FIRST_DELAY_MS });
+async function runScheduleSteps(steps: readonly ScheduleStep[]): Promise<void> {
+  const errors: unknown[] = [];
+  for (const [name, run] of steps) {
+    try {
+      await run();
+    } catch (e) {
+      errors.push(e);
+      logger.error("job.schedule_failed", { schedule: name, ...runtimeErrorLogFields(e) });
+    }
+  }
+  if (errors.length > 0) throw errors[0];
 }
 
+/** Ланцюжки за розкладом. Новий ланцюжок — також рядок у modules/jobs/recurring.ts (стан для власника й /healthz). */
+function recurringChainSteps(db: DatabaseHandle["db"]): ScheduleStep[] {
+  return [
+    // Ланцюжок опитування відстеження: одне очікуване завдання (dedupe), перше — через хвилину після старту.
+    ["tracking", () => scheduleTrackingPoll(db, new Date(Date.now() + 60_000))],
+    // Страхова передача складських змін у Shopify (етап 5): лише поки передачу ввімкнено, інакше завдання порожнє.
+    [
+      "stock_push",
+      async () => {
+        if ((await getSetting(db, "warehouse")).shopifyPush === "deltas") await ensureInventoryPushSweep(db);
+      },
+    ],
+    // Планова повна звірка залишків із Shopify (кожні 6 год; лише читання; звіряє, коли облік відкрито).
+    ["stock_reconcile", () => scheduleFullReconcileCheck(db, { delayMs: SCHEDULED_RECONCILE_FIRST_DELAY_MS })],
+    // Щоденна повна синхронізація колекцій (шаблони комплектації «на колекцію»; лише читання Shopify).
+    ["collections", () => scheduleCollectionsSyncCheck(db, { delayMs: SCHEDULED_COLLECTIONS_SYNC_FIRST_DELAY_MS })],
+    // Застарілий статус виконання відправлених замовлень (загублений webhook) → повторне читання; лише читання Shopify.
+    ["fulfillment_refresh", () => scheduleFulfillmentRefreshCheck(db, { delayMs: FULFILLMENT_REFRESH_FIRST_DELAY_MS })],
+    // Етап 6 (точка підключення): ланцюжки фінансів (FX — лише з fx.nbuEnabled, звірка, початкове заповнення, знімки,
+    // очікувані оцінки) — один виклик статичного реєстру modules/finance/jobs.server.ts.
+    ["finance", () => ensureFinanceSchedules(db)],
+    // Етап 7: щоденне очищення журналу команд і старих масових операцій (180 днів).
+    ["commands_purge", () => scheduleCommandsPurge(db, { delayMs: COMMANDS_PURGE_FIRST_DELAY_MS })],
+    // Етап 8: щоденне очищення таблиць Telegram-бота (журнал 180 днів, підтвердження, черга, коди прив'язки).
+    ["messenger_purge", () => scheduleMessengerPurge(db, { delayMs: MESSENGER_PURGE_FIRST_DELAY_MS })],
+    // Етап 8 (S8-3A): сповіщення бота — ланцюжок messenger.notify кожні 2 хв (джерела → черга, щоденні звіти; відправник
+    // messenger.outbox ставиться ним, коли в черзі є рядки). Без TELEGRAM_BOT_TOKEN проходи лише переводять курсори.
+    ["messenger_notify", () => scheduleMessengerNotify(db, { delayMs: MESSENGER_NOTIFY_FIRST_DELAY_MS })],
+    // Щоденна страхова повна синхронізація каталогу (товари, ціни, залишки, вага; далі колекції й габарити).
+    ["catalog", () => scheduleCatalogSyncCheck(db, { delayMs: SCHEDULED_CATALOG_SYNC_FIRST_DELAY_MS })],
+    // Щоденна звірка повноти замовлень за id Shopify: пропущені (загублений webhook) дозавантажуються; лише читання Shopify.
+    ["orders_check", () => scheduleOrdersCheck(db, { delayMs: ORDERS_CHECK_FIRST_DELAY_MS })],
+    // Автоматичне заповнення: щогодини перевіряє, чи якомусь правилу час (dueAutoRules).
+    ["autoconfig", () => scheduleAutoConfig(db)],
+    // Контроль проблем: детектор кожні 10 хв (перший прохід — через 3 хв після старту).
+    ["monitoring", () => scheduleMonitoringDetect(db, { delayMs: MONITORING_DETECT_FIRST_DELAY_MS })],
+    // Завислі «Створюється» (процес загинув посеред запиту до перевізника): звірка кожні 5 хв, лише читання.
+    ["stuck_waybills", () => scheduleStuckCreatingCheck(db, { delayMs: STUCK_CREATING_FIRST_DELAY_MS })],
+  ];
+}
+
+/**
+ * Поновлення ланцюжків (кожен — одне очікуване завдання з dedupe: частковий унікальний індекс jobs_queued_dedupe_uq, тож
+ * повторний чи паралельний виклик з іншого екземпляра другого ланцюжка не створює й наявного не переносить). Лідер черги
+ * повторює це кожні 30 хв (onEnsure): ланка, що стала «не виконано» або зникла, повертається без перезапуску.
+ */
+export async function ensureRecurringChains(db: DatabaseHandle["db"]): Promise<void> {
+  await runScheduleSteps(recurringChainSteps(db));
+}
+
+/**
+ * Усе, що планує новий лідер черги (ensureJobWorker → onLeadership): перевірка підписок і ланцюжки. Також — після переходу
+ * на інший магазин (store-binding.server.ts очищає чергу) і після відновлення бази з копії.
+ */
+export async function scheduleRecurringJobs(db: DatabaseHandle["db"]): Promise<void> {
+  await runScheduleSteps([
+    // Підписки на webhooks наявного встановлення: нові теми після оновлення (етап 5 — collections/*) без повторної
+    // авторизації власника (afterAuth для встановленого застосунку не гарантований).
+    ["webhook_subscriptions", () => enqueueWebhookSubscriptionCheck(db)],
+    // Нова версія → усі правила автоматичного заповнення за ≈ 90 с, а не з наступною щогодинною ланкою.
+    ["autoconfig_start", () => scheduleAutoConfigStart(db)],
+    ...recurringChainSteps(db),
+  ]);
+}
+
+/** Після невдалого запуску — повтор не частіше, ніж дозволяє затримка (initRuntimeWithBackoff), журнал production.runtime_failed. */
 export function getProductionRuntime(): Promise<ProductionRuntime> {
   g.__otProdRuntimeInit ??= {};
   return initRuntimeWithBackoff(g.__otProdRuntimeInit, init, { event: "production.runtime_failed" });

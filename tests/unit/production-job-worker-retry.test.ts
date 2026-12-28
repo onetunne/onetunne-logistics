@@ -8,11 +8,12 @@
  * етап 8 — так само щоденне очищення таблиць бота `scheduleMessengerPurge` і ланцюжок сповіщень `scheduleMessengerNotify`;
  * контроль проблем — ланцюжок детектора `scheduleMonitoringDetect`; завислі «Створюється» — `scheduleStuckCreatingCheck`).
  * Стабілізація (оренда лідера, modules/jobs/lease.server.ts): ланцюжки планує не ensureJobWorker, а обробник, коли стає
- * лідером (`onLeadership`); зупинка процесу — globalThis.__otShutdown (server.mjs, SIGTERM).
+ * лідером (`onLeadership`), і далі поновлює (`onEnsure`); кроки планування незалежні; зупинка процесу —
+ * globalThis.__otShutdown (server.mjs, SIGTERM).
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ openFailures: 0, enqueueFailures: 0 }));
+const h = vi.hoisted(() => ({ openFailures: 0, enqueueFailures: 0, shopifyPush: "deltas" }));
 const close = vi.fn(async () => {});
 const openPostgres = vi.fn(async () => {
   if (h.openFailures > 0) {
@@ -22,7 +23,7 @@ const openPostgres = vi.fn(async () => {
   return { db: {} as never, driver: "pg" as const, close };
 });
 const workerShutdown = vi.fn(async (_timeoutMs?: number) => ({ finished: true, released: true }));
-const startJobWorker = vi.fn((_db: unknown, _handlers: Record<string, unknown>, _opts?: { onLeadership?: () => Promise<void> }) => ({
+const startJobWorker = vi.fn((_db: unknown, _handlers: Record<string, unknown>, _opts?: { onLeadership?: () => Promise<void>; onEnsure?: () => Promise<void> }) => ({
   workerId: "wl-test",
   step: async () => 0,
   start() {},
@@ -30,12 +31,13 @@ const startJobWorker = vi.fn((_db: unknown, _handlers: Record<string, unknown>, 
   isLeader: () => false,
   shutdown: workerShutdown,
 }));
-/** Обов'язки нового лідера, передані обробнику (саме вони планують ланцюжки). */
-const onLeadership = () => {
-  const fn = startJobWorker.mock.calls[0]?.[2]?.onLeadership;
-  if (!fn) throw new Error("worker not started with onLeadership");
+/** Обов'язки лідера, передані обробнику: onLeadership — планування після вступу, onEnsure — поновлення ланцюжків. */
+const leaderDuty = (name: "onLeadership" | "onEnsure") => {
+  const fn = startJobWorker.mock.calls[0]?.[2]?.[name];
+  if (!fn) throw new Error(`worker not started with ${name}`);
   return fn();
 };
+const onLeadership = () => leaderDuty("onLeadership");
 const enqueueWebhookSubscriptionCheck = vi.fn(async () => {
   if (h.enqueueFailures > 0) {
     h.enqueueFailures -= 1;
@@ -60,7 +62,13 @@ const schedules = {
   scheduleMonitoringDetect: vi.fn(async () => true),
   // Завислі «Створюється»: звірка лише читанням (shipments.reconcile_stuck).
   scheduleStuckCreatingCheck: vi.fn(async () => true),
+  // Щоденна звірка повноти замовлень (shopify.orders_check).
+  scheduleOrdersCheck: vi.fn(async () => true),
+  // Автоматичне заповнення налаштувань: щогодинна перевірка (settings.autoconfig).
+  scheduleAutoConfig: vi.fn(async () => true),
 };
+/** Перше автоматичне заповнення після старту: лише обов'язок нового лідера, не періодичне поновлення. */
+const scheduleAutoConfigStart = vi.fn(async () => true);
 
 vi.mock("~/db/client.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/db/client.server")>()),
@@ -74,6 +82,10 @@ vi.mock("~/lib/env.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/lib/env.server")>()),
   getEnv: () => ({ DATABASE_URL: "postgres://ot:not-a-secret@db.example.invalid/ot", AUTO_MIGRATE: "false", SHOPIFY_APP_URL: "https://logistics.example.com" }),
 }));
+vi.mock("~/modules/settings/settings.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/settings/settings.server")>()),
+  getSetting: vi.fn(async () => ({ shopifyPush: h.shopifyPush })),
+}));
 vi.mock("~/modules/jobs/worker.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/modules/jobs/worker.server")>()),
   startJobWorker,
@@ -85,6 +97,15 @@ vi.mock("~/modules/shopify-sync/handlers.server", async (importOriginal) => ({
 vi.mock("~/modules/shopify-sync/webhook-subscriptions.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/modules/shopify-sync/webhook-subscriptions.server")>()),
   enqueueWebhookSubscriptionCheck,
+}));
+vi.mock("~/modules/shopify-sync/completeness.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/shopify-sync/completeness.server")>()),
+  scheduleOrdersCheck: schedules.scheduleOrdersCheck,
+}));
+vi.mock("~/modules/autoconfig/jobs.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/modules/autoconfig/jobs.server")>()),
+  scheduleAutoConfig: schedules.scheduleAutoConfig,
+  scheduleAutoConfigStart,
 }));
 vi.mock("~/modules/tracking/tracking.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/modules/tracking/tracking.server")>()),
@@ -143,13 +164,18 @@ describe("ensureJobWorker: start-up failure", () => {
   const logged = (event: string) =>
     lines.map((l) => JSON.parse(l) as { message: string; data?: Record<string, unknown> }).filter((l) => l.message === event);
 
+  // Перше завантаження всього робочого середовища на зайнятій машині триває десятки секунд: не за рахунок часу тесту.
+  beforeAll(async () => {
+    await import("~/server/production-runtime.server");
+  }, 180_000);
   beforeEach(() => {
     vi.resetModules(); // стан ensureJobWorker (модуль) — новий для кожного тесту
     g.__otProdRuntimeInit = undefined;
     h.openFailures = 0;
     h.enqueueFailures = 0;
+    h.shopifyPush = "deltas";
     g.__otShutdown = undefined;
-    for (const fn of [openPostgres, close, startJobWorker, workerShutdown, enqueueWebhookSubscriptionCheck, ...Object.values(schedules)]) fn.mockClear();
+    for (const fn of [openPostgres, close, startJobWorker, workerShutdown, enqueueWebhookSubscriptionCheck, scheduleAutoConfigStart, ...Object.values(schedules)]) fn.mockClear();
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     vi.setSystemTime(T0);
     lines = [];
@@ -210,10 +236,12 @@ describe("ensureJobWorker: start-up failure", () => {
     // Збій планування — помилка повертається обробнику (журнал job.leader_setup_failed без SQL, повтор із затримкою
     // 5 с … 5 хв — tests/ops/worker-lease.test.ts), а не повторний запуск обробника.
     await expect(onLeadership()).rejects.toThrow();
-    expect(schedules.ensureFinanceSchedules).not.toHaveBeenCalled();
+    // Кроки незалежні: без перевірки підписок ланцюжки все одно заплановано.
+    for (const fn of [...Object.values(schedules), scheduleAutoConfigStart]) expect(fn).toHaveBeenCalledTimes(1);
+    expect(logged("job.schedule_failed").map((l) => l.data)).toEqual([{ schedule: "webhook_subscriptions", errorType: "Error" }]);
     await onLeadership();
     expect(enqueueWebhookSubscriptionCheck).toHaveBeenCalledTimes(2);
-    expect(schedules.ensureFinanceSchedules).toHaveBeenCalledTimes(1);
+    expect(schedules.ensureFinanceSchedules).toHaveBeenCalledTimes(2);
 
     await vi.advanceTimersByTimeAsync(600_000);
     await settle();
@@ -221,6 +249,44 @@ describe("ensureJobWorker: start-up failure", () => {
     expect(openPostgres).toHaveBeenCalledTimes(1);
     expect(logged("job.worker_start_failed")).toHaveLength(0);
     expect(lines.join("\n")).not.toContain("secret-ish");
+  });
+
+  it("the periodic renewal repeats the chains only; any failing step leaves all the others scheduled", async () => {
+    const { ensureJobWorker } = await import("~/server/production-runtime.server");
+    await ensureJobWorker();
+    await leaderDuty("onEnsure");
+    for (const fn of Object.values(schedules)) expect(fn).toHaveBeenCalledTimes(1);
+    expect(enqueueWebhookSubscriptionCheck).not.toHaveBeenCalled();
+    expect(scheduleAutoConfigStart).not.toHaveBeenCalled();
+    expect(logged("job.schedule_failed")).toHaveLength(0);
+
+    const failing = Object.entries(schedules);
+    for (const [name, broken] of failing) {
+      for (const [, fn] of failing) fn.mockClear();
+      broken.mockImplementationOnce(async () => {
+        throw new Error("Failed query: insert into jobs ... params: secret-ish (test)");
+      });
+      await expect(leaderDuty("onEnsure"), name).rejects.toThrow();
+      for (const [other, fn] of failing) expect(fn, `${name} fails, ${other} still runs`).toHaveBeenCalledTimes(1);
+    }
+    // Один рядок журналу на збій: який розклад, без тексту помилки (SQL, параметри).
+    const steps = logged("job.schedule_failed").map((l) => l.data?.schedule);
+    expect(steps).toHaveLength(failing.length);
+    expect(new Set(steps).size).toBe(failing.length);
+    expect(lines.join("\n")).not.toMatch(/secret-ish|insert into/);
+  });
+
+  it("the stock push sweep is scheduled only while the push to Shopify is switched on", async () => {
+    h.shopifyPush = "off";
+    const { ensureJobWorker } = await import("~/server/production-runtime.server");
+    await ensureJobWorker();
+    await onLeadership();
+    await leaderDuty("onEnsure");
+    expect(schedules.ensureInventoryPushSweep).not.toHaveBeenCalled();
+    expect(schedules.scheduleFullReconcileCheck).toHaveBeenCalledTimes(2);
+    h.shopifyPush = "deltas";
+    await leaderDuty("onEnsure");
+    expect(schedules.ensureInventoryPushSweep).toHaveBeenCalledTimes(1);
   });
 
   it("an extra call while a retry is pending replaces it: one retry chain, not two", async () => {

@@ -42,13 +42,13 @@ export function trackingTimelineTone(status: TrackingStatus): TimelineTone {
   }
 }
 
-/** Позначка статусу відстеження; null — перевізника ще не опитували. */
-export function TrackingStatusBadge({ status, size }: { status: TrackingStatus | null; size?: "sm" | "md" }) {
+/** Позначка статусу відстеження; null — перевізника ще не опитували або (checked) він поки не знає цієї накладної. */
+export function TrackingStatusBadge({ status, size, checked = false }: { status: TrackingStatus | null; size?: "sm" | "md"; checked?: boolean }) {
   const t = useT();
   if (!status) {
     return (
       <Badge tone="outline" size={size}>
-        {t("tracking.status.none")}
+        {t(checked ? "tracking.status.notFound" : "tracking.status.none")}
       </Badge>
     );
   }

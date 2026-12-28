@@ -13,6 +13,9 @@
  *    без повторів → проблема SHOPIFY_FULFILLMENT_FAILED (не позначаємо відправлення виконаним мовчки).
  * 4. Відмова Shopify (userErrors) — без повторів → проблема SHOPIFY_FULFILLMENT_FAILED.
  * 5. Налаштування pushToShopify перевіряється і під час виконання завдання (власник міг вимкнути передачу).
+ * 6. «Зараз не можна» (FO на утриманні або заплановане на дату) — не збій: завдання чекає в черзі й перевіряє знову
+ *    кожні FULFILLMENT_DEFER_EVERY_MS (утримання знімають за години чи дні, а звичайних повторів вистачає на годину);
+ *    довше за FULFILLMENT_DEFER_LIMIT_MS → проблема SHOPIFY_FULFILLMENT_FAILED.
  * Клієнту лист НЕ надсилається, якщо в налаштуваннях не ввімкнено notifyCustomer (за замовчуванням false).
  */
 import { and, eq, inArray } from "drizzle-orm";
@@ -21,6 +24,7 @@ import { issues, orders, shipmentEvents, shipments } from "~/db/schema";
 import { SYSTEM_ACTOR } from "~/domain/permissions";
 import { logger } from "~/lib/logger.server";
 import { writeAudit } from "~/modules/audit/audit.server";
+import { enqueueJob, type JobRow } from "~/modules/jobs/queue.server";
 import { getSetting } from "~/modules/settings/settings.server";
 import { ShopifyApiError, type AdminGraphql } from "~/integrations/shopify/admin-client.server";
 import {
@@ -37,15 +41,25 @@ export type FulfillOutcome =
   | "already_recorded"
   | "found_existing"
   | "already_fulfilled_in_shopify"
+  | "deferred"
   | "not_ready"
   | "not_linked"
   | "disabled";
 
 const FULFILLABLE_STATUSES = new Set(["OPEN", "IN_PROGRESS"]);
+/**
+ * shopify.dev, FulfillmentOrderStatus: ON_HOLD — «The fulfillment process can't be initiated until the hold on the
+ * fulfillment order is released»; SCHEDULED — «deferred and will be ready for fulfillment after the date and time
+ * specified in `fulfill_at`».
+ */
 const WAITING_STATUSES = new Set(["ON_HOLD", "SCHEDULED"]);
 const FINISHED_STATUSES = new Set(["CLOSED", "CANCELLED"]);
 /** Межа сторінок FO (по FULFILLMENT_ORDERS_PAGE_SIZE). Більше — перелік вважається неповним. */
 export const FULFILLMENT_ORDERS_MAX_PAGES = 5;
+/** FO на утриманні / заплановане: наступна перевірка — за стільки часу… */
+export const FULFILLMENT_DEFER_EVERY_MS = 6 * 60 * 60 * 1000;
+/** …і так не довше за стільки від першої спроби: далі замовлення має подивитися людина. */
+export const FULFILLMENT_DEFER_LIMIT_MS = 14 * 24 * 60 * 60 * 1000;
 
 /** У FO є невиконані одиниці (або позицій більше, ніж на сторінці, — тоді вважаємо, що можуть бути). */
 function hasRemaining(fo: GqlFulfillmentOrder): boolean {
@@ -142,12 +156,30 @@ async function recordFulfilled(db: Db, shipmentId: string, orderId: string, fulf
   });
 }
 
-/** Обробник завдання: створює виконання з трек-номером у Shopify (ідемпотентно). */
+export interface FulfillInput {
+  shopifyOrderId: string;
+  shipmentId: string;
+  /** Коли спроба вперше натрапила на утримання (із завдання, яке поставив requeueDeferredFulfillment). */
+  deferredSince?: Date | null;
+  now?: Date;
+}
+
+/** Утримання ще в межах строку → "deferred" (обробник поставить завдання на потім), інакше — помилка без повторів → проблема. */
+function deferOrGiveUp(input: FulfillInput): "deferred" {
+  const now = input.now ?? new Date();
+  if (now.getTime() - (input.deferredSince ?? now).getTime() < FULFILLMENT_DEFER_LIMIT_MS) return "deferred";
+  throw new ShopifyApiError("Shopify fulfillment orders are still on hold or scheduled after 14 days", false, "FO_NOT_READY");
+}
+
+/**
+ * Обробник завдання: створює виконання з трек-номером у Shopify (ідемпотентно). "deferred" — усе, що можна, зроблено, а
+ * решта на утриманні: відправлення не позначено виконаним, викликач ставить завдання на потім (requeueDeferredFulfillment).
+ */
 export async function fulfillShipment(
   db: Db,
   admin: AdminGraphql,
   carriers: CarrierRegistry,
-  input: { shopifyOrderId: string; shipmentId: string },
+  input: FulfillInput,
 ): Promise<FulfillOutcome> {
   const [row] = await db
     .select({ shipment: shipments, order: orders })
@@ -175,11 +207,9 @@ export async function fulfillShipment(
   const existing = state.fulfillments.find((f) => f.status !== "CANCELLED" && f.trackingInfo.some((t) => t.number === number));
 
   const groups = fulfillableGroups(state.nodes);
+  const waiting = state.nodes.some((fo) => WAITING_STATUSES.has(fo.status) && hasRemaining(fo));
   if (groups.length === 0) {
-    if (state.nodes.some((fo) => WAITING_STATUSES.has(fo.status))) {
-      // Замовлення на утриманні/заплановане — повтор пізніше (з паузою черги).
-      throw new ShopifyApiError("Shopify fulfillment orders are on hold or scheduled", true, "FO_NOT_READY");
-    }
+    if (waiting) return deferOrGiveUp(input);
     // Наше виконання вже є (відповідь попередньої спроби загубилася) і видимих FO для виконання не лишилося,
     // або все виконано в Shopify (вручну чи іншим застосунком) — трек-номер не дублюємо.
     if ((existing && state.complete) || fulfilledInShopify(state)) {
@@ -221,11 +251,26 @@ export async function fulfillShipment(
     }
     firstId ??= result.fulfillmentCreate.fulfillment.id;
   }
+  logger.info("shopify.fulfillment_created", { shipmentId: shipment.id, groups: groups.length, notifyCustomer: tracking.notifyCustomer });
   // FO більше, ніж переглянуто: решта могла лишитися невиконаною — не позначаємо відправлення виконаним.
   if (!state.complete) throw truncatedError();
+  // Частина замовлення ще на утриманні: її трек-номер передасть наступна спроба (виконані FO закриті — дубля не буде).
+  if (waiting) return deferOrGiveUp(input);
   await recordFulfilled(db, shipment.id, order.id, firstId, "created");
-  logger.info("shopify.fulfillment_created", { shipmentId: shipment.id, groups: groups.length, notifyCustomer: tracking.notifyCustomer });
   return "created";
+}
+
+/**
+ * Те саме завдання — ще раз через FULFILLMENT_DEFER_EVERY_MS (той самий dedupeKey: страховий прохід бачить завдання, що
+ * чекає, і другого не ставить). deferredSince у payload рахує весь строк очікування.
+ */
+export async function requeueDeferredFulfillment(db: Db, job: JobRow, deferredSince: Date, now: Date): Promise<void> {
+  await enqueueJob(db, job.type, { ...(job.payload as Record<string, unknown>), deferredSince: deferredSince.toISOString() }, {
+    dedupeKey: job.dedupeKey ?? undefined,
+    maxAttempts: job.maxAttempts,
+    runAt: new Date(now.getTime() + FULFILLMENT_DEFER_EVERY_MS),
+  });
+  logger.info("shopify.fulfillment_deferred", { since: deferredSince.toISOString() });
 }
 
 /** Після вичерпання спроб — проблема в розділі «Проблеми» (без персональних даних). */

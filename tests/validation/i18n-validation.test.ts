@@ -63,7 +63,9 @@ describe("validation i18n messages", () => {
                     ? ["integration", "count", "hours", "lastAt"] // детектор помилок інтеграцій
                     : key.startsWith("issue.PICKING_")
                       ? ["item", "needed", "reason", "worker"] // повідомлення працівника під час комплектації
-                      : [];
+                      : key.startsWith("carrierProblem.")
+                        ? ["place", "number", "min", "length", "digits"] // components/carrier-problem.ts (відмови перевізника)
+                        : [];
         for (const p of placeholders(value)) expect(allowed.has(p ?? "") || extra.includes(p ?? ""), `${locale}:${key} {${p}}`).toBe(true);
       }
     }

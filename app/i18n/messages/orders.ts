@@ -68,6 +68,9 @@ const messages: MessageModule = {
     "orders.bulk.waybills.setup": "Не створено через налаштування: {setup} — перевірте дані відправника та підключення перевізника.",
     "orders.bulk.waybills.realData":
       "Не створено без справжніх даних: {realData} — відкрийте замовлення: потрібні вибрана коробка, вага упаковки або митні дані товару.",
+    "orders.bulk.waybills.external":
+      "Уже мають накладну, створену поза застосунком (або схожу на неї): {external} — відкрийте ці замовлення, другу накладну не створено.",
+    "orders.bulk.waybills.unchecked": "Не вдалося перевірити кабінет Nova Post: {unchecked} — накладних не створено. Спробуйте за кілька хвилин або відкрийте замовлення.",
     "orders.bulk.waybills.inProgress": "Ще створюються: {inProgress} — оновіть сторінку за кілька секунд.",
     "orders.bulk.waybills.rejected": "Відхилено перевізником: {rejected} — виправте дані на сторінці замовлення та повторіть.",
     "orders.bulk.waybills.notCreated": "Перевізник не створив: {notCreated} — можна безпечно повторити.",
@@ -146,6 +149,9 @@ const messages: MessageModule = {
     "orders.bulk.waybills.setup": "Not created because of settings: {setup} — check the sender details and the carrier connection.",
     "orders.bulk.waybills.realData":
       "Not created without real data: {realData} — open the order: a selected box, the packaging weight or the product's customs data is needed.",
+    "orders.bulk.waybills.external":
+      "Already have a waybill made outside the app (or one that looks like it): {external} — open these orders, no second waybill was created.",
+    "orders.bulk.waybills.unchecked": "The Nova Post account could not be checked: {unchecked} — no waybills were created. Try again in a few minutes or open the order.",
     "orders.bulk.waybills.inProgress": "Still being created: {inProgress} — refresh the page in a few seconds.",
     "orders.bulk.waybills.rejected": "Rejected by the carrier: {rejected} — fix the data on the order page and retry.",
     "orders.bulk.waybills.notCreated": "Not created by the carrier: {notCreated} — it is safe to retry.",

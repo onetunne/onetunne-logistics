@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
 import { settings, settingsHistory } from "~/db/schema";
 import { ForbiddenError, requirePermission, type Actor, type Permission } from "~/domain/permissions";
@@ -54,17 +54,18 @@ export interface VersionedSettings {
 }
 
 export async function loadSettings(db: DbOrTx): Promise<VersionedSettings> {
-  const rows = await db.select().from(settings);
+  // Лише розділи налаштувань: службовий стан (state.*, app-state.server.ts) лежить у тій самій таблиці й може бути великим.
+  const rows = await db.select().from(settings).where(inArray(settings.key, [...SETTINGS_KEYS]));
   const values = structuredClone(DEFAULT_SETTINGS) as AllSettings;
   const versions = Object.fromEntries(SETTINGS_KEYS.map((k) => [k, 0])) as Record<SettingsKey, number>;
   for (const row of rows) {
-    if (!(row.key in settingsSchemas)) continue;
     const key = row.key as SettingsKey;
     const parsed = settingsSchemas[key].safeParse(row.value);
     if (parsed.success) {
       (values as Record<SettingsKey, unknown>)[key] = parsed.data;
       versions[key] = row.version;
     } else {
+      // Версія лишається 0: часткове збереження ({ ...values.<розділ>, поле }) отримає ConflictError, а не затре розділ типовими.
       logger.warn("settings.invalid_stored_value", { key });
     }
   }

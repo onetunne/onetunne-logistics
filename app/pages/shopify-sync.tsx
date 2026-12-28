@@ -1,18 +1,15 @@
 import { Form, useActionData, useLoaderData, useNavigation, type ActionFunctionArgs, type LoaderFunctionArgs } from "react-router";
 import { and, asc, eq } from "drizzle-orm";
+import type { Db } from "~/db/client.server";
 import { issues, orders, productVariants, products } from "~/db/schema";
 import { requirePermission } from "~/domain/permissions";
 import { useLocale, useT } from "~/i18n";
 import { formatDateTime } from "~/lib/format";
 import { DomainError } from "~/lib/errors";
 import { writeAudit } from "~/modules/audit/audit.server";
+import { jobTypeKey } from "~/modules/jobs/labels";
 import { enqueueJob, jobStats, retryDeadJobs } from "~/modules/jobs/queue.server";
-// Реєстри типів завдань — лише клієнт-безпечні модулі (jobTypeKey експортується зі сторінки, тож потрапляє в клієнтську збірку).
-import { INVENTORY_SYNC_JOB } from "~/modules/inventory-sync/jobs";
-import { FINANCE_JOB } from "~/modules/finance/jobs";
-import { MESSENGER_JOB } from "~/modules/messenger/jobs";
-import { MONITORING_JOB } from "~/modules/monitoring/jobs";
-import { SHIPMENTS_JOB } from "~/modules/shipments/jobs";
+import { isChainTroubled, loadChainErrors, loadWorkerStatus, type ChainState, type WorkerStatus } from "~/modules/jobs/status.server";
 import { JOB } from "~/modules/shopify-sync/jobs";
 import {
   currentShop,
@@ -31,7 +28,22 @@ import {
 import { getEnv } from "~/lib/env.server";
 import { getRequestContext } from "~/server/context.server";
 import { formString, toActionError } from "~/server/http.server";
-import { Badge, Banner, Button, Card, ConfirmSubmitButton, InlineCode, KeyValueList, Page, Stack, Text, TextField } from "~/ui";
+import {
+  Badge,
+  Banner,
+  Button,
+  Card,
+  ConfirmSubmitButton,
+  DataTable,
+  Disclosure,
+  InlineCode,
+  KeyValueList,
+  Page,
+  Stack,
+  Text,
+  TextField,
+  type BadgeTone,
+} from "~/ui";
 
 /**
  * Дозволи Shopify, потрібні на етапі 3 (shopify.app.toml): передача трек-номера (fulfillment) і CarrierService.
@@ -39,27 +51,18 @@ import { Badge, Banner, Button, Card, ConfirmSubmitButton, InlineCode, KeyValueL
  */
 export const STAGE3_SCOPES = ["write_merchant_managed_fulfillment_orders", "write_shipping"] as const;
 
-/**
- * Реєстри типів фонових завдань → ключ перекладу shopify.jobs.type.<ключ>: етапи 2–5 (JOB) — <ключ JOB>, склад етапу 5 —
- * inventory.<ключ>, фінанси й курси етапу 6 — finance.<ключ>, Telegram-бот етапу 8 — messenger.<ключ>, контроль
- * проблем — monitoring.<ключ>.
- */
-const JOB_LABEL_REGISTRIES: ReadonlyArray<readonly [string, Readonly<Record<string, string>>]> = [
-  ["", JOB],
-  ["inventory.", INVENTORY_SYNC_JOB],
-  ["finance.", FINANCE_JOB],
-  ["messenger.", MESSENGER_JOB],
-  ["monitoring.", MONITORING_JOB],
-  ["shipments.", SHIPMENTS_JOB],
-];
+export { jobTypeKey };
 
-/** Тип фонового завдання → ключ перекладу (shopify.jobs.type.<ключ>); невідомий тип → null (показується технічна назва). */
-export function jobTypeKey(type: string): string | null {
-  for (const [prefix, registry] of JOB_LABEL_REGISTRIES) {
-    const key = Object.entries(registry).find(([, value]) => value === type)?.[0];
-    if (key) return `${prefix}${key}`;
-  }
-  return null;
+/** Стан фонової роботи для картки (назви завдань — ключами перекладу, причина останнього збою — лише тут). */
+async function backgroundStatus(db: Db, now: Date) {
+  const { worker, renewedAt, renewedSecondsAgo, chains } = await loadWorkerStatus(db, now);
+  const errors = await loadChainErrors(db, chains.filter((c) => c.state === "failing").map((c) => c.type));
+  return {
+    worker,
+    renewedAt,
+    renewedSecondsAgo,
+    chains: chains.map((c) => ({ ...c, typeKey: jobTypeKey(c.type), troubled: isChainTroubled(c), error: errors[c.type] ?? null })),
+  };
 }
 
 /** Стан підключення до Shopify, синхронізації, імпорту і фонової черги (лише власник). */
@@ -75,6 +78,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       mode: ctx.mode,
       shop: null,
       jobs: null,
+      background: null,
       defaultSince: "",
       limit60: "",
       stock: [],
@@ -121,6 +125,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     mode: ctx.mode,
     shop,
     jobs: { ...jobs, problems: jobs.problems.map((p) => ({ ...p, typeKey: jobTypeKey(p.type) })) },
+    background: await backgroundStatus(ctx.db, ctx.now()),
     defaultSince: since,
     limit60: since,
     stock,
@@ -238,6 +243,31 @@ export default function ShopifySyncPage() {
               },
             ]}
           />
+        </Card>
+        <Card title={t("shopify.jobs.title")} description={t("shopify.jobs.help")}>
+          <Stack gap={3}>
+            {data.background ? <BackgroundStatusView status={data.background} /> : null}
+            <Stack direction="horizontal" gap={2} wrap>
+              {(["queued", "running", "succeeded", "failed", "dead"] as const).map((k) => (
+                <Badge key={k} tone={k === "dead" && (data.jobs?.stats.dead ?? 0) > 0 ? "critical" : "neutral"}>
+                  {t(`shopify.jobs.${k}`)}: {data.jobs?.stats[k] ?? 0}
+                </Badge>
+              ))}
+            </Stack>
+            {data.jobs?.problems.map((p) => (
+              <Text key={p.id} variant="body-sm" tone={p.status === "dead" ? "critical" : "subdued"}>
+                {p.typeKey ? t(`shopify.jobs.type.${p.typeKey}`) : p.type} · {t(`shopify.jobs.${p.status}`)} · {t("shopify.jobs.attempts", { n: p.attempts })} · {p.lastError ?? ""}
+              </Text>
+            ))}
+            {(data.jobs?.stats.dead ?? 0) > 0 ? (
+              <Form method="post">
+                <input type="hidden" name="intent" value="retryDead" />
+                <Button type="submit" loading={busy}>
+                  {t("shopify.jobs.retry")}
+                </Button>
+              </Form>
+            ) : null}
+          </Stack>
         </Card>
         {data.webhooks ? (
           <Card title={t("shopify.webhooks.title")} description={t("shopify.webhooks.help")}>
@@ -379,32 +409,94 @@ export default function ShopifySyncPage() {
             {result && result.ok && "report" in result ? <DiagnosticReport report={(result as { report: DiagReport }).report} /> : null}
           </Stack>
         </Card>
-        <Card title={t("shopify.jobs.title")} description={t("shopify.jobs.help")}>
-          <Stack gap={3}>
-            <Stack direction="horizontal" gap={2} wrap>
-              {(["queued", "running", "succeeded", "failed", "dead"] as const).map((k) => (
-                <Badge key={k} tone={k === "dead" && (data.jobs?.stats.dead ?? 0) > 0 ? "critical" : "neutral"}>
-                  {t(`shopify.jobs.${k}`)}: {data.jobs?.stats[k] ?? 0}
-                </Badge>
-              ))}
-            </Stack>
-            {data.jobs?.problems.map((p) => (
-              <Text key={p.id} variant="body-sm" tone={p.status === "dead" ? "critical" : "subdued"}>
-                {p.typeKey ? t(`shopify.jobs.type.${p.typeKey}`) : p.type} · {t(`shopify.jobs.${p.status}`)} · {t("shopify.jobs.attempts", { n: p.attempts })} · {p.lastError ?? ""}
-              </Text>
-            ))}
-            {(data.jobs?.stats.dead ?? 0) > 0 ? (
-              <Form method="post">
-                <input type="hidden" name="intent" value="retryDead" />
-                <Button type="submit" loading={busy}>
-                  {t("shopify.jobs.retry")}
-                </Button>
-              </Form>
-            ) : null}
-          </Stack>
-        </Card>
       </Stack>
     </Page>
+  );
+}
+
+const WORKER_TONE: Readonly<Record<WorkerStatus["worker"], BadgeTone>> = { running: "success", stopped: "critical", never: "warning" };
+const CHAIN_TONE: Readonly<Record<ChainState, BadgeTone>> = {
+  ok: "success",
+  running: "info",
+  waiting: "neutral",
+  failing: "warning",
+  late: "warning",
+  missing: "warning",
+  off: "neutral",
+  idle: "neutral",
+};
+
+type BackgroundStatusData = Awaited<ReturnType<typeof backgroundStatus>>;
+
+/**
+ * Одним рядком — чи працює фонова робота; далі завдання за розкладом, що потребують уваги (завжди видно), решта — у
+ * згорнутому переліку: на телефоні він довгий, а коли все гаразд — не потрібен.
+ */
+function BackgroundStatusView({ status }: { status: BackgroundStatusData }) {
+  const t = useT();
+  const locale = useLocale();
+  // Обробник не працює — запізнюється все одразу: причина одна, і її сказано в першому рядку.
+  const troubled = status.worker === "running" ? status.chains.filter((c) => c.troubled) : [];
+  const rest = status.chains.filter((c) => !troubled.includes(c));
+  return (
+    <>
+      <Stack direction="horizontal" gap={2} wrap align="center">
+        <Badge tone={WORKER_TONE[status.worker]}>{t(`shopify.jobs.worker.${status.worker}`)}</Badge>
+        <Text as="span" variant="body-sm">
+          {t(`shopify.jobs.worker.${status.worker}Help`, { seconds: status.renewedSecondsAgo ?? 0, time: formatDateTime(status.renewedAt, locale) })}
+        </Text>
+        {troubled.length > 0 ? <Badge tone="warning">{t("shopify.jobs.troubled", { count: troubled.length })}</Badge> : null}
+      </Stack>
+      {troubled.length > 0 ? <ChainTable caption={t("shopify.jobs.troubled", { count: troubled.length })} rows={troubled} /> : null}
+      {rest.length > 0 ? (
+        <Disclosure summary={t(troubled.length > 0 ? "shopify.jobs.scheduleRest" : "shopify.jobs.schedule", { count: rest.length })}>
+          <ChainTable caption={t("shopify.jobs.schedule", { count: rest.length })} rows={rest} />
+        </Disclosure>
+      ) : null}
+    </>
+  );
+}
+
+function ChainTable({ caption, rows }: { caption: string; rows: BackgroundStatusData["chains"] }) {
+  const t = useT();
+  const locale = useLocale();
+  type Chain = (typeof rows)[number];
+  const note = (c: Chain): string | null => {
+    if (c.state === "failing") return t("shopify.jobs.note.failing", { time: formatDateTime(c.lastFailAt, locale), error: c.error ?? "—" });
+    return c.state === "missing" || c.state === "late" || c.state === "idle" ? t(`shopify.jobs.note.${c.state}`) : null;
+  };
+  // Вимкнене чекає в розкладі, але нічого не робить: дати лише збивали б з пантелику.
+  const time = (c: Chain, value: string | null) => (c.state === "off" ? "—" : formatDateTime(value, locale));
+  return (
+    <DataTable
+      caption={caption}
+      rows={rows}
+      rowKey={(c) => c.type}
+      columns={[
+        {
+          key: "name",
+          header: t("shopify.jobs.col.name"),
+          primary: true,
+          render: (c) => (
+            <Stack gap={1}>
+              <span>{c.typeKey ? t(`shopify.jobs.type.${c.typeKey}`) : c.type}</span>
+              {note(c) ? (
+                <Text variant="caption" tone="subdued" weight="regular">
+                  {note(c)}
+                </Text>
+              ) : null}
+            </Stack>
+          ),
+        },
+        {
+          key: "state",
+          header: t("shopify.jobs.col.state"),
+          render: (c) => <Badge tone={CHAIN_TONE[c.state]}>{t(`shopify.jobs.state.${c.state}`)}</Badge>,
+        },
+        { key: "lastOk", header: t("shopify.jobs.col.lastOk"), width: "160px", render: (c) => time(c, c.lastOkAt) },
+        { key: "next", header: t("shopify.jobs.col.next"), width: "160px", render: (c) => time(c, c.nextRunAt) },
+      ]}
+    />
   );
 }
 

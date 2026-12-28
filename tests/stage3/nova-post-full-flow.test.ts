@@ -152,6 +152,8 @@ describe("Nova Post international waybill — full flow with a simulated API", (
     expect(messages).toMatch(/sender\.divisionNumber/); // відділення — вільний текст, а не з довідника
     expect(messages).toMatch(/registrationAddressRecipient/); // DE: адреса реєстрації одержувача
     expect(messages).toMatch(/hsCode: HS code must have 8 to 10 digits/); // 6-значні коди Nova Post не приймає
+    // Попередження — окремо від помилок: без номера договору Nova Post оформить доставку з оплатою готівкою.
+    expect(p!.notices).toContain("contractMissing");
     expect(calls).toHaveLength(0);
   });
 
@@ -171,6 +173,9 @@ describe("Nova Post international waybill — full flow with a simulated API", (
     expect(p?.summary?.recipientCountry).toBe("DE");
     expect(p?.summary?.customs?.incoterm).toBe("DDP");
     expect(p?.summary?.customs?.missingHs).toBe(0);
+    // Довідник Nova Post ще не читали (тут і немає запитів) → діє DDP власника, але з позначкою «не підтверджено».
+    expect(p?.summary?.customs?.payer).toEqual({ who: "Sender", reason: "not_confirmed", limit: null, sent: true });
+    expect(p?.notices).toEqual(["dutiesNotConfirmed"]);
     expect(calls).toHaveLength(0);
   });
 
@@ -229,6 +234,11 @@ describe("Nova Post international waybill — full flow with a simulated API", (
     expect(row).toMatchObject({ status: "created", carrierCode: NOVA_POST_CODE, waybillNumber: WAYBILL, carrierShipmentId: SHIPMENT_ID });
     // clientOrder = стабільний reference запису: за ним звірка знаходить накладну після збою зв'язку.
     expect(body.clientOrder).toBe(row!.carrierReference);
+    // Знімок запиту — та сама умова й платник, що пішли в Nova Post (їх читають фінанси та друкований інвойс).
+    expect(row!.requestSnapshot).toMatchObject({
+      customs: { incoterm: body.invoice!.incoterm, dutiesPayer: body.invoice!.payerFeesCustoms },
+      customsPayer: { payer: "Sender", reason: "not_confirmed", send: true },
+    });
     expect(body.status).toBe("ReadyToShip");
     expect(body.payerType).toBe("Sender");
     expect(body.payerContractNumber).toBe(CONTRACT);

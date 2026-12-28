@@ -8,6 +8,8 @@
 import { describe, expect, it } from "vitest";
 import { makeActor, type Actor } from "~/domain/permissions";
 import { DICTIONARIES } from "~/i18n";
+import { AUTOCONFIG_JOB } from "~/modules/autoconfig/jobs";
+import { FINANCE_JOB } from "~/modules/finance/jobs";
 import { utf8Bytes } from "~/modules/messenger/callbacks";
 import { NOTIFICATION_SOURCES, NOTIFICATION_TYPES, OUTBOX_KINDS, type OutboxKind } from "~/modules/messenger/constants";
 import { OUTBOX_PAYLOADS, type OutboxPayloads } from "~/modules/messenger/notifications/payloads";
@@ -24,6 +26,8 @@ import {
 } from "~/modules/messenger/notifications/types";
 import { makeT } from "~/i18n";
 import { esc } from "~/modules/messenger/render";
+import { MONITORING_JOB } from "~/modules/monitoring/jobs";
+import { SHIPMENTS_JOB } from "~/modules/shipments/jobs";
 
 const OWNER = makeActor({ id: "shopify:1", displayName: "Owner", role: "owner" });
 const STAFF = makeActor({ id: "shopify:2", displayName: "Staff", role: "staff" });
@@ -213,6 +217,24 @@ describe("rendering (render.ts)", () => {
     expect(odd.html).toContain("№ 1001/A");
     expect(jobLabel("finance.sync_order", makeT("uk"))).not.toBe("finance.sync_order");
     expect(jobLabel("custom.unknown", makeT("uk"))).toBe("custom.unknown");
+  });
+
+  it("a background job is named as on the sync page — also monitoring, shipments and automatic settings", () => {
+    for (const [type, key] of [
+      [MONITORING_JOB.detect, "monitoring.detect"],
+      [SHIPMENTS_JOB.reconcileStuck, "shipments.reconcileStuck"],
+      [AUTOCONFIG_JOB.run, "settings.run"],
+      [FINANCE_JOB.syncOrder, "finance.syncOrder"],
+    ] as const) {
+      for (const locale of ["uk", "en"] as const) {
+        const label = DICTIONARIES[locale][`shopify.jobs.type.${key}`];
+        expect(label, `${locale} ${key}`).toBeTruthy();
+        expect(jobLabel(type, makeT(locale)), `${locale} ${type}`).toBe(label);
+      }
+    }
+    const alert = renderNotification("system_error", [{ source: "job", jobId: U(), jobType: MONITORING_JOB.detect, attempts: 6 }], { locale: "uk", now });
+    expect(alert.html).toContain(esc(DICTIONARIES.uk["shopify.jobs.type.monitoring.detect"]!));
+    expect(alert.html).not.toContain(MONITORING_JOB.detect);
   });
 
   it("daily report: «sent late» only when more than 3 h after the report time", () => {

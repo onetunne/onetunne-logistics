@@ -9,15 +9,13 @@ const messages: MessageModule = {
   uk: {
     "backup.title": "Резервна копія бази",
     "backup.body":
-      "Повна копія всіх даних застосунку одним файлом: замовлення, накладні, склад, фінанси, налаштування, працівники, історія. Безкоштовна база Render видаляється приблизно через 30 днів після створення і сама копій не робить — завантажуйте копію щотижня й зберігайте файл у «Файлах» iPhone (iCloud Drive) або на комп'ютері.",
+      "Повна копія всіх даних застосунку одним файлом: замовлення, накладні, склад, фінанси, налаштування, працівники, історія. На платному тарифі Render базу можна повернути на будь-яку хвилину за останні 3 дні, тож ця копія — додаткова страховка, коли захочете. Зберігайте файл у «Файлах» iPhone (iCloud Drive) або на комп'ютері.",
     "backup.loading": "Отримуємо стан резервної копії…",
     "backup.statusError": "Не вдалося отримати стан резервної копії. Оновіть сторінку.",
     "backup.last": "Остання копія: {date}",
     "backup.lastToday": "сьогодні",
     "backup.lastDays": "{days, plural, one {# день тому} few {# дні тому} many {# днів тому} other {# дня тому}}",
     "backup.never": "Копію ще не завантажували.",
-    "backup.remind.never": "Копії бази ще немає. Завантажте її зараз і збережіть файл у надійному місці.",
-    "backup.remind.stale": "Остання копія старша за {days} днів — завантажте нову.",
     "backup.download.button": "Завантажити копію бази",
     "backup.download.ready": "Файл {name} ({size}) готовий. Якщо збереження не почалося саме, натисніть «Зберегти файл».",
     "backup.download.save": "Зберегти файл",
@@ -119,15 +117,13 @@ const messages: MessageModule = {
   en: {
     "backup.title": "Database backup",
     "backup.body":
-      "A full copy of all app data in one file: orders, waybills, warehouse, finance, settings, staff, history. Render's free database is deleted about 30 days after it is created and makes no backups of its own — download a copy every week and keep the file in iPhone Files (iCloud Drive) or on a computer.",
+      "A full copy of all app data in one file: orders, waybills, warehouse, finance, settings, staff, history. On a paid Render plan the database can be restored to any minute of the last 3 days, so this copy is an extra safeguard for whenever you want it. Keep the file in iPhone Files (iCloud Drive) or on a computer.",
     "backup.loading": "Loading the backup status…",
     "backup.statusError": "Could not load the backup status. Reload the page.",
     "backup.last": "Last backup: {date}",
     "backup.lastToday": "today",
     "backup.lastDays": "{days, plural, one {# day ago} other {# days ago}}",
     "backup.never": "No backup has been downloaded yet.",
-    "backup.remind.never": "There is no database backup yet. Download one now and keep the file somewhere safe.",
-    "backup.remind.stale": "The last backup is older than {days} days — download a new one.",
     "backup.download.button": "Download database backup",
     "backup.download.ready": "The file {name} ({size}) is ready. If saving did not start by itself, tap «Save file».",
     "backup.download.save": "Save file",

@@ -1,7 +1,7 @@
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "~/db/client.server";
 import { countryRules, countryRulesHistory, orders } from "~/db/schema";
-import { requirePermission } from "~/domain/permissions";
+import { requirePermission, SYSTEM_ACTOR } from "~/domain/permissions";
 import { ConflictError, DomainError, NotFoundError } from "~/lib/errors";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { VALIDATABLE_STATUSES, validateOrderInTx } from "~/modules/orders/workflow.server";
@@ -17,6 +17,8 @@ import {
   countryRuleValueSchema,
   defaultRuleFor,
   fieldErrorsOf,
+  isChangedFromDefault,
+  isPreviousDefault,
   newCountryRuleSchema,
   pickRuleValue,
   pickSnapshot,
@@ -138,12 +140,20 @@ async function writeVersion(
 /**
  * Повторна перевірка відкритих замовлень країни — кожне в окремій транзакції.
  * Замовлення з накладною в процесі/на розгляді пропускаються (DomainError), як в updateVariantCustomsData.
+ * `checkedOnly` (автоматичне заповнення): лише замовлення, які вже перевіряли. Нові замовлення ручного режиму перевіряє
+ * людина або створення накладної — фонове завдання не повинно саме переводити їх у «Проблеми» і надсилати сповіщення.
  */
-export async function revalidateCountryOrders(ctx: ServiceContext, countryCode: string): Promise<number> {
+export async function revalidateCountryOrders(ctx: ServiceContext, countryCode: string, opts: { checkedOnly?: boolean } = {}): Promise<number> {
   const rows = await ctx.db
     .select({ id: orders.id })
     .from(orders)
-    .where(and(sql`upper(trim(${orders.shipCountryCode})) = ${countryCode}`, inArray(orders.status, [...VALIDATABLE_STATUSES])))
+    .where(
+      and(
+        sql`upper(trim(${orders.shipCountryCode})) = ${countryCode}`,
+        inArray(orders.status, [...VALIDATABLE_STATUSES]),
+        opts.checkedOnly ? isNotNull(orders.lastValidatedAt) : undefined,
+      ),
+    )
     .orderBy(asc(orders.createdAt));
   let revalidated = 0;
   for (const { id } of rows) {
@@ -215,6 +225,47 @@ export async function markCountryRuleVerified(
     return writeVersion(tx, ctx, code, expectedVersion, next, "verify");
   });
   return { ok: true, countryCode: code, ...result, revalidated: 0 };
+}
+
+/**
+ * Автоматичне заповнення (modules/autoconfig): правила, які людина НЕ змінювала (збігаються з типовими), позначаються
+ * перевіреними — формати індексів усіх типових правил звірено з Google Address Data Service (28.12.2026,
+ * tests/validation/postal.test.ts), — а «Хто сплачує мито» отримує відповідь `dutyPayer` (null — невідомо, поле не
+ * змінюється). Правило з попереднім типовим значенням (PREVIOUS_DEFAULT_RULES) оновлюється до нинішнього — `upgraded`: лише
+ * такі країни потребують повторної перевірки замовлень. Правила, які змінювала людина, не чіпаються. Одна нова версія на
+ * країну з історією від імені системи.
+ */
+export async function confirmDefaultCountryRules(
+  ctx: ServiceContext,
+  opts: { dutyPayer: (countryCode: string) => CountryRuleValue["dutyPayer"] | null },
+): Promise<{ confirmed: string[]; upgraded: string[] }> {
+  requirePermission(ctx.actor, MANAGE);
+  const touchedByPeople = new Set(
+    (
+      await ctx.db
+        .selectDistinct({ code: countryRulesHistory.countryCode })
+        .from(countryRulesHistory)
+        .where(ne(countryRulesHistory.changedBy, SYSTEM_ACTOR.id))
+    ).map((r) => r.code),
+  );
+  const confirmed: string[] = [];
+  const upgraded: string[] = [];
+  for (const row of await listCountryRules(ctx.db)) {
+    const def = defaultRuleFor(row.countryCode);
+    if (!def || touchedByPeople.has(row.countryCode)) continue;
+    const upgrade = isPreviousDefault(row);
+    if (!upgrade && isChangedFromDefault(row)) continue;
+    const base: CountryRuleSnapshot = upgrade ? { nameEn: def.nameEn, nameUk: def.nameUk, ...pickRuleValue(def) } : snapshotOf(row);
+    const next: CountryRuleSnapshot = {
+      ...base,
+      notes: withoutVerifyMarker(base.notes),
+      dutyPayer: (base.shippingEnabled ? opts.dutyPayer(row.countryCode) : null) ?? row.dutyPayer,
+    };
+    const result = await ctx.db.transaction((tx) => writeVersion(tx, ctx, row.countryCode, row.version, next, upgrade ? "update" : "verify"));
+    if (result.unchanged) continue;
+    (upgrade ? upgraded : confirmed).push(row.countryCode);
+  }
+  return { confirmed, upgraded };
 }
 
 /** Назва країни з Intl (якщо власник не вказав). */

@@ -44,7 +44,6 @@ import {
   comparisonTimeZone,
   defaultImportSince,
   listArchives,
-  paidOrdersQuery,
   runScheduledCatalogSync,
   startFullSync,
   storeNeedsSwitch,
@@ -68,22 +67,10 @@ let ctx: ServiceContext;
 
 /** Імітація двох магазинів: відповідає даними того, для якого створено клієнта. */
 function adminFor(shop: string): AdminGraphql {
-  const base = fakeAdmin(shop === OLD ? oldStore : newStore).admin;
   const store = shop === OLD ? oldStore : newStore;
+  const base = fakeAdmin({ ...store, shop: { domain: shop } }).admin;
   return (async <T,>(query: string, variables?: Record<string, unknown>) => {
     const op = /(query|mutation)\s+(\w+)/.exec(query)?.[2] ?? "unknown";
-    if (op === "OtShopOverview") {
-      const exact = (n: number) => ({ count: n, precision: "EXACT" });
-      const variants = [...store.products.values()].reduce((s, p) => s + p.variants.nodes.length, 0);
-      return {
-        shop: { name: "Main", myshopifyDomain: shop, currencyCode: "EUR", ianaTimezone: "Europe/Kyiv", primaryDomain: { host: "example.com" } },
-        allOrders: exact(store.orders.size + 1),
-        paidOrders: exact(store.orders.size),
-        products: exact(store.products.size),
-        variants: exact(variants),
-        currentAppInstallation: { accessScopes: ["write_orders", "read_products", "read_inventory", "read_all_orders"].map((handle) => ({ handle })) },
-      } as T;
-    }
     if (op === "OtMetafieldDefinitions") {
       return {
         variant: { nodes: [{ namespace: "custom", key: "length", name: "Довжина", type: { name: "dimension" } }] },
@@ -266,26 +253,45 @@ describe("switching to the main store", () => {
   });
 
   it("compares counts with Shopify (read only)", async () => {
+    newStore.orders.set("gid://shopify/Order/9004", gqlOrder(9004, { test: false, displayFinancialStatus: "PENDING" })); // неоплачене — не зберігається
     const c = await compareWithShopify(h.db, adminFor(NEW), "2026-01-01");
     expect(c.shop).toMatchObject({ domain: NEW, primaryDomain: "example.com" });
     expect(c.shopify).toMatchObject({ paidOrders: 3, orders: 4, products: 3, variants: 3, precise: true });
     expect(c.local).toEqual({ orders: 3, products: 3, variants: 3 });
+    expect(c.check).toMatchObject({ complete: true, missingCount: 0, extraCount: 0, missing: [] });
+    expect(c.importStart).toEqual({ since: "2026-01-01", chosen: true });
     expect(c.grantedScopes).toContain("read_all_orders");
     // Збережені дозволи встановлення оновлено з відповіді Shopify.
     const [install] = await h.db.select().from(shopInstallations).where(eq(shopInstallations.shop, NEW));
     expect(install?.scopes).toBe("read_all_orders,read_inventory,read_products,write_orders");
-    expect(paidOrdersQuery("2026-01-01")).toContain("financial_status:paid");
     await expect(compareWithShopify(h.db, adminFor(NEW), "01.01.2026")).rejects.toThrow();
+    await expect(compareWithShopify(h.db, adminFor(NEW), "2026-02-30")).rejects.toThrow();
+  });
 
-    // Той самий набір, що й «Оплачені» Shopify: скасоване неоплачене (застосунок його зберігає) не рахується; межа дня —
-    // у часовому поясі магазину (01.01 00:30 за Києвом = 31.12 22:30 UTC — уже «від 01.01»).
-    await upsertOrder(ctx, mapOrder(gqlOrder(8801, { displayFinancialStatus: "VOIDED", cancelledAt: "2026-02-01T11:00:00Z", processedAt: "2026-02-01T10:00:00Z", createdAt: "2026-02-01T10:00:00Z" })), "import");
-    await upsertOrder(ctx, mapOrder(gqlOrder(8802, { processedAt: "2025-12-31T22:30:00Z", createdAt: "2025-12-31T22:30:00Z" })), "import");
-    await upsertOrder(ctx, mapOrder(gqlOrder(8803, { processedAt: "2025-12-31T21:30:00Z", createdAt: "2025-12-31T21:30:00Z" })), "import");
-    expect((await compareWithShopify(h.db, adminFor(NEW), "2026-01-01")).local.orders).toBe(4);
+  it("both numbers come from the same Shopify list: no difference because of time zones, date rules or statuses", async () => {
+    // Скасоване неоплачене (застосунок його зберігає) не рахується; межа дня — у часовому поясі магазину (01.01 00:30 за
+    // Києвом = 31.12 22:30 UTC — уже «від 01.01», а 31.12 21:30 UTC — ще ні).
+    const place = (n: number, at: string, over: Partial<GqlOrder> = {}) =>
+      newStore.orders.set(`gid://shopify/Order/${n}`, gqlOrder(n, { test: false, processedAt: at, createdAt: at, ...over }));
+    place(8801, "2026-02-01T10:00:00Z", { displayFinancialStatus: "VOIDED", cancelledAt: "2026-02-01T11:00:00Z" });
+    place(8802, "2025-12-31T22:30:00Z");
+    place(8803, "2025-12-31T21:30:00Z");
+    // Оформлене в застосунку раніше, ніж створене в Shopify (переглянута чернетка): за датою застосунку воно поза вікном.
+    place(8804, "2026-01-01T09:00:00Z", { processedAt: "2025-12-20T09:00:00Z" });
+    for (const n of [8801, 8802, 8803, 8804]) await upsertOrder(ctx, mapOrder(newStore.orders.get(`gid://shopify/Order/${n}`)!), "import");
+    // Є в застосунку, а Shopify його вже не повертає: кількостей не спотворює — видно окремо.
+    await upsertOrder(ctx, mapOrder(gqlOrder(8805, { test: false, processedAt: "2026-03-01T10:00:00Z", createdAt: "2026-03-01T10:00:00Z" })), "import");
+    const c = await compareWithShopify(h.db, adminFor(NEW), "2026-01-01");
+    expect(c.shopify).toMatchObject({ orders: 7, paidOrders: 5 });
+    expect(c.local.orders).toBe(5);
+    expect(c.check).toMatchObject({ from: "2025-12-31T22:00:00.000Z", missingCount: 0, extraCount: 1, extra: ["#8805"] });
+  });
+
+  it("the shop time zone: only names this Node version knows", () => {
     expect(comparisonTimeZone("Europe/Kyiv")).toBe("Europe/Kyiv");
     expect(comparisonTimeZone("America/Argentina/Buenos_Aires")).toBe("America/Argentina/Buenos_Aires");
     expect(comparisonTimeZone("x'; drop table orders; --")).toBe("UTC");
+    expect(comparisonTimeZone("Mars/Olympus_Mons")).toBe("UTC");
     expect(comparisonTimeZone(null)).toBe("UTC");
   });
 });

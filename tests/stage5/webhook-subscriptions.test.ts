@@ -1,9 +1,11 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { and, eq } from "drizzle-orm";
 import type { DatabaseHandle } from "~/db/client.server";
 import { jobs, shopInstallations } from "~/db/schema";
 import { DEMO_SETTINGS, seedReferenceData } from "~/db/seed/seed.server";
 import { QueueingShopifyGateway } from "~/integrations/shopify/queueing-gateway.server";
+import { logger } from "~/lib/logger.server";
+import { enqueueJob } from "~/modules/jobs/queue.server";
 import { runJobsOnce } from "~/modules/jobs/worker.server";
 import { createSyncHandlers } from "~/modules/shopify-sync/handlers.server";
 import { JOB } from "~/modules/shopify-sync/jobs";
@@ -46,7 +48,7 @@ const okResult = (topics: string[]): WebhookRegisterReturn =>
     topics.map((t) => {
       const created = !shopifySubscriptions.has(t);
       shopifySubscriptions.add(t);
-      return [t, created ? [{ success: true }] : []];
+      return [t, created ? [{ success: true, operation: "create" }] : []];
     }),
   );
 const registrar = (configKey = KEY) => ({
@@ -83,6 +85,11 @@ beforeEach(async () => {
 const install = async () => (await h.db.select().from(shopInstallations).where(eq(shopInstallations.shop, SHOP)))[0]!;
 const run = () => runJobsOnce(h.db, handlers, { limit: 50 });
 const checkJobs = () => h.db.select().from(jobs).where(eq(jobs.type, JOB.ensureWebhooks));
+/** Чекає перевірка «чи всі замовлення є в застосунку» — і чи вже час її виконувати. */
+const ordersCheckDue = async () => {
+  const rows = await h.db.select({ at: jobs.runAt }).from(jobs).where(and(eq(jobs.type, JOB.ordersCheck), eq(jobs.status, "queued")));
+  return rows.length > 0 && rows[0]!.at.getTime() <= Date.now();
+};
 
 describe("webhook subscriptions of an existing installation", () => {
   it("covers every webhook topic the app handles, including collections, plus the app lifecycle topics", () => {
@@ -203,5 +210,79 @@ describe("webhook subscriptions of an existing installation", () => {
     await runJobsOnce(h.db, bare, { limit: 5 });
     expect(calls).toEqual([]);
     expect((await checkJobs())[0]).toMatchObject({ status: "succeeded" });
+  });
+});
+
+/**
+ * shopify.dev: «After 8 consecutive failures, the subscription is automatically deleted if it was configured using the Admin
+ * API» — наш відбиток про це не знає, тож раз на добу підписки звіряються з самим Shopify.
+ */
+describe("subscriptions Shopify has silently deleted", () => {
+  const LONG_AGO = new Date("2026-11-01T00:00:00Z");
+  beforeEach(async () => {
+    for (const t of ALL) shopifySubscriptions.add(t);
+    await h.db
+      .update(shopInstallations)
+      .set({ webhookTopics: ALL.join(","), webhooksConfigKey: KEY, webhooksRegisteredAt: LONG_AGO })
+      .where(eq(shopInstallations.shop, SHOP));
+  });
+
+  it("the daily catalogue job asks Shopify even though our configuration has not changed", async () => {
+    await enqueueJob(h.db, JOB.scheduledCatalogSync, {}, { dedupeKey: "catalog:scheduled", runAt: new Date(Date.now() - 1000) });
+    await runJobsOnce(h.db, { [JOB.scheduledCatalogSync]: handlers[JOB.scheduledCatalogSync]! }, { limit: 1 });
+    expect((await checkJobs()).map((j) => [j.status, j.payload])).toEqual([["queued", { force: true }]]);
+    await runJobsOnce(h.db, { [JOB.ensureWebhooks]: handlers[JOB.ensureWebhooks]! }, { limit: 1 });
+    expect(calls).toEqual([SHOP]);
+    // Усі підписки на місці: час — «перевірено в Shopify», зайвої перевірки замовлень немає.
+    expect((await install()).webhooksRegisteredAt!.getTime()).toBeGreaterThan(Date.now() - 60_000);
+    expect(await ordersCheckDue()).toBe(false);
+  });
+
+  it("lost topics are created again, logged by name, and the orders are checked at once", async () => {
+    const warn = vi.spyOn(logger, "warn");
+    for (const t of ["ORDERS_CREATE", "ORDERS_PAID"]) shopifySubscriptions.delete(t);
+    expect(await ensureWebhookSubscriptions(h.db, registrar(), { force: true })).toBe("recreated");
+    expect(shopifySubscriptions).toEqual(new Set(ALL));
+    const logged = warn.mock.calls.filter((c) => c[0] === "shopify.webhooks_recreated");
+    expect(logged).toEqual([["shopify.webhooks_recreated", { topics: "ORDERS_CREATE,ORDERS_PAID" }]]);
+    expect(await ordersCheckDue()).toBe(true);
+    warn.mockRestore();
+
+    // Наступна перевірка: усе на місці.
+    await h.db.delete(jobs);
+    expect(await ensureWebhookSubscriptions(h.db, registrar(), { force: true })).toBe("registered");
+    expect(await ordersCheckDue()).toBe(false);
+  });
+
+  it("a topic Shopify refused to create again: the check runs now and once more after the retry succeeds", async () => {
+    for (const t of ["ORDERS_CREATE", "ORDERS_PAID"]) shopifySubscriptions.delete(t);
+    nextResult = (topics) => {
+      const result = okResult(topics) as Record<string, Array<{ success: boolean; operation: string }>>;
+      shopifySubscriptions.delete("ORDERS_PAID");
+      return { ...result, ORDERS_PAID: [{ success: false, operation: "create" }] };
+    };
+    await expect(ensureWebhookSubscriptions(h.db, registrar(), { force: true })).rejects.toMatchObject({ code: "WEBHOOKS_INCOMPLETE", retryable: true });
+    expect(await ordersCheckDue()).toBe(true);
+    expect((await install()).webhooksRegisteredAt).toEqual(LONG_AGO); // усі підписки ще не підтверджено
+    await h.db.delete(jobs);
+    nextResult = okResult;
+    expect(await ensureWebhookSubscriptions(h.db, registrar(), { force: true })).toBe("registered");
+    expect(await ordersCheckDue()).toBe(true);
+  });
+
+  it("a changed address (the old subscription is replaced) is not a loss: no extra orders check", async () => {
+    nextResult = (topics) => Object.fromEntries(topics.map((t) => [t, [{ success: true, operation: "create" }, { success: true, operation: "delete" }]]));
+    expect(await ensureWebhookSubscriptions(h.db, registrar(webhookConfigKey("https://moved.example.com")))).toBe("registered");
+    expect(await ordersCheckDue()).toBe(false);
+  });
+
+  it("another installed shop is not registered: the app works with the bound one only", async () => {
+    await h.db.insert(shopInstallations).values({ shop: "ot-later.myshopify.com", scopes: "read_orders", installedAt: new Date(Date.now() + 60_000) });
+    try {
+      expect(await ensureWebhookSubscriptions(h.db, registrar(), { force: true })).toBe("registered");
+      expect(calls).toEqual([SHOP]);
+    } finally {
+      await h.db.delete(shopInstallations).where(eq(shopInstallations.shop, "ot-later.myshopify.com"));
+    }
   });
 });

@@ -6,11 +6,13 @@ import type { MessageModule } from "../types";
  */
 const messages: MessageModule = {
   uk: {
-    "settings.customs.registrationConfirm": "Підтверджую: адреса доставки відповідає адресі реєстрації одержувача, і це допустимо за правилами Nova Post",
-    "settings.customs.registrationConfirmHelp": "Без цього підтвердження адреса доставки як адреса реєстрації не передається, навіть якщо обрано «Передавати адресу доставки». Перевірте правило в договорі або в менеджера Nova Post.",
+    "settings.customs.registrationConfirm": "Дозволяю передавати адресу доставки як адресу реєстрації одержувача",
+    "settings.customs.registrationConfirmHelp": "Без цієї позначки адреса не передається, навіть якщо вище обрано «Передавати адресу доставки». Ризик: якщо одержувач зареєстрований за іншою адресою, митниця може затримати посилку. Сумніваєтеся — спитайте менеджера Nova Post.",
     "settings.customs.registrationConfirmRequired": "Щоб передавати адресу доставки як адресу реєстрації, поставте позначку підтвердження.",
-    "settings.checkoutRates.notReady.tariff_not_fixed": "Checkout не можна увімкнути: у розділі «Nova Post» оберіть один тариф (не «Автоматично»).",
-    "settings.checkoutRates.notReady.tariff_not_confirmed": "Checkout не можна увімкнути: виконайте «Перевірку підключення Nova Post» і підтвердьте валюту та договірні тарифи.",
+    "settings.checkoutRates.notReady.tariff_not_fixed": "Щоб увімкнути ціни в Checkout, оберіть один тариф у розділі «Nova Post» (не «Автоматично»).",
+    "settings.checkoutRates.notReady.tariff_not_confirmed": "Щоб увімкнути ціни в Checkout, виконайте «Перевірку підключення Nova Post» і підтвердьте валюту та договірні тарифи.",
+    "settings.checkoutRates.broken.tariff_not_fixed": "Тарифи застосунку увімкнено, але покупці їх не бачать: оберіть один тариф у розділі «Nova Post» (не «Автоматично»).",
+    "settings.checkoutRates.broken.tariff_not_confirmed": "Тарифи застосунку увімкнено, але покупці їх не бачать: виконайте «Перевірку підключення Nova Post» і підтвердьте валюту та договірні тарифи.",
     "settings.novaPost.check.title": "Перевірка підключення Nova Post",
     "settings.novaPost.check.description": "Лише читання: вхід за ключем, розрахунок вартості зразкової посилки Київ → Берлін (0,5 кг, оголошено 1000 грн) без договору і з вашим договором, валюта договору з останніх відправлень кабінету. Накладні не створюються.",
     "settings.novaPost.check.run": "Перевірити підключення",
@@ -37,6 +39,7 @@ const messages: MessageModule = {
     "settings.novaPost.tariff.notConfirmed": "Не підтверджено",
     "settings.novaPost.tariff.confirmedDetails": "Підтверджено для: валюта {currency}, договір {contract}, тариф {tariff}. Після зміни цих налаштувань потрібне нове підтвердження.",
     "settings.novaPost.tariff.help": "Поки валюту й договірні тарифи не підтверджено, вартість Nova Post не використовується в Checkout. Спершу виконайте перевірку підключення.",
+    "settings.novaPost.tariff.optional": "Необов’язково: потрібно лише для цін доставки в Checkout.",
     "settings.novaPost.tariff.fixFirst": "Спершу оберіть один тариф у розділі «Nova Post» і збережіть.",
     "settings.novaPost.tariff.confirm": "Підтвердити валюту й тарифи",
     "settings.novaPost.tariff.confirmTitle": "Підтвердити валюту й договірні тарифи?",
@@ -50,10 +53,11 @@ const messages: MessageModule = {
     "settings.shipper.field.taxId": "ЄДРПОУ / ІПН",
     "settings.shipper.field.eori": "EORI",
     "settings.shipper.field.ioss": "IOSS",
+    "settings.shipper.taxIdNote": "Бажано: без цього номера Nova Post вважає відправника приватною особою.",
     "settings.shipper.help.taxId": "ЄДРПОУ компанії (8 цифр) або ІПН ФОП (10 цифр), лише цифри.",
-    "settings.shipper.help.eori": "Якщо є: код країни й до 15 латинських літер або цифр, напр. UA12345678.",
+    "settings.shipper.help.eori": "Лише якщо у вас є номер EORI: код країни й до 15 латинських літер або цифр, напр. UA12345678.",
     "settings.shipper.help.ioss":
-      "IOSS для посилок до ЄС вартістю до 150 EUR: IM і 10 цифр. Залиште порожнім, якщо компанія не зареєстрована в IOSS.",
+      "Без номера IOSS накладні створюються. Якщо він у вас є — IM і 10 цифр, для посилок до ЄС вартістю до 150 EUR.",
     "settings.error.taxId": "ЄДРПОУ — 8 цифр, ІПН — 10 цифр (без пробілів і літер).",
     "settings.error.eori": "EORI: дві латинські літери коду країни й до 15 літер або цифр.",
     "settings.error.ioss": "IOSS: IM і 10 цифр, напр. IM1234567890.",
@@ -65,7 +69,8 @@ const messages: MessageModule = {
     "settings.customs.incoterm": "Умови поставки (Incoterms)",
     "settings.customs.incoterm.DAP": "DAP — мита й податки сплачує одержувач",
     "settings.customs.incoterm.DDP": "DDP — мита й податки сплачує відправник",
-    "settings.customs.incotermHelp": "Визначає, хто сплачує мита й податки країни призначення.",
+    "settings.customs.incotermHelp":
+      "DDP: мита й податки платите ви, якщо Nova Post дозволяє це для країни й вартості посилки, інакше — одержувач. Застосунок сам перевіряє це за довідником Nova Post. DAP: завжди платить одержувач.",
     "settings.customs.exportReason": "Мета експорту",
     "settings.customs.exportReason.sale": "Продаж",
     "settings.customs.exportReason.personal": "Особисті потреби",
@@ -79,14 +84,14 @@ const messages: MessageModule = {
     "settings.customs.registrationAddress.none": "Не передавати — накладні до цих країн не створюються",
     "settings.customs.registrationAddress.shipping": "Передавати адресу доставки із замовлення",
     "settings.customs.registrationAddressHelp":
-      "Nova Post вимагає адресу реєстрації одержувача для посилок до Німеччини, Словаччини, Угорщини й Франції. Застосунок не знає адреси реєстрації клієнта, тому за замовчуванням накладну до цих країн створити не вдасться: запит зупиняється до надсилання, менеджер бачить помилку. Якщо дозволити, замість адреси реєстрації передається адреса доставки із замовлення — перевірте, що це прийнятно для вашого договору з Nova Post.",
+      "Для посилок до Німеччини, Словаччини, Угорщини й Франції Nova Post вимагає адресу реєстрації одержувача, а застосунок знає лише адресу доставки. Доки ви не дозволите передавати її, накладні до цих країн не створюються.",
     "settings.customs.hsTitle": "Коди УКТ ЗЕД (HS)",
     "settings.customs.productDataTitle": "Митні дані — лише з товару",
     "settings.customs.productDataNote":
       "Опис англійською, матеріал, код HS, країна походження й вага беруться лише з товару (Shopify або «Інше → Товари»). Нічого не підставляється замість відсутнього: товар без митного опису потрапляє в «Проблеми», і накладна для нього не створюється.",
     "settings.customs.manufacturerConfirm": "Підтверджую: ці товари виробляємо ми самі (номер виробника для митниці ЄС = номер товару в магазині)",
     "settings.customs.manufacturerConfirmHelp":
-      "З 01.11.2026 митниця ЄС вимагає для кожного товару номер виробника. Без цього підтвердження накладні на продаж до країн ЄС не створюються: номер виробника не вигадується.",
+      "З 01.11.2026 для посилок до ЄС потрібен номер кожного товару від виробника або постачальника. Без цього підтвердження накладні на продаж до країн ЄС не створюються: застосунок такий номер не вигадує.",
     "settings.customs.hsNote":
       "Nova Post приймає лише коди з 8–10 цифр (УКТ ЗЕД). 6-значні коди HS, які зазвичай вносять у Shopify, перевізник відхиляє. Змінити код: у Shopify відкрийте товар (або варіант) → блок запасів (Inventory) або доставки → «Код HS» (Harmonized System code).",
 
@@ -102,7 +107,7 @@ const messages: MessageModule = {
     "settings.novaPost.payerType.ThirdPerson": "Третя особа (за договором)",
     "settings.novaPost.payerContractNumber": "Номер договору",
     "settings.novaPost.payerContractNumberHelp":
-      "Договір із Nova Post для безготівкової оплати й договірних тарифів, 2–20 символів. Обов’язковий, якщо платник — третя особа.",
+      "Для безготівкової оплати за договором, 2–20 символів. Без номера Nova Post рахує оплату готівкою. Обов’язковий, якщо платник — третя особа.",
     "settings.novaPost.contractHidden": "Номер договору бачить лише власник.",
     "settings.novaPost.contractHiddenShort": "приховано",
     "settings.novaPost.deliveryType": "Тариф",
@@ -111,7 +116,7 @@ const messages: MessageModule = {
     "settings.novaPost.deliveryType.economy": "Економ (economy)",
     "settings.novaPost.deliveryType.express": "Експрес (express)",
     "settings.novaPost.deliveryTypeHelp":
-      "Один тариф Nova Post для всього (рішення власника, варіант B): розрахунок вартості, зокрема в Checkout, і нові накладні використовують лише його, тож клієнт платить за той самий тариф, з яким створюється накладна. «Автоматично» — тариф визначає перевізник; у цьому режимі Checkout увімкнути не можна. Змінити тариф можна будь-коли; після зміни потрібне нове підтвердження валюти й тарифів.",
+      "Один тариф Nova Post для всього: розрахунок вартості, зокрема в Checkout, і нові накладні використовують лише його, тож клієнт платить за той самий тариф, з яким створюється накладна. «Автоматично» — тариф визначає перевізник; у цьому режимі Checkout увімкнути не можна. Змінити тариф можна будь-коли; після зміни потрібне нове підтвердження валюти й тарифів.",
     "settings.novaPost.tariffCurrency": "Валюта тарифів",
     "settings.novaPost.tariffCurrencyHelp":
       "У якій валюті Nova Post повертає вартість. Для договору з України — UAH. Відносно неї задаються курси в розділі «Розрахунок доставки в Checkout».",
@@ -131,6 +136,8 @@ const messages: MessageModule = {
     "settings.checkoutRates.title": "Розрахунок доставки в Checkout",
     "settings.checkoutRates.description":
       "Вартість доставки у кошику Shopify: ціна перевізника за замовчуванням, перерахована у валюту кошика, з націнкою й округленням.",
+    "settings.checkoutRates.unused": "Не використовується. Покупець бачить ціни доставки з налаштувань Shopify.",
+    "settings.checkoutRates.setUp": "Налаштувати (необов’язково)",
     "settings.checkoutRates.enabled": "Показувати тарифи застосунку в Checkout",
     "settings.checkoutRates.enabledHelp":
       "Вимкнено — застосунок повертає порожній список, і Shopify показує лише власні тарифи магазину.",
@@ -146,10 +153,10 @@ const messages: MessageModule = {
     "settings.checkoutRates.rounding.up_99": "Угору до .99 (12.30 → 12.99)",
     "settings.checkoutRates.serviceName": "Назва тарифу в Checkout",
     "settings.checkoutRates.serviceNameHelp":
-      "Порожньо — назва тарифу перевізника. Якщо тарифів кілька, до вашої назви додається назва тарифу.",
+      "Необов’язково: порожньо — назва тарифу перевізника. Якщо тарифів кілька, до вашої назви додається назва тарифу.",
     "settings.checkoutRates.fx.title": "Курси валют",
     "settings.checkoutRates.fx.help":
-      "Скільки {base} коштує 1 одиниця валюти кошика, напр. EUR — 45.50. Курси вносить власник вручну: автоматичного оновлення немає. Без курсу для валюти кошика тариф застосунку в Checkout не показується.",
+      "Необов’язково: порожньо — діє офіційний курс НБУ, ваш курс має перевагу. Скільки {base} коштує 1 одиниця валюти кошика, напр. EUR — 45.50.",
     "settings.checkoutRates.fx.currency": "Валюта",
     "settings.checkoutRates.fx.rate": "Курс ({base} за 1)",
     "settings.checkoutRates.fx.rowLabel": "Курс {n}",
@@ -193,7 +200,7 @@ const messages: MessageModule = {
     "settings.checkoutRates.preview.until": "до {date}",
     "settings.checkoutRates.error.weight": "Ціле число грамів від 1 до 1 000 000.",
     "settings.checkoutRates.error.value": "Сума до 2 знаків після коми чи крапки, напр. 49.90 або 49,90.",
-    "settings.checkoutRates.reason.no_fx_rate": "Немає курсу для валюти кошика — додайте його в таблицю курсів і збережіть.",
+    "settings.checkoutRates.reason.no_fx_rate": "Немає курсу для валюти кошика: ні вашого, ні НБУ за останні 7 днів.",
     "settings.checkoutRates.reason.unsupported_currency":
       "Ця валюта не підтримується: лише валюти з 0 або 2 знаками після коми.",
     "settings.checkoutRates.reason.no_rates_carrier":
@@ -291,7 +298,7 @@ const messages: MessageModule = {
       "Увімкнено листи клієнтам: під час кожної передачі трек-номера Shopify надсилає клієнтові лист про відправлення.",
     "settings.tracking.trackingUrlTemplate": "Шаблон посилання відстеження",
     "settings.tracking.trackingUrlTemplateHelp":
-      "Nova Post немає в списку перевізників Shopify, тому без шаблону трек-номер у Shopify не клікабельний. Вкажіть адресу сторінки відстеження на сайті перевізника (лише https) з {number} на місці номера. Порожньо — передається лише номер.",
+      "Адреса сторінки відстеження (лише https), {number} — номер накладної. Shopify отримує її разом із трек-номером. Необов’язково: без адреси передається лише номер.",
     "settings.tracking.error.interval": "Ціле число хвилин від 30 до 1440.",
     "settings.tracking.error.template": "Адреса має починатися з https:// і містити {number}.",
 
@@ -359,11 +366,13 @@ const messages: MessageModule = {
     "shopify.jobs.type.finance.expenseReallocate": "Перерахунок розподілу суми витрат за період",
   },
   en: {
-    "settings.customs.registrationConfirm": "I confirm: the shipping address matches the recipient's registered address, and this is allowed by Nova Post rules",
-    "settings.customs.registrationConfirmHelp": "Without this confirmation the shipping address is not sent as the registered address, even if “Send the shipping address” is selected. Check the rule in your contract or with your Nova Post manager.",
+    "settings.customs.registrationConfirm": "I allow the shipping address to be sent as the recipient's registered address",
+    "settings.customs.registrationConfirmHelp": "Without this tick the address is not sent, even if “Send the order's shipping address” is selected above. Risk: if the recipient is registered at another address, customs may delay the parcel. If in doubt, ask your Nova Post manager.",
     "settings.customs.registrationConfirmRequired": "To send the shipping address as the registered address, tick the confirmation.",
-    "settings.checkoutRates.notReady.tariff_not_fixed": "Checkout cannot be enabled: pick one tariff in the “Nova Post” section (not “Automatic”).",
-    "settings.checkoutRates.notReady.tariff_not_confirmed": "Checkout cannot be enabled: run the “Nova Post connection check” and confirm the currency and contract tariffs.",
+    "settings.checkoutRates.notReady.tariff_not_fixed": "To show prices at checkout, pick one tariff in the “Nova Post” section (not “Automatic”).",
+    "settings.checkoutRates.notReady.tariff_not_confirmed": "To show prices at checkout, run the “Nova Post connection check” and confirm the currency and contract tariffs.",
+    "settings.checkoutRates.broken.tariff_not_fixed": "The app rates are on, but customers do not see them: pick one tariff in the “Nova Post” section (not “Automatic”).",
+    "settings.checkoutRates.broken.tariff_not_confirmed": "The app rates are on, but customers do not see them: run the “Nova Post connection check” and confirm the currency and contract tariffs.",
     "settings.novaPost.check.title": "Nova Post connection check",
     "settings.novaPost.check.description": "Read-only: sign-in with the key, a rate quote for a sample parcel Kyiv → Berlin (0.5 kg, declared 1000 UAH) without and with your contract, and the contract currency from the account's latest shipments. No waybills are created.",
     "settings.novaPost.check.run": "Check connection",
@@ -390,6 +399,7 @@ const messages: MessageModule = {
     "settings.novaPost.tariff.notConfirmed": "Not confirmed",
     "settings.novaPost.tariff.confirmedDetails": "Confirmed for: currency {currency}, contract {contract}, tariff {tariff}. Changing these settings requires a new confirmation.",
     "settings.novaPost.tariff.help": "Until the currency and contract tariffs are confirmed, Nova Post amounts are not used at checkout. Run the connection check first.",
+    "settings.novaPost.tariff.optional": "Optional: needed only for shipping prices at checkout.",
     "settings.novaPost.tariff.fixFirst": "First pick one tariff in the “Nova Post” section and save.",
     "settings.novaPost.tariff.confirm": "Confirm currency and tariffs",
     "settings.novaPost.tariff.confirmTitle": "Confirm currency and contract tariffs?",
@@ -402,10 +412,11 @@ const messages: MessageModule = {
     "settings.shipper.field.taxId": "EDRPOU / Tax ID",
     "settings.shipper.field.eori": "EORI",
     "settings.shipper.field.ioss": "IOSS",
+    "settings.shipper.taxIdNote": "Recommended: without this number Nova Post treats the sender as a private person.",
     "settings.shipper.help.taxId": "Company EDRPOU (8 digits) or sole proprietor tax ID (10 digits), digits only.",
-    "settings.shipper.help.eori": "If you have one: a country code and up to 15 Latin letters or digits, e.g. UA12345678.",
+    "settings.shipper.help.eori": "Only if you have an EORI number: a country code and up to 15 Latin letters or digits, e.g. UA12345678.",
     "settings.shipper.help.ioss":
-      "IOSS for parcels to the EU worth up to 150 EUR: IM and 10 digits. Leave empty if the company is not registered for IOSS.",
+      "Waybills are created without an IOSS number. If you have one — IM and 10 digits, for parcels to the EU worth up to 150 EUR.",
     "settings.error.taxId": "EDRPOU is 8 digits, tax ID is 10 digits (no spaces or letters).",
     "settings.error.eori": "EORI: two Latin letters of the country code and up to 15 letters or digits.",
     "settings.error.ioss": "IOSS: IM and 10 digits, e.g. IM1234567890.",
@@ -415,7 +426,8 @@ const messages: MessageModule = {
     "settings.customs.incoterm": "Delivery terms (Incoterms)",
     "settings.customs.incoterm.DAP": "DAP — the recipient pays duties and taxes",
     "settings.customs.incoterm.DDP": "DDP — the sender pays duties and taxes",
-    "settings.customs.incotermHelp": "Defines who pays the destination country's duties and taxes.",
+    "settings.customs.incotermHelp":
+      "DDP: you pay duties and taxes if Nova Post allows it for the country and the parcel value, otherwise the recipient does. The app checks this in the Nova Post directory by itself. DAP: the recipient always pays.",
     "settings.customs.exportReason": "Reason for export",
     "settings.customs.exportReason.sale": "Sale",
     "settings.customs.exportReason.personal": "Personal use",
@@ -429,14 +441,14 @@ const messages: MessageModule = {
     "settings.customs.registrationAddress.none": "Do not send — no waybills to these countries",
     "settings.customs.registrationAddress.shipping": "Send the order's shipping address",
     "settings.customs.registrationAddressHelp":
-      "Nova Post requires the recipient's registered address for parcels to Germany, Slovakia, Hungary and France. The app does not know the customer's registered address, so by default a waybill to these countries cannot be created: the request is stopped before it is sent and the manager sees an error. If you allow it, the order's shipping address is sent instead of the registered address — check that this is acceptable under your Nova Post contract.",
+      "For parcels to Germany, Slovakia, Hungary and France Nova Post requires the registered address of the recipient, and the app knows only the shipping address. Until you allow the app to send it, no waybills to these countries are created.",
     "settings.customs.hsTitle": "UKTZED (HS) codes",
     "settings.customs.productDataTitle": "Customs data comes from the product only",
     "settings.customs.productDataNote":
       "The English description, material, HS code, country of origin and weight are taken only from the product (Shopify or “More → Products”). Nothing is substituted for missing data: a product without a customs description goes to Problems, and no waybill is created for it.",
     "settings.customs.manufacturerConfirm": "I confirm: we manufacture these products ourselves (the manufacturer number for EU customs = the shop's item number)",
     "settings.customs.manufacturerConfirmHelp":
-      "From 1 November 2026 EU customs require the manufacturer's number for every product. Without this confirmation no sale waybills to EU countries are created: the manufacturer number is never made up.",
+      "From 1 November 2026 parcels to the EU need the item number given by the manufacturer or supplier for every product. Without this confirmation no sale waybills to EU countries are created: the app never makes up such a number.",
     "settings.customs.hsNote":
       "Nova Post accepts only 8–10 digit codes (UKTZED). The 6-digit HS codes usually entered in Shopify are rejected by the carrier. To change a code: in Shopify open the product (or variant) → the Inventory or Shipping block → “HS code” (Harmonized System code).",
 
@@ -451,7 +463,7 @@ const messages: MessageModule = {
     "settings.novaPost.payerType.ThirdPerson": "Third party (under a contract)",
     "settings.novaPost.payerContractNumber": "Contract number",
     "settings.novaPost.payerContractNumberHelp":
-      "Your contract with Nova Post for non-cash payment and contract tariffs, 2–20 characters. Required when the payer is a third party.",
+      "For non-cash payment under a contract, 2–20 characters. Without a number Nova Post counts the payment as cash. Required when the payer is a third party.",
     "settings.novaPost.contractHidden": "Only the owner can see the contract number.",
     "settings.novaPost.contractHiddenShort": "hidden",
     "settings.novaPost.deliveryType": "Tariff",
@@ -460,7 +472,7 @@ const messages: MessageModule = {
     "settings.novaPost.deliveryType.economy": "Economy",
     "settings.novaPost.deliveryType.express": "Express",
     "settings.novaPost.deliveryTypeHelp":
-      "One Nova Post tariff for everything (owner decision, option B): rate quotes, including at checkout, and new waybills use only this tariff, so the customer pays for the same tariff the waybill is created with. “Automatic” — the carrier picks the tariff; checkout cannot be enabled in this mode. You can change the tariff at any time; a change requires a new confirmation of the currency and tariffs.",
+      "One Nova Post tariff for everything: rate quotes, including at checkout, and new waybills use only this tariff, so the customer pays for the same tariff the waybill is created with. “Automatic” — the carrier picks the tariff; checkout cannot be enabled in this mode. You can change the tariff at any time; a change requires a new confirmation of the currency and tariffs.",
     "settings.novaPost.tariffCurrency": "Tariff currency",
     "settings.novaPost.tariffCurrencyHelp":
       "The currency Nova Post returns prices in. For a contract from Ukraine — UAH. Exchange rates in “Checkout shipping rates” are relative to it.",
@@ -479,6 +491,8 @@ const messages: MessageModule = {
     "settings.checkoutRates.title": "Checkout shipping rates",
     "settings.checkoutRates.description":
       "Shipping prices in the Shopify cart: the default carrier's price converted to the cart currency, with markup and rounding.",
+    "settings.checkoutRates.unused": "Not used. Customers see the shipping prices from your Shopify settings.",
+    "settings.checkoutRates.setUp": "Set up (optional)",
     "settings.checkoutRates.enabled": "Show the app's rates at checkout",
     "settings.checkoutRates.enabledHelp":
       "When off, the app returns an empty list and Shopify shows only the store's own rates.",
@@ -494,10 +508,10 @@ const messages: MessageModule = {
     "settings.checkoutRates.rounding.up_99": "Up to .99 (12.30 → 12.99)",
     "settings.checkoutRates.serviceName": "Rate name at checkout",
     "settings.checkoutRates.serviceNameHelp":
-      "Empty — the carrier's tariff name. With several tariffs, the tariff name is appended to your name.",
+      "Optional: empty means the carrier's tariff name. With several tariffs, the tariff name is appended to your name.",
     "settings.checkoutRates.fx.title": "Exchange rates",
     "settings.checkoutRates.fx.help":
-      "How many {base} one unit of the cart currency costs, e.g. EUR — 45.50. The owner enters rates manually: there is no automatic update. Without a rate for the cart currency, the app's rate is not shown at checkout.",
+      "Optional: leave empty to use the official NBU rate; your own rate takes priority. How many {base} one unit of the cart currency costs, e.g. EUR — 45.50.",
     "settings.checkoutRates.fx.currency": "Currency",
     "settings.checkoutRates.fx.rate": "Rate ({base} per 1)",
     "settings.checkoutRates.fx.rowLabel": "Rate {n}",
@@ -540,7 +554,7 @@ const messages: MessageModule = {
     "settings.checkoutRates.preview.until": "by {date}",
     "settings.checkoutRates.error.weight": "A whole number of grams from 1 to 1,000,000.",
     "settings.checkoutRates.error.value": "An amount with up to 2 decimals, e.g. 49.90 or 49,90.",
-    "settings.checkoutRates.reason.no_fx_rate": "No exchange rate for the cart currency — add it to the rates table and save.",
+    "settings.checkoutRates.reason.no_fx_rate": "No rate for the cart currency: neither yours nor an NBU rate from the last 7 days.",
     "settings.checkoutRates.reason.unsupported_currency": "This currency is not supported: only currencies with 0 or 2 decimals.",
     "settings.checkoutRates.reason.no_rates_carrier":
       "The default carrier cannot calculate prices (in the demo it is the test carrier).",
@@ -634,7 +648,7 @@ const messages: MessageModule = {
       "Customer emails are on: every time a tracking number is passed, Shopify sends the customer a shipping email.",
     "settings.tracking.trackingUrlTemplate": "Tracking link template",
     "settings.tracking.trackingUrlTemplateHelp":
-      "Nova Post is not in Shopify's carrier list, so without a template the tracking number is not clickable in Shopify. Enter the carrier's tracking page address (https only) with {number} in place of the number. Empty — only the number is passed.",
+      "The address of the tracking page (https only), {number} is the waybill number. Shopify receives it together with the tracking number. Optional: without an address only the number is passed.",
     "settings.tracking.error.interval": "A whole number of minutes from 30 to 1440.",
     "settings.tracking.error.template": "The address must start with https:// and contain {number}.",
 

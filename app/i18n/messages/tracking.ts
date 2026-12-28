@@ -22,6 +22,21 @@ const messages: MessageModule = {
     "tracking.status.exception": "Проблема у перевізника",
     "tracking.status.cancelled": "Скасовано у перевізника",
     "tracking.status.unknown": "Невідомий статус",
+    // Перевізника запитали, але він ще не повертає даних за цим номером.
+    "tracking.status.notFound": "Перевізник ще не має даних",
+
+    // --- Стан документа накладної (не рух посилки) ---
+    "tracking.document.value": "{text} (стан документа, а не рух посилки)",
+    "tracking.document.draft": "Чернетка накладної",
+    "tracking.document.readytoship": "Накладну створено, готується до відправлення",
+    "tracking.document.accepted": "Накладну перевірено й прийнято",
+    "tracking.document.issued": "Накладну оформлено",
+    "tracking.document.returned": "Посилку повернуто відправнику",
+    "tracking.document.deleted": "Накладну видалено",
+    "tracking.document.utilized": "Посилку утилізовано",
+    "tracking.document.other": "Накладна є в системі перевізника",
+    "tracking.document.help":
+      "Перевізник поки показує лише стан документа. Коли фактично здасте посилку, позначте це кнопкою «Передано перевізнику».",
 
     // --- Блок «Відстеження» в картці накладної ---
     "tracking.section.title": "Відстеження",
@@ -141,6 +156,7 @@ const messages: MessageModule = {
     // --- Результати дій ---
     "tracking.result.updated": "Статус відстеження оновлено.",
     "tracking.result.unchanged": "Статус відстеження не змінився.",
+    "tracking.result.notFound": "Перевізник поки не має даних за цим номером. Спробуйте пізніше.",
     "tracking.result.handedOverByCarrier": "Перевізник підтвердив прийняття посилки — статус замовлення оновлено.",
     "tracking.result.handedOver": "Позначено: посилку фактично передано перевізнику.",
     "tracking.result.shopifyQueued": "Трек-номер буде передано в Shopify.",
@@ -204,6 +220,19 @@ const messages: MessageModule = {
     "tracking.status.exception": "Carrier exception",
     "tracking.status.cancelled": "Cancelled at carrier",
     "tracking.status.unknown": "Unknown status",
+    "tracking.status.notFound": "Carrier has no data yet",
+
+    "tracking.document.value": "{text} (document state, not parcel movement)",
+    "tracking.document.draft": "Waybill draft",
+    "tracking.document.readytoship": "Waybill created, being prepared for shipping",
+    "tracking.document.accepted": "Waybill reviewed and accepted",
+    "tracking.document.issued": "Waybill completed",
+    "tracking.document.returned": "Parcel returned to the sender",
+    "tracking.document.deleted": "Waybill deleted",
+    "tracking.document.utilized": "Parcel disposed of",
+    "tracking.document.other": "The waybill exists in the carrier's system",
+    "tracking.document.help":
+      "For now the carrier shows only the state of the document. Once you have really handed the parcel in, mark it with «Handed to carrier».",
 
     "tracking.section.title": "Tracking",
     "tracking.field.status": "Tracking status",
@@ -316,6 +345,7 @@ const messages: MessageModule = {
 
     "tracking.result.updated": "Tracking status updated.",
     "tracking.result.unchanged": "Tracking status has not changed.",
+    "tracking.result.notFound": "The carrier has no data for this number yet. Try again later.",
     "tracking.result.handedOverByCarrier": "The carrier confirmed accepting the parcel — the order status was updated.",
     "tracking.result.handedOver": "Marked: the parcel has actually been handed to the carrier.",
     "tracking.result.shopifyQueued": "The tracking number will be sent to Shopify.",

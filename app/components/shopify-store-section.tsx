@@ -1,7 +1,8 @@
 import { Form } from "react-router";
 import { useLocale, useT } from "~/i18n";
-import { formatDateTime } from "~/lib/format";
+import { formatDate, formatDateTime } from "~/lib/format";
 import type { ShopifyDimensionsMapping } from "~/modules/settings/schema";
+import type { MissingReason } from "~/modules/shopify-sync/completeness.server";
 import type { StoreStatus, CountComparison } from "~/modules/shopify-sync/store-binding.server";
 import type { DimensionDefinitionView } from "~/modules/shopify-sync/dimensions.server";
 import { ActionBanner, type ActionResult } from "~/components/action-banner";
@@ -32,6 +33,7 @@ export function ShopifyStoreSection({ store, dimensions, warehouseVersion, units
   // Повна синхронізація — лише прив'язаного магазину, відкритого зараз (інакше спершу перехід / повторне завантаження).
   const fullSyncReady = !store.needsSwitch && store.boundShop !== null && (store.sessionShop === null || store.sessionShop === store.boundShop);
   const importState = active?.importState ?? null;
+  const importStatus = importState?.status;
   const yes = (ok: boolean) => <Badge tone={ok ? "success" : "critical"}>{ok ? t("shopifyStore.yes") : t("shopifyStore.no")}</Badge>;
 
   const compare = resultFor("storeCompare")?.compare;
@@ -141,16 +143,35 @@ export function ShopifyStoreSection({ store, dimensions, warehouseVersion, units
             {
               key: "import",
               label: t("shopifyStore.field.import"),
-              value: importState
-                ? t("shopifyStore.field.importState", {
-                    status: String(importState.status ?? "—"),
-                    since: String(importState.since ?? "—"),
-                    imported: Number(importState.imported ?? 0),
-                    updated: Number(importState.updated ?? 0),
-                    skipped: Number(importState.skipped ?? 0),
-                    at: dt(typeof importState.updatedAt === "string" ? importState.updatedAt : null),
-                  })
-                : "—",
+              value: importState ? (
+                <Stack gap={1}>
+                  <span>
+                    {t("shopifyStore.field.importState", {
+                      status:
+                        importStatus === "queued" || importStatus === "running" || importStatus === "done" || importStatus === "failed"
+                          ? t(`shopify.import.status.${importStatus}`)
+                          : "—",
+                      since: formatDate(typeof importState.since === "string" ? importState.since : null, locale),
+                      imported: Number(importState.imported ?? 0),
+                      updated: Number(importState.updated ?? 0),
+                      skipped: Number(importState.skipped ?? 0),
+                      at: dt(typeof importState.updatedAt === "string" ? importState.updatedAt : null),
+                    })}
+                  </span>
+                  {importStatus === "failed" ? (
+                    <Text variant="body-sm" tone="critical">
+                      {t("shopifyStore.orders.importBroken")}
+                    </Text>
+                  ) : null}
+                  {store.importFailed.length ? (
+                    <Text variant="body-sm" tone="critical">
+                      {t("shopifyStore.orders.importFailed", { names: store.importFailed.join(", ") })}
+                    </Text>
+                  ) : null}
+                </Stack>
+              ) : (
+                "—"
+              ),
             },
             { key: "webhook", label: t("shopifyStore.field.lastWebhook"), value: dt(store.lastWebhookAt) },
             { key: "fullSync", label: t("shopifyStore.field.lastFullSync"), value: dt(store.lastFullSyncAt) },
@@ -247,7 +268,14 @@ export function ShopifyStoreSection({ store, dimensions, warehouseVersion, units
           <Form method="post">
             <input type="hidden" name="intent" value="storeFullSync" />
             <Stack gap={3} direction="horizontal" align="end" wrap>
-              <TextField label={t("shopifyStore.field.since")} name="since" type="date" helpText={t("shopifyStore.field.sinceHelp")} />
+              <TextField
+                id="store-sync-since"
+                label={t("shopifyStore.field.since")}
+                name="since"
+                type="date"
+                defaultValue={store.importStart?.chosen ? store.importStart.since : undefined}
+                helpText={t("shopifyStore.field.sinceHelp")}
+              />
               <Button type="submit" variant="primary" loading={pendingIntent === "storeFullSync"} disabled={!fullSyncReady}>
                 {t("shopifyStore.fullSync.button")}
               </Button>
@@ -266,11 +294,19 @@ export function ShopifyStoreSection({ store, dimensions, warehouseVersion, units
           <Text variant="body-sm" tone="subdued">
             {t("shopifyStore.compare.body")}
           </Text>
+          <OrdersCheckSummary status={store.ordersCheck} />
           <ActionBanner data={resultFor("storeCompare")} />
           <Form method="post">
             <input type="hidden" name="intent" value="storeCompare" />
             <Stack gap={3} direction="horizontal" align="end" wrap>
-              <TextField label={t("shopifyStore.field.since")} name="since" type="date" />
+              <TextField
+                id="store-compare-since"
+                label={t("shopifyStore.compare.since")}
+                name="since"
+                type="date"
+                defaultValue={store.importStart?.since}
+                helpText={t("shopifyStore.compare.sinceHelp")}
+              />
               <Button type="submit" loading={pendingIntent === "storeCompare"} disabled={!(store.boundShop ?? store.sessionShop)}>
                 {t("shopifyStore.compare.button")}
               </Button>
@@ -283,7 +319,7 @@ export function ShopifyStoreSection({ store, dimensions, warehouseVersion, units
         <Stack gap={3}>
           <Text variant="heading-sm" id="shopify-dimensions">{t("shopifyStore.dimensions.title")}</Text>
           <Text variant="body-sm" tone="subdued">
-            {t("shopifyStore.dimensions.body")}
+            {t("shopifyStore.dimensions.body")} {t("settings.optionalNote")} {t("settingsTabs.dimensions.notMapped")}
           </Text>
           {store.lastDimensions ? (
             <Text variant="body-sm">
@@ -357,11 +393,116 @@ export function ShopifyStoreSection({ store, dimensions, warehouseVersion, units
   );
 }
 
+/** Номери через кому; перелік обмежений, тож решта — числом: «#1, #2 (+3)». */
+const namesOf = (names: readonly string[], total = names.length) =>
+  names.join(", ") + (total > names.length ? ` (+${total - names.length})` : "");
+
+/** Остання автоматична звірка замовлень: коли була, скільки бракувало, що застосунок завантажив сам і що не вдалося. */
+function OrdersCheckSummary({ status }: { status: StoreStatus["ordersCheck"] }) {
+  const t = useT();
+  const locale = useLocale();
+  const { check, nextAt, imported, pending, failed, outstanding, recovered } = status;
+  if (!check) {
+    return (
+      <Text variant="body-sm">
+        {nextAt ? t("shopifyStore.orders.neverNext", { at: formatDateTime(nextAt, locale) }) : t("shopifyStore.orders.neverStarted")}
+      </Text>
+    );
+  }
+  const missing = check.missingCount - check.beforeImportCount;
+  const rest = outstanding - pending - failed.length;
+  const reasons = [...new Set(failed.flatMap((f) => f.error ?? []))];
+  return (
+    <Stack gap={1}>
+      <Text variant="body-sm">{t("shopifyStore.orders.last", { at: formatDateTime(check.at, locale), next: formatDateTime(nextAt, locale) })}</Text>
+      <Stack gap={2} direction="horizontal" align="center" wrap>
+        <Text as="span" variant="body-sm">
+          {t("shopifyStore.orders.counts", { since: formatDate(check.since, locale), paid: check.shopify.paid, inApp: check.inApp + imported })}
+        </Text>
+        {outstanding === 0 ? (
+          check.complete ? (
+            <Badge tone="success">{t("shopifyStore.orders.allPresent")}</Badge>
+          ) : null
+        ) : outstanding === pending ? (
+          <Badge tone="info">{t("shopifyStore.orders.loading", { count: pending })}</Badge>
+        ) : (
+          <Badge tone="warning">{t("shopifyStore.orders.outstanding", { count: outstanding })}</Badge>
+        )}
+      </Stack>
+      {missing > 0 ? <Text variant="body-sm">{t("shopifyStore.orders.found", { missing, imported, pending })}</Text> : null}
+      {failed.length > 0 ? (
+        <Text variant="body-sm" tone="critical">
+          {t("shopifyStore.orders.failed", { names: namesOf(failed.map((f) => f.name)) })}
+        </Text>
+      ) : null}
+      {reasons.length > 0 ? (
+        <Text variant="body-sm" tone="subdued">
+          {t("shopifyStore.orders.failedReason", { reasons: reasons.join("; ") })}
+        </Text>
+      ) : null}
+      {rest > 0 ? <Text variant="body-sm">{t("shopifyStore.orders.rest", { count: rest })}</Text> : null}
+      {recovered.count > 0 ? (
+        <Text variant="body-sm">
+          {t("shopifyStore.orders.recovered", {
+            days: recovered.days,
+            count: recovered.count,
+            names: namesOf(recovered.names, recovered.count),
+          })}
+        </Text>
+      ) : null}
+      {check.extraCount > 0 ? (
+        <Text variant="body-sm" tone="subdued">
+          {t("shopifyStore.orders.extra", { names: namesOf(check.extra, check.extraCount) })}
+        </Text>
+      ) : null}
+      {!check.complete ? <Text variant="body-sm">{t("shopifyStore.orders.incomplete", { total: check.shopify.total })}</Text> : null}
+    </Stack>
+  );
+}
+
+/** Яких замовлень бракує за звіркою, запущеною кнопкою, — за причинами. */
+function MissingOrders({ compare }: { compare: CountComparison }) {
+  const t = useT();
+  const locale = useLocale();
+  const { check, importStart } = compare;
+  const missing = check.missingCount - check.beforeImportCount;
+  const byReason = new Map<MissingReason, string[]>();
+  for (const m of check.missing) byReason.set(m.reason, [...(byReason.get(m.reason) ?? []), m.name]);
+  return (
+    <>
+      {missing > 0 ? (
+        <Banner tone="warning" title={t("shopifyStore.compare.missing", { count: missing })}>
+          <Stack gap={1}>
+            {[...byReason].map(([reason, names]) => (
+              <Text key={reason} variant="body-sm">
+                {names.join(", ")} — {t(`shopifyStore.orders.reason.${reason}`)}
+              </Text>
+            ))}
+            {importStart ? <Text variant="body-sm">{t("shopifyStore.compare.importing")}</Text> : null}
+          </Stack>
+        </Banner>
+      ) : null}
+      {importStart && check.beforeImportCount > 0 ? (
+        <Text variant="body-sm">
+          {t("shopifyStore.compare.older", { count: check.beforeImportCount, since: formatDate(importStart.since, locale) })}
+        </Text>
+      ) : null}
+      {!check.complete ? <Text variant="body-sm">{t("shopifyStore.orders.incomplete", { total: check.shopify.total })}</Text> : null}
+    </>
+  );
+}
+
 function CompareTable({ compare }: { compare: CountComparison }) {
   const t = useT();
+  const locale = useLocale();
   const fmt = (n: number | null) => (n === null ? "—" : String(n));
   const rows = [
-    { key: "orders", label: t("shopifyStore.compare.paidOrders", { since: compare.since }), shopify: compare.shopify.paidOrders, local: compare.local.orders },
+    {
+      key: "orders",
+      label: t("shopifyStore.compare.paidOrders", { since: formatDate(compare.since, locale) }),
+      shopify: compare.shopify.paidOrders,
+      local: compare.local.orders,
+    },
     { key: "products", label: t("shopifyStore.compare.products"), shopify: compare.shopify.products, local: compare.local.products },
     { key: "variants", label: t("shopifyStore.compare.variants"), shopify: compare.shopify.variants, local: compare.local.variants },
   ];
@@ -394,8 +535,9 @@ function CompareTable({ compare }: { compare: CountComparison }) {
           },
         ]}
       />
+      <MissingOrders compare={compare} />
       <Text variant="body-sm" tone="subdued">
-        {t("shopifyStore.compare.note", { all: fmt(compare.shopify.orders) })}
+        {t("shopifyStore.compare.note", { all: compare.shopify.orders, unpaid: compare.check.shopify.unpaid })}
       </Text>
       {!compare.shopify.precise ? (
         <Text variant="body-sm" tone="subdued">

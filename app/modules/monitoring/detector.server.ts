@@ -439,7 +439,9 @@ export async function loadIntegrationHealth(db: DbOrTx, now: Date): Promise<Inte
       and(
         sql`${jobs.updatedAt} >= ${ts(from)}`,
         sql`(${jobs.status} = 'dead' or (${jobs.status} = 'queued' and ${jobs.lastError} is not null)
-          or (${jobs.status} = 'failed' and starts_with(${jobs.lastError}, ${JOB_SUPERSEDED_ERROR_PREFIX})))`,
+          or (${jobs.status} = 'failed' and starts_with(${jobs.lastError}, ${JOB_SUPERSEDED_ERROR_PREFIX})
+            and not exists (select 1 from jobs later where later.type = ${jobs.type} and later.dedupe_key = ${jobs.dedupeKey}
+              and later.status = 'succeeded' and later.updated_at > ${jobs.updatedAt})))`,
         sql`(${jobs.type} like 'shopify.%' or ${jobs.type} like 'inventory.%' or ${jobs.type} like 'tracking.%' or ${jobs.type} = 'messenger.outbox')`,
       ),
     )

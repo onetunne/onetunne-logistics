@@ -9,6 +9,8 @@
  *    (тайм-аут/збій/перезапуск сервера) — звірка через пошук за reference; якщо перевірити неможливо —
  *    ручний розгляд (розділ «Проблеми»), автоматизацію замовлення призупинено.
  * 4. Повторне натискання/повторний запит повертає наявну накладну без звернення до перевізника.
+ * 5. Накладна, зроблена для замовлення поза застосунком (інший застосунок магазину, кабінет перевізника), — теж накладна:
+ *    нова не створюється без рішення власника (external-waybills.server.ts).
  */
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, isNull, like, max, sql } from "drizzle-orm";
@@ -34,6 +36,7 @@ import { getSettings } from "~/modules/settings/settings.server";
 import { computeParcelWeights } from "~/modules/shipments/weight";
 import { validateOrder } from "~/modules/validation";
 import { buildCommercialInvoice, toCustomsDeclaration, toCustomsItems } from "~/modules/customs/invoice";
+import { resolveCustomsPayer } from "~/modules/customs/customs-fees.server";
 import { effectiveLineQuantity } from "~/modules/inventory/quantities";
 import { splitStreetAndBuilding } from "~/modules/customs/address-parts";
 import { syncOrderReservations } from "~/modules/inventory/reservations.server";
@@ -51,19 +54,28 @@ import { closePackingOnOrderCancel, openCancelledAfterPackingIssue } from "~/mod
 import { advancePackingAfterWaybill } from "~/modules/packing/picking-lifecycle.server";
 import { enqueueOrderResync, shopifyLinesPending, type ResyncQueueResult } from "~/modules/shopify-sync/pending-lines.server";
 import { recordCarrierEstimate } from "~/modules/shipping-costs/estimates.server";
+import {
+  assertNotAnotherOrdersWaybill,
+  cabinetForCreation,
+  externalBlock,
+  externalWaybillCheck,
+} from "~/modules/shipments/external-waybills.server";
 import { requiresRealData, substituteDataParams, substituteDataProblems } from "~/modules/shipments/real-data";
 
-function streetParts(address1: string | null | undefined): { street: string | null; building: string | null } {
-  const parts = splitStreetAndBuilding(address1);
-  return { street: parts?.street ?? null, building: parts?.building ?? null };
+function streetParts(address1: string | null | undefined, countryCode: string | null | undefined): Pick<CarrierAddress, "street" | "building" | "unit"> {
+  const parts = splitStreetAndBuilding(address1, countryCode);
+  return { street: parts?.street ?? null, building: parts?.building ?? null, unit: parts?.unit ?? null };
 }
+import { largerMoney, type CustomsPayerDecision } from "~/integrations/carriers/nova-post/customs-fees";
+import { NOVA_POST_CODE } from "~/integrations/carriers/nova-post/mapping";
 import {
   CarrierError,
   type CarrierAdapter,
+  type CarrierAddress,
   type CreateShipmentRequest,
   type CreatedShipment,
 } from "~/integrations/carriers/types";
-import type { ServiceContext } from "~/server/types";
+import type { AppMode, ServiceContext } from "~/server/types";
 
 export const ACTIVE_SHIPMENT_STATUSES = ["creating", "created", "unknown"] as const;
 /** Після цього часу запис `creating` вважається «завислим» (збій сервера) і підлягає звірці. */
@@ -89,7 +101,16 @@ export type BlockedReason =
    * Справжній перевізник отримав би шаблон чи підстановку замість справжніх даних (real-data.ts): params.substitutes —
    * коди SubstituteDataCode через кому. Нічого не записано й не надіслано.
    */
-  | "substitute_data";
+  | "substitute_data"
+  /**
+   * Для замовлення вже є накладна, зроблена поза застосунком (external-waybills.server.ts): params.numbers — замасковані
+   * номери. Нову не створено — товар поїхав би двічі. Вихід — прив'язати номер або рішення власника на сторінці замовлення.
+   */
+  | "external_waybill_exists"
+  /** У кабінеті Nova Post є накладна, лише схожа на це замовлення (params.numbers) — спершу її має перевірити людина. */
+  | "possible_external_waybill"
+  /** Кабінет Nova Post не відповів або його список не сягає дати замовлення (лише справжній перевізник): «накладної немає» — не доведено. */
+  | "duplicate_check_unavailable";
 
 export type CreateWaybillResult =
   | { kind: "created"; shipment: ShipmentRow }
@@ -214,6 +235,11 @@ export type BuiltShipmentRequest = CreateShipmentRequest & {
   manualWeightIgnored: { manualGrams: number; goodsGrams: number } | null;
   /** Надіслано зважену вагу, меншу за 90 % ваги товарів, бо її підтвердив власник (manualWeightUse = owner_verified). */
   manualWeightOwnerVerified: boolean;
+  /**
+   * Чому саме такі умова поставки й платник мит (withCustomsPayer): лише Nova Post і міжнародні відправлення; null — діє
+   * умова з налаштувань (інший перевізник, відправлення всередині країни).
+   */
+  customsPayer: CustomsPayerDecision | null;
 };
 
 export interface BuildShipmentRequestOptions {
@@ -279,6 +305,7 @@ export function buildShipmentRequest(
     parcelTareSource: chosen.tareSource,
     manualWeightIgnored: order.parcelWeightGrams && !manualWeight ? { manualGrams: order.parcelWeightGrams, goodsGrams } : null,
     manualWeightOwnerVerified: use === "owner_verified",
+    customsPayer: null,
     sender: {
       name: s.contactName,
       // Приватна особа — без назви компанії й ЄДРПОУ (лише ім'я відправника).
@@ -292,7 +319,7 @@ export function buildShipmentRequest(
         province: null,
         address1: s.address1,
         address2: s.address2 || null,
-        ...streetParts(s.address1),
+        ...streetParts(s.address1, s.countryCode),
       },
       // Відділення з довідника перевізника (id) має перевагу над текстовим полем (номер у форматі перевізника).
       branchId: s.senderDivision?.id ?? null,
@@ -313,7 +340,7 @@ export function buildShipmentRequest(
         province: order.shipProvince,
         address1: order.shipAddress1 ?? "",
         address2: order.shipAddress2,
-        ...streetParts(order.shipAddress1),
+        ...streetParts(order.shipAddress1, order.shipCountryCode),
       },
       // Лише з явного рішення власника (налаштування «Митні документи»); інакше адаптер відмовить для DE/SK/HU/FR.
       registrationAddress:
@@ -325,7 +352,7 @@ export function buildShipmentRequest(
               province: order.shipProvince,
               address1: order.shipAddress1 ?? "",
               address2: order.shipAddress2,
-              ...streetParts(order.shipAddress1),
+              ...streetParts(order.shipAddress1, order.shipCountryCode),
             }
           : null,
     },
@@ -341,6 +368,35 @@ export function buildShipmentRequest(
     customsItems: toCustomsItems(invoice),
     customs: toCustomsDeclaration(invoice),
     declaredValue: { amount: declared, currency: order.currency },
+  };
+}
+
+/**
+ * «Хто платить мито» для цього відправлення (довідник Nova Post, customs-fees.server.ts): рішення замінює умову поставки й
+ * платника в митних даних запиту ДО знімка — тож тіло запиту, фінанси (DDP = витрата компанії), друкований інвойс і
+ * перевірка перед створенням показують те саме. З межею довідника порівнюється більша з двох сум: інвойс чи оголошена
+ * вартість. Інші перевізники й відправлення всередині країни — без змін.
+ */
+async function withCustomsPayer(
+  db: DbOrTx,
+  request: BuiltShipmentRequest,
+  opts: { carrierCode: string | undefined; mode: AppMode; now: Date },
+): Promise<BuiltShipmentRequest> {
+  const { customs } = request;
+  const from = request.sender.address.countryCode.trim().toUpperCase();
+  const to = request.recipient.address.countryCode.trim().toUpperCase();
+  if (opts.carrierCode !== NOVA_POST_CODE || !customs || !to || from === to) return request;
+  const customsPayer = await resolveCustomsPayer(db, {
+    configured: customs.incoterm,
+    country: to,
+    value: largerMoney(customs.totalValue, request.declaredValue),
+    mode: opts.mode,
+    now: opts.now,
+  });
+  return {
+    ...request,
+    customs: { ...customs, incoterm: customsPayer.incoterm, dutiesPayer: customsPayer.send ? customsPayer.payer : null },
+    customsPayer,
   };
 }
 
@@ -362,6 +418,7 @@ function requestSnapshot(req: BuiltShipmentRequest) {
     parcels: req.parcels,
     customsItems: req.customsItems,
     customs: req.customs ?? null,
+    ...(req.customsPayer ? { customsPayer: req.customsPayer } : {}),
     declaredValue: req.declaredValue,
   };
 }
@@ -401,9 +458,19 @@ async function staleParcelOverride(db: DbOrTx, order: OrderRow): Promise<ParcelO
 }
 
 /**
+ * Замовлення без застарілого коригування посилки — таким його побачить createWaybill (там скидання записується). Лише читання:
+ * перевірка перед створенням і переоформлення не повинні вважати чинною вагу, зважену для інших позицій.
+ */
+export async function withoutStaleParcel(db: DbOrTx, order: OrderRow): Promise<OrderRow> {
+  const stale = await staleParcelOverride(db, order);
+  return stale.length > 0 ? { ...order, ...Object.fromEntries(stale.map(([, column]) => [column, null])) } : order;
+}
+
+/**
  * Пробна побудова запиту (нічого не записує й не надсилає) — той самий запит, який createWaybill побудує зараз для
  * цього замовлення: застаріле ручне коригування посилки скидається лише в пам'яті, коробка — planParcelBox, зважена
- * вага — з підтвердженням власника. Для перевірки перед створенням (preflight) і переоформлення (до скасування старої).
+ * вага — з підтвердженням власника, платник мит — для перевізника opts.carrierCode (не задано — умова з налаштувань).
+ * Для перевірки перед створенням (preflight) і переоформлення (до скасування старої).
  */
 export async function dryRunShipmentRequest(
   db: DbOrTx,
@@ -411,13 +478,14 @@ export async function dryRunShipmentRequest(
   items: Awaited<ReturnType<typeof loadLineItems>>,
   settings: AllSettings,
   now: Date,
+  opts: { carrierCode?: string; mode?: AppMode } = {},
 ): Promise<BuiltShipmentRequest> {
-  const stale = await staleParcelOverride(db, order);
-  const effective: OrderRow = stale.length > 0 ? { ...order, ...Object.fromEntries(stale.map(([, column]) => [column, null])) } : order;
+  const effective = await withoutStaleParcel(db, order);
   const parcelPlan = await planParcelBox(db, effective, items);
-  return buildShipmentRequest(effective, items, settings, referenceFor(effective, 1, randomUUID()), now, parcelPlan, {
+  const request = buildShipmentRequest(effective, items, settings, referenceFor(effective, 1, randomUUID()), now, parcelPlan, {
     manualWeightOwnerVerified: await isParcelWeightOwnerVerified(db, effective),
   });
+  return withCustomsPayer(db, request, { carrierCode: opts.carrierCode, mode: opts.mode ?? "production", now });
 }
 
 /**
@@ -478,6 +546,8 @@ export async function createWaybill(
   requirePermission(ctx.actor, "waybills.create");
   const source = opts.source ?? "manual";
   const carrier = ctx.carriers.getDefault();
+  // ДО транзакції: читання кабінету перевізника не повинно тримати блокування замовлення. Рішення — нижче, під блокуванням.
+  const cabinet = await cabinetForCreation(ctx, orderId, carrier);
 
   const prepared: Prepared = await ctx.db.transaction(async (tx): Promise<Prepared> => {
     const order = await loadOrderRow(tx, orderId, { forUpdate: true });
@@ -502,6 +572,10 @@ export async function createWaybill(
     if (isOrderFulfilledInShopify(order)) {
       return { kind: "result", result: { kind: "blocked", reason: "fulfilled_in_shopify", params: { fulfillment: order.fulfillmentStatus ?? "" } } };
     }
+    // Накладна, зроблена поза застосунком (інший застосунок, кабінет Nova Post): друга — друге відправлення товару. Для будь-якого
+    // джерела. Номер відстеження з Shopify записується під тим самим блокуванням замовлення — або раніше, або вже після рішення.
+    const external = externalBlock(await externalWaybillCheck(tx, order, cabinet, ctx.now(), { replacing: source === "reissue" }));
+    if (external) return { kind: "result", result: { kind: "blocked", ...external } };
     if (source === "automation") {
       const decision = await automationDecision(tx, order);
       if (!decision.run || decision.mode !== "auto") {
@@ -513,9 +587,14 @@ export async function createWaybill(
     if (missing.length > 0) {
       return { kind: "result", result: { kind: "blocked", reason: "shipper_incomplete", params: { fields: missing.join(", ") } } };
     }
+    // Етап 5: ручне коригування посилки, зроблене до зміни позицій, описує іншу посилку — скидаємо (з історією). ДО перевірки
+    // даних: вага зваженої посилки замінює відсутню вагу єдиної позиції, а застаріла вага цього не дає. Скидання лишається
+    // записаним і при відмові — інакше менеджер бачив би вагу, якої накладна не бере, і не розумів би причини відмови.
+    await resetStaleParcelOverride(tx, ctx, order);
+    const freshOrder = await loadOrderRow(tx, orderId);
     // Свіжа перевірка даних безпосередньо перед створенням (дані могли змінитися).
     const items = await loadLineItems(tx, orderId);
-    const check = validateOrder(toValidationInput({ order, items }), await loadCountryRules(tx), await validationOptions(tx));
+    const check = validateOrder(toValidationInput({ order: freshOrder, items }), await loadCountryRules(tx), await validationOptions(tx));
     if (check.blocking || check.autoFixes.length > 0) {
       const summary = await validateOrderInTx(tx, ctx, orderId, "automation");
       if (summary.blocking) return { kind: "result", result: { kind: "blocked", reason: "validation" } };
@@ -529,9 +608,6 @@ export async function createWaybill(
       .where(and(eq(shipments.orderId, orderId), eq(shipments.carrierCode, carrier.code)))
       .orderBy(desc(shipments.generation))
       .limit(1);
-    // Етап 5: ручне коригування посилки, зроблене до зміни позицій, описує іншу посилку — скидаємо (з історією).
-    await resetStaleParcelOverride(tx, ctx, order);
-    const freshOrder = await loadOrderRow(tx, orderId);
     const parcelPlan = await planParcelBox(tx, freshOrder, items);
     // Етап 5: зважена вага, яку підтвердив власник (менша за 90 % ваги товарів за Shopify), — надсилається.
     const weightOpts: BuildShipmentRequestOptions = { manualWeightOwnerVerified: await isParcelWeightOwnerVerified(tx, freshOrder) };
@@ -540,10 +616,14 @@ export async function createWaybill(
     const generation = retry ? retry.generation : (last?.generation ?? 0) + 1;
     const id = retry ? retry.id : randomUUID();
     const reference = retry ? retry.carrierReference : referenceFor(freshOrder, generation, id);
-    const request = buildShipmentRequest(freshOrder, items, settings, reference, ctx.now(), parcelPlan, weightOpts);
+    const request = await withCustomsPayer(
+      tx,
+      buildShipmentRequest(freshOrder, items, settings, reference, ctx.now(), parcelPlan, weightOpts),
+      { carrierCode: carrier.code, mode: ctx.mode, now: ctx.now() },
+    );
     // «Лише справжні дані» (real-data.ts): справжній перевізник не отримує шаблонних габаритів, невідомої тари,
-    // порожнього митного опису чи непідтвердженого номера виробника. Перевірка — ДО запису «creating»: нічого не
-    // записується й не надсилається.
+    // порожнього митного опису чи непідтвердженого номера виробника (постачальника). Перевірка — ДО запису «creating»:
+    // нічого не записується й не надсилається.
     if (requiresRealData(carrier)) {
       const substitutes = substituteDataProblems(request);
       if (substitutes.length > 0) {
@@ -679,6 +759,15 @@ async function markCreated(
     }
     if (order.status === "awaiting_review") await setOrderStatus(tx, order, "waybill_created");
     await addEvent(tx, shipmentId, eventType, null, { waybillNumber: created.waybillNumber });
+    // Номер чужої накладної міг надійти з Shopify, поки тривав запит перевізнику: завадити вже не можна — лишаємо слід.
+    const outside = await externalWaybillCheck(tx, order, { state: null, live: "not_required" }, ctx.now(), { replacing: true });
+    if (outside.kind === "exists") {
+      await addEvent(tx, shipmentId, "external_waybill_found", null, { count: outside.certain.length });
+      await writeAudit(tx, ctx.actor, "waybill.external_found", { type: "shipment", id: shipmentId }, {
+        orderId: current.orderId,
+        count: outside.certain.length,
+      });
+    }
     await advancePackingAfterWaybill(tx, current.orderId, ctx.now());
     await resolveCarrierIssues(tx, current.orderId, ctx.actor.id, eventType);
     await writeAudit(tx, ctx.actor, `waybill.${eventType}`, { type: "shipment", id: shipmentId }, {
@@ -866,6 +955,7 @@ export async function linkWaybillManually(
       .from(shipments)
       .where(and(eq(shipments.carrierCode, carrier.code), eq(shipments.waybillNumber, waybillNumber)));
     if (taken) throw new DomainError("waybill.alreadyLinked", 409);
+    await assertNotAnotherOrdersWaybill(tx, orderId, waybillNumber);
     const active = await findActiveShipment(tx, orderId);
     if (active?.status === "created") throw new DomainError("waybill.alreadyExists", 409);
     if (active?.status === "creating" && ctx.now().getTime() - active.updatedAt.getTime() <= STALE_CREATING_MS) {

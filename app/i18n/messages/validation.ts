@@ -28,7 +28,7 @@ const messages: MessageModule = {
       "Адреса електронної пошти має неправильний формат. Відправлення це не блокує, але клієнт може не отримати сповіщень від перевізника. Виправте адресу або уточніть її в клієнта.",
     "issue.EMAIL_MISSING.title": "Немає email одержувача",
     "issue.EMAIL_MISSING.help":
-      "Для міжнародного відправлення перевізник і митниця використовують email одержувача для сповіщень і митних запитів. Попросіть email у клієнта та додайте його до замовлення.",
+      "Перевізник і митниця пишуть одержувачу на email, а Nova Post без нього не приймає міжнародну накладну. Попросіть email у клієнта та додайте його до замовлення.",
 
     // --- Адреса ---
     "issue.NAME_MISSING.title": "Немає імені одержувача",
@@ -45,7 +45,10 @@ const messages: MessageModule = {
       "Перший рядок адреси порожній, а адресу вказано в другому рядку. Перевізник бере вулицю й будинок з першого рядка. Підтвердьте перенесення адреси в перший рядок і перевірте, щоб другий рядок не повторював перший.",
     "issue.ADDRESS_NO_HOUSE_NUMBER.title": "Немає номера будинку",
     "issue.ADDRESS_NO_HOUSE_NUMBER.help":
-      "В адресі немає жодної цифри, тож, імовірно, не вказано номер будинку чи квартири. Уточніть номер у клієнта; якщо адреса без номера правильна (напр. назва будівлі) — відхиліть попередження.",
+      "В адресі немає жодної цифри, тож, імовірно, не вказано номер будинку чи квартири. Уточніть номер у клієнта. Якщо будинок у Великій Британії має лише назву, запишіть її перед вулицею через кому («Rose Cottage, Mill Lane») і відхиліть попередження.",
+    "issue.ADDRESS_BUILDING_UNCLEAR.title": "Незрозумілий номер будинку",
+    "issue.ADDRESS_BUILDING_UNCLEAR.help":
+      "Nova Post просить вулицю й номер будинку окремо, а з цього рядка їх не видно однозначно — накладну Nova Post створити не вдасться. Запишіть адресу як «High Street 12» або «12 High Street», а квартиру — у другий рядок. Якщо попередження лишилося, позначте номер після коми: «High Street, № 12». Не впевнені, де будинок, а де квартира, — запитайте клієнта.",
     "issue.ADDRESS_FIELD_TOO_LONG.title": "Задовге поле адреси",
     "issue.ADDRESS_FIELD_TOO_LONG.help":
       "Поле довше за {max} символів — перевізник не прийме таку накладну. Скоротіть текст або перенесіть частину адреси в інший рядок.",
@@ -91,7 +94,7 @@ const messages: MessageModule = {
       "Позицію «{title}» не пов'язано з варіантом товару, тому немає ваги й митних даних. Пов'яжіть позицію з варіантом товару або перевірте, чи товар не видалено в Shopify.",
     "issue.PRODUCT_WEIGHT_MISSING.title": "Немає ваги товару",
     "issue.PRODUCT_WEIGHT_MISSING.help":
-      "Для товару «{title}» (SKU {sku}) не вказано вагу, а без неї не розрахувати вагу посилки. Внесіть вагу варіанта в грамах у картці товару.",
+      "Для товару «{title}» (SKU {sku}) не вказано вагу. Якщо в замовленні лише цей товар — достатньо зважити посилку й зберегти вагу на сторінці пакування. Інакше внесіть вагу варіанта в грамах у картці товару.",
     "issue.PRODUCT_HS_CODE_MISSING.title": "Немає митного коду (HS)",
     "issue.PRODUCT_HS_CODE_MISSING.help":
       "Для товару «{title}» (SKU {sku}) не вказано HS-код, потрібний для митної декларації. Додайте HS-код (6–10 цифр) у картці товару.",
@@ -126,7 +129,7 @@ const messages: MessageModule = {
       "Shopify показує замовлення виконаним (повністю або частково), але в застосунку відправлення не зафіксовано. Товар лишається зарезервованим на складі, нову накладну не створити (це було б повторне відправлення). Є накладна застосунку — підтвердьте передачу перевізнику в її картці; немає (інший перевізник, самовивіз) — натисніть «Відправлено поза застосунком»: резерв буде списано один раз. Якщо товари не відправлено — перевірте виконання в Shopify. Виконання лише позицій без доставки (напр. цифрової подарункової картки) сюди не потрапляє.",
     "issue.SHOPIFY_FULFILLMENT_FAILED.title": "Трек-номер не передано в Shopify",
     "issue.SHOPIFY_FULFILLMENT_FAILED.help":
-      "Посилку передано перевізнику, але виконання з трек-номером у Shopify не створено після кількох спроб ({message}). Перевірте дозволи застосунку (write_merchant_managed_fulfillment_orders) і повторіть на сторінці «Синхронізація Shopify».",
+      "Посилку передано перевізнику, але виконання з трек-номером у Shopify не створено ({message}). Відкрийте замовлення в Shopify: якщо його виконання призупинено («On hold») — зніміть призупинення; якщо ні — перевірте дозволи застосунку (write_merchant_managed_fulfillment_orders). Потім натисніть «Повторити невиконані» на сторінці «Синхронізація Shopify».",
     "issue.MONITOR_NO_WAYBILL.title": "Оплачене без накладної",
     "issue.MONITOR_NO_WAYBILL.help":
       "Замовлення оплачене {hours} год тому, а активної накладної немає (поріг — {threshold} год). Перевірте дані й створіть накладну або позначте причину.",
@@ -213,6 +216,44 @@ const messages: MessageModule = {
     "field.variant.customsDescription": "Митний опис",
     "field.lineItem": "Позиція замовлення",
     "field.order": "Замовлення",
+
+    // --- Що відхилить перевізник (components/carrier-problem.ts) ---
+    "carrierProblem.sender": "Дані відправника",
+    "carrierProblem.item": "Товар {number}",
+    "carrierProblem.place.name": "Ім'я й прізвище",
+    "carrierProblem.place.phone": "Телефон",
+    "carrierProblem.place.street": "Вулиця",
+    "carrierProblem.place.building": "Номер будинку",
+    "carrierProblem.place.registration": "Адреса реєстрації покупця",
+    "carrierProblem.place.branch": "Відділення",
+    "carrierProblem.place.material": "Матеріал",
+    "carrierProblem.place.manufacturerId": "Номер виробника",
+    "carrierProblem.place.length": "Довжина посилки",
+    "carrierProblem.place.width": "Ширина посилки",
+    "carrierProblem.place.height": "Висота посилки",
+    "carrierProblem.place.weight": "Вага посилки",
+    "carrierProblem.place.declaredValue": "Оголошена вартість",
+    "carrierProblem.building":
+      "{place}: його не видно окремо від вулиці. Запишіть адресу як «High Street 12» або «12 High Street», а квартиру — у другий рядок.",
+    "carrierProblem.noteIsBuilding": "{place}: повторює номер будинку. Якщо це квартира, напишіть «Flat 5», якщо ні — очистьте рядок.",
+    "carrierProblem.noteTooLong": "{place}: разом із квартирою з першого рядка задовго ({length}, можна до {max} знаків). Скоротіть другий рядок.",
+    "carrierProblem.region": "{place}: для США, Канади та Ірландії обов'язково. Додайте до адреси (для США — код штату, напр. NY).",
+    "carrierProblem.regionFormat": "{place}: потрібен код штату з двох літер, напр. NY.",
+    "carrierProblem.email": "{place}: без нього Nova Post не приймає міжнародну накладну. Попросіть email у клієнта та додайте його до замовлення.",
+    "carrierProblem.registration":
+      "{place}: Nova Post вимагає її для Німеччини, Словаччини, Угорщини й Франції. Дозволити передавати адресу доставки може власник: «Налаштування → Готовність до запуску».",
+    "carrierProblem.registrationSame": "{place}: така сама, як адреса доставки, — виправиться разом із нею.",
+    "carrierProblem.division": "{place}: виберіть його з довідника Nova Post («Налаштування → Дані відправника»).",
+    "carrierProblem.hsRange": "{place}: потрібно від {min} до {max} цифр. Виправте в «Інше → Товари».",
+    "carrierProblem.hsExact": "{place}: для Канади й Молдови потрібно рівно {digits} цифр. Виправте в «Інше → Товари».",
+    "carrierProblem.manufacturer":
+      "{place}: його вимагає митниця ЄС. Власник може підтвердити, що товари виробляєте ви самі: «Налаштування → Готовність до запуску».",
+    "carrierProblem.declaredValue": "{place}: має бути більшою за 0.",
+    "carrierProblem.required": "{place}: не заповнено.",
+    "carrierProblem.tooLong": "{place}: задовгий текст ({length}, можна до {max} знаків). Скоротіть його.",
+    "carrierProblem.invalid": "{place}: неправильний формат.",
+    "carrierProblem.forbidden":
+      "{place}: є знаки, яких Nova Post не приймає (< або >, перенесення рядка чи код на кшталт &amp;). Напишіть текст заново без них.",
   },
   en: {
     // --- Contact / phone ---
@@ -236,7 +277,7 @@ const messages: MessageModule = {
       "The email address is malformed. This does not block shipping, but the customer may not receive carrier notifications. Fix the address or confirm it with the customer.",
     "issue.EMAIL_MISSING.title": "Recipient email missing",
     "issue.EMAIL_MISSING.help":
-      "For an international shipment, the carrier and customs use the recipient's email for notifications and customs queries. Ask the customer for an email address and add it to the order.",
+      "The carrier and customs write to the recipient by email, and Nova Post does not accept an international waybill without it. Ask the customer for an email address and add it to the order.",
 
     // --- Address ---
     "issue.NAME_MISSING.title": "Recipient name missing",
@@ -253,7 +294,10 @@ const messages: MessageModule = {
       "Address line 1 is empty while the address is in line 2. The carrier takes the street and house number from line 1. Confirm moving the address to line 1 and make sure line 2 does not repeat line 1.",
     "issue.ADDRESS_NO_HOUSE_NUMBER.title": "No house number",
     "issue.ADDRESS_NO_HOUSE_NUMBER.help":
-      "The address contains no digits, so the house or apartment number is probably missing. Confirm the number with the customer; if the address is correct without a number (e.g. a building name), dismiss the warning.",
+      "The address contains no digits, so the house or apartment number is probably missing. Confirm the number with the customer. If a house in the United Kingdom has only a name, write it before the street with a comma (“Rose Cottage, Mill Lane”) and dismiss the warning.",
+    "issue.ADDRESS_BUILDING_UNCLEAR.title": "House number is unclear",
+    "issue.ADDRESS_BUILDING_UNCLEAR.help":
+      "Nova Post needs the street and the house number separately, and this line does not show clearly which is which, so a Nova Post waybill cannot be created. Write the address as “12 High Street” or “High Street 12” and put the flat in line 2. If the warning stays, mark the number after a comma: “High Street, № 12”. Not sure which number is the house and which is the flat? Ask the customer.",
     "issue.ADDRESS_FIELD_TOO_LONG.title": "Address field too long",
     "issue.ADDRESS_FIELD_TOO_LONG.help":
       "The field is longer than {max} characters, and the carrier will not accept such a waybill. Shorten the text or move part of the address to another line.",
@@ -299,7 +343,7 @@ const messages: MessageModule = {
       "Line item “{title}” is not linked to a product variant, so there is no weight or customs data. Link the line item to a product variant or check whether the product was deleted in Shopify.",
     "issue.PRODUCT_WEIGHT_MISSING.title": "Product weight missing",
     "issue.PRODUCT_WEIGHT_MISSING.help":
-      "Product “{title}” (SKU {sku}) has no weight, so the parcel weight cannot be calculated. Enter the variant weight in grams on the product page.",
+      "Product “{title}” (SKU {sku}) has no weight. If the order has only this product, it is enough to weigh the parcel and save the weight on the packing page. Otherwise enter the variant weight in grams on the product page.",
     "issue.PRODUCT_HS_CODE_MISSING.title": "HS code missing",
     "issue.PRODUCT_HS_CODE_MISSING.help":
       "Product “{title}” (SKU {sku}) has no HS code, which the customs declaration requires. Add the HS code (6–10 digits) on the product page.",
@@ -334,7 +378,7 @@ const messages: MessageModule = {
       "Shopify shows the order as fulfilled (fully or partially), but no shipment is recorded in the app. The items stay reserved in the warehouse and a new waybill cannot be created (it would ship the order twice). If there is an app waybill, confirm the handover to the carrier in its card; if not (another carrier, pickup), press “Shipped outside the app”: the reservation is written off once. If the goods were not shipped, check the fulfillment in Shopify. Fulfilling only items without shipping (such as a digital gift card) does not raise this.",
     "issue.SHOPIFY_FULFILLMENT_FAILED.title": "Tracking number not sent to Shopify",
     "issue.SHOPIFY_FULFILLMENT_FAILED.help":
-      "The parcel was handed to the carrier, but a Shopify fulfillment with the tracking number was not created after several attempts ({message}). Check the app permissions (write_merchant_managed_fulfillment_orders) and retry on the “Shopify sync” page.",
+      "The parcel was handed to the carrier, but a Shopify fulfillment with the tracking number was not created ({message}). Open the order in Shopify: if its fulfillment is “On hold”, release the hold; if not, check the app permissions (write_merchant_managed_fulfillment_orders). Then press “Retry not completed” on the “Shopify sync” page.",
     "issue.MONITOR_NO_WAYBILL.title": "Paid, no waybill",
     "issue.MONITOR_NO_WAYBILL.help":
       "The order was paid {hours} h ago and has no active waybill (threshold — {threshold} h). Check the data and create a waybill or note the reason.",
@@ -421,6 +465,44 @@ const messages: MessageModule = {
     "field.variant.customsDescription": "Customs description",
     "field.lineItem": "Line item",
     "field.order": "Order",
+
+    // --- What the carrier will reject (components/carrier-problem.ts) ---
+    "carrierProblem.sender": "Sender details",
+    "carrierProblem.item": "Product {number}",
+    "carrierProblem.place.name": "Full name",
+    "carrierProblem.place.phone": "Phone",
+    "carrierProblem.place.street": "Street",
+    "carrierProblem.place.building": "House number",
+    "carrierProblem.place.registration": "Customer's registered address",
+    "carrierProblem.place.branch": "Branch",
+    "carrierProblem.place.material": "Material",
+    "carrierProblem.place.manufacturerId": "Manufacturer's item number",
+    "carrierProblem.place.length": "Parcel length",
+    "carrierProblem.place.width": "Parcel width",
+    "carrierProblem.place.height": "Parcel height",
+    "carrierProblem.place.weight": "Parcel weight",
+    "carrierProblem.place.declaredValue": "Declared value",
+    "carrierProblem.building":
+      "{place}: it is not clearly separate from the street. Write the address as “12 High Street” or “High Street 12” and put the flat in line 2.",
+    "carrierProblem.noteIsBuilding": "{place}: repeats the house number. If it is the flat, write “Flat 5”; if not, clear the line.",
+    "carrierProblem.noteTooLong": "{place}: too long together with the flat from line 1 ({length}, the limit is {max} characters). Shorten line 2.",
+    "carrierProblem.region": "{place}: required for the USA, Canada and Ireland. Add it to the address (for the USA — the state code, e.g. NY).",
+    "carrierProblem.regionFormat": "{place}: a two-letter state code is needed, e.g. NY.",
+    "carrierProblem.email": "{place}: Nova Post does not accept an international waybill without it. Ask the customer for an email address and add it to the order.",
+    "carrierProblem.registration":
+      "{place}: Nova Post requires it for Germany, Slovakia, Hungary and France. The owner can allow sending the delivery address: “Settings → Launch readiness”.",
+    "carrierProblem.registrationSame": "{place}: the same as the delivery address — it will be corrected together with it.",
+    "carrierProblem.division": "{place}: choose it from the Nova Post directory (“Settings → Sender details”).",
+    "carrierProblem.hsRange": "{place}: {min} to {max} digits are needed. Correct it in “More → Products”.",
+    "carrierProblem.hsExact": "{place}: exactly {digits} digits are needed for Canada and Moldova. Correct it in “More → Products”.",
+    "carrierProblem.manufacturer":
+      "{place}: EU customs require it. The owner can confirm that you make these products yourselves: “Settings → Launch readiness”.",
+    "carrierProblem.declaredValue": "{place}: must be greater than 0.",
+    "carrierProblem.required": "{place}: not filled in.",
+    "carrierProblem.tooLong": "{place}: too long ({length}, the limit is {max} characters). Shorten it.",
+    "carrierProblem.invalid": "{place}: wrong format.",
+    "carrierProblem.forbidden":
+      "{place}: contains characters Nova Post does not accept (< or >, a line break or a code like &amp;). Write the text again without them.",
   },
 };
 

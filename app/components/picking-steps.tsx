@@ -31,6 +31,8 @@ export interface PickingPackPreview {
   materialsKey: string;
   materials: ReadonlyArray<{ name: string; required: number }>;
   boxName: string | null;
+  /** Вагу посилки не записано, а без неї накладну не створять — попередити перед «Запаковано» (не забороняти). */
+  weightNeeded: boolean;
 }
 
 export interface PickingStepsProps {
@@ -128,6 +130,7 @@ export function PickingSteps({ state, actions, items, actionHref, pack, main = t
                 <Text>{pack.boxName ? t("packing.picking.pack.box", { box: pack.boxName }) : t("packing.picking.pack.noBox")}</Text>
                 <Text weight="semibold">{materialsList ? t("packing.picking.pack.materials", { list: materialsList }) : t("packing.picking.pack.noMaterials")}</Text>
                 {state.picked === null ? <Text>{t("packing.picking.pack.notPicked")}</Text> : null}
+                {pack.weightNeeded ? <Banner tone="warning">{t("packing.picking.pack.weightNeeded")}</Banner> : null}
                 {beforeWaybill ? (
                   <Text variant="body-sm" tone="subdued">
                     {t("packing.picking.pack.beforeWaybill")}

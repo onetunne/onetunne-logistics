@@ -7,12 +7,12 @@
  *
  * Дані не вигадуються: відсутні HS-код/країна походження/опис позначаються в `missing`.
  * Митні дані позицій — ЛИШЕ з товару (Shopify або «Товари»): описи й матеріал «за замовчуванням» із налаштувань не
- * підставляються (рішення власника 2026-12-19), номер виробника для митниці ЄС — лише з підтвердженням власника
- * (customs.manufacturerConfirmed). Назва товару замість опису — лише для показу (друк), не для перевізника.
+ * підставляються (рішення власника 2026-12-19), номер виробника або постачальника для митниці ЄС — лише з підтвердженням
+ * власника (customs.manufacturerConfirmed). Назва товару замість опису — лише для показу (друк), не для перевізника.
  */
 import { addMoney, fromMinor, isDecimalString, multiplyMoney, toMinor } from "~/lib/money";
 import { effectiveLineQuantity } from "~/modules/inventory/quantities";
-import { normalizeHsCode } from "~/modules/validation";
+import { isKnownWeight, lineWeighedAsParcel, normalizeHsCode } from "~/modules/validation";
 import { isOrganizationSender, type AllSettings } from "~/modules/settings/schema";
 import type { CustomsDeclaration, CustomsItem, ExportReason, Incoterm } from "~/integrations/carriers/types";
 
@@ -37,6 +37,11 @@ export interface InvoiceOrderInput {
   shipPostalCode: string | null;
   shipCountryCode: string | null;
   shipPhone: string | null;
+  /**
+   * Вага зваженої посилки, г (orders.parcel_weight_grams): вага ЄДИНОЇ позиції, якщо ваги товару немає. Для кількох позицій не
+   * використовується — поділити її між ними означало б вигадати вагу. null / не передано — посилку не зважували.
+   */
+  parcelWeightGrams?: number | null;
 }
 
 export interface InvoiceItemInput {
@@ -113,7 +118,7 @@ export interface InvoiceLine {
   /** Звідки productId: SKU або номер варіанта Shopify (показується в перевірці перед створенням). */
   productIdSource: "sku" | "shopify_variant" | null;
   /**
-   * Номер виробника (NS-PID, митниця ЄС): = productId лише коли власник підтвердив, що товари виробляє сам магазин
+   * Номер виробника або постачальника (NS-PID, митниця ЄС): = productId лише коли власник підтвердив, що товари виробляє сам магазин
    * (customs.manufacturerConfirmed); інакше null — накладна до ЄС не створюється (дані не вигадуються).
    */
   manufacturerProductId: string | null;
@@ -138,6 +143,8 @@ export interface CommercialInvoice {
   shippingCharge: string;
   total: string;
   totalWeightGrams: number;
+  /** Вага позиції — вага зваженої посилки разом із пакуванням: у друці підсумок не можна назвати вагою нетто. */
+  weightIncludesPackaging?: boolean;
   waybillNumber: string | null;
   /** Відсутні митні дані по позиціях: [{position, field}]. Порожньо — інвойс повний. */
   missing: { position: number; field: InvoiceMissingField }[];
@@ -236,6 +243,19 @@ export function customsUnitValues(
 }
 
 /**
+ * Матеріал українською (`material` Nova Post) — лише точні відповідники, які вже є в прийнятих накладних власника. Інше
+ * значення не перекладається: тоді `material` = англійська назва (документація Nova Post має такі приклади).
+ */
+const MATERIAL_LOCAL: ReadonlyMap<string, string> = new Map([
+  ["steel", "сталь"],
+  ["plastic, metal, rubber", "пластик, метал, гума"],
+]);
+
+export function materialLocalOf(material: string | null): string | null {
+  return material ? (MATERIAL_LOCAL.get(material.trim().replace(/\s+/g, " ").toLowerCase()) ?? null) : null;
+}
+
+/**
  * Позиції, що фізично відправляються (одне джерело для інвойсу, митних позицій і задекларованої вартості запиту):
  * кількість — effectiveLineQuantity (Shopify currentQuantity), позиції з нульовою кількістю (повністю повернені або
  * видалені редагуванням) не декларуються. unitValue — митна вартість одиниці (customsUnitValues), помножена на кількість
@@ -256,6 +276,11 @@ export function shippedInvoiceLines<T extends InvoiceItemInput>(
     .filter((l) => l.quantity > 0);
 }
 
+/** Вага посилки з однією позицією → вага одиниці товару, г (ціле число, ніколи не 0). Вага позиції — уся вага посилки. */
+export function parcelWeightPerUnit(parcelWeightGrams: number, quantity: number): number {
+  return Math.max(1, Math.round(parcelWeightGrams / quantity));
+}
+
 export function buildCommercialInvoice(input: {
   order: InvoiceOrderInput;
   items: InvoiceItemInput[];
@@ -269,6 +294,9 @@ export function buildCommercialInvoice(input: {
   const missing: CommercialInvoice["missing"] = [];
   // Лише одиниці, що відправляються (ті самі, що пакуються й зважуються): повернені/видалені не декларуються.
   const shipped = shippedInvoiceLines(items, order.subtotal);
+  // Єдина позиція без ваги товару, а посилку зважено: її вага — вага посилки (те саме правило, що в перевірці даних).
+  const weighed =
+    lineWeighedAsParcel(shipped, order.parcelWeightGrams) && !isKnownWeight(shipped[0]!.item.variant?.weightGrams) ? order.parcelWeightGrams! : null;
   const lines: InvoiceLine[] = shipped.map(({ item, quantity, unitValue }, index) => {
     const position = index + 1;
     const v = item.variant;
@@ -276,7 +304,7 @@ export function buildCommercialInvoice(input: {
     const origin = clean(v?.countryOfOrigin)?.toUpperCase() ?? null;
     const ownDescription = clean(v?.customsDescription);
     const ownMaterial = clean(v?.material);
-    const weight = v?.weightGrams && v.weightGrams > 0 ? v.weightGrams : null;
+    const weight = isKnownWeight(v?.weightGrams) ? v.weightGrams : weighed === null ? null : parcelWeightPerUnit(weighed, quantity);
     if (!hsCode) missing.push({ position, field: "hsCode" });
     if (!origin) missing.push({ position, field: "countryOfOrigin" });
     if (!ownDescription) missing.push({ position, field: "customsDescription" });
@@ -296,14 +324,14 @@ export function buildCommercialInvoice(input: {
       customsDescription: ownDescription,
       descriptionLocal: clean(v?.customsDescriptionLocal),
       material: ownMaterial,
-      materialLocal: null,
+      materialLocal: materialLocalOf(ownMaterial),
       hsCode,
       countryOfOrigin: origin,
       quantity,
       unitValue,
       lineValue: multiplyMoney(unitValue, quantity),
       unitWeightGrams: weight,
-      lineWeightGrams: weight === null ? null : weight * quantity,
+      lineWeightGrams: weighed ?? (weight === null ? null : weight * quantity),
     };
   });
   const goodsTotal = addMoney("0.00", ...lines.map((l) => l.lineValue));
@@ -349,6 +377,7 @@ export function buildCommercialInvoice(input: {
     shippingCharge,
     total: addMoney(goodsTotal, shippingCharge),
     totalWeightGrams: lines.reduce((sum, l) => sum + (l.lineWeightGrams ?? 0), 0),
+    ...(weighed === null ? {} : { weightIncludesPackaging: true }),
     waybillNumber: input.waybillNumber ?? null,
     missing,
   };
@@ -382,7 +411,7 @@ export function toCustomsItems(invoice: CommercialInvoice): CustomsItem[] {
     materialLocal: l.materialLocal ?? null,
     producerAndModel: null,
     merchantProductId: l.productId,
-    // Номер виробника = номер у магазині лише з підтвердженням власника «товари виробляємо самі» (customs.manufacturerConfirmed).
+    // Номер виробника (постачальника) = номер у магазині лише з підтвердженням власника «товари виробляємо самі» (customs.manufacturerConfirmed).
     manufacturerProductId: l.manufacturerProductId,
     gtin: l.gtin,
   }));
@@ -392,6 +421,9 @@ export function toCustomsItems(invoice: CommercialInvoice): CustomsItem[] {
 export interface SentCustomsData {
   customs?: CustomsDeclaration | null;
   customsItems?: CustomsItem[] | null;
+  /** Посилка запиту та звідки її вага («manual» — посилку зважили). */
+  parcels?: ReadonlyArray<{ actualWeightGrams?: number | null }> | null;
+  parcelWeightSource?: string | null;
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -420,6 +452,11 @@ export function withSentCustomsData(invoice: CommercialInvoice, sent: SentCustom
   if (!items || items.length !== invoice.lines.length || !items.every((i) => isMoney(i?.unitValue) && Number.isInteger(i.quantity))) {
     return out;
   }
+  // Єдину позицію надіслали з вагою зваженої посилки (buildCommercialInvoice): у знімку — вага одиниці, округлена до грама, тож
+  // вагу всієї позиції беремо з посилки, а не множимо округлене.
+  const parcelWeight = sent?.parcelWeightSource === "manual" ? sent.parcels?.[0]?.actualWeightGrams : null;
+  const weighed =
+    items.length === 1 && isKnownWeight(parcelWeight) && items[0]!.weightGrams === parcelWeightPerUnit(parcelWeight, items[0]!.quantity) ? parcelWeight : null;
   const lines = invoice.lines.map((line, index): InvoiceLine => {
     const item = items[index]!;
     const weight = Number.isFinite(item.weightGrams) && item.weightGrams > 0 ? item.weightGrams : null;
@@ -443,7 +480,7 @@ export function withSentCustomsData(invoice: CommercialInvoice, sent: SentCustom
       unitValue: item.unitValue.amount,
       lineValue: multiplyMoney(item.unitValue.amount, item.quantity),
       unitWeightGrams: weight,
-      lineWeightGrams: weight === null ? null : weight * item.quantity,
+      lineWeightGrams: weighed ?? (weight === null ? null : weight * item.quantity),
     };
   });
   const missing: CommercialInvoice["missing"] = [];
@@ -464,6 +501,7 @@ export function withSentCustomsData(invoice: CommercialInvoice, sent: SentCustom
     goodsTotal,
     total: addMoney(goodsTotal, invoice.shippingCharge),
     totalWeightGrams: lines.reduce((sum, l) => sum + (l.lineWeightGrams ?? 0), 0),
+    weightIncludesPackaging: weighed === null ? undefined : true,
     missing,
   };
 }

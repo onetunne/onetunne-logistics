@@ -62,6 +62,10 @@ import backup from "./messages/backup";
 import launchReadiness from "./messages/launch-readiness";
 // «Налаштування → Nova Post → Звірка з вашими накладними Nova Post».
 import novaPostReview from "./messages/nova-post-review";
+// «Заповнено автоматично» (modules/autoconfig).
+import autoconfig from "./messages/autoconfig";
+// «Готовність до запуску»: одна відповідь на товар (components/product-answers.tsx).
+import productAnswers from "./messages/product-answers";
 
 export * from "./types";
 
@@ -121,6 +125,8 @@ export const MESSAGE_MODULES: Record<string, MessageModule> = {
   backup,
   launchReadiness,
   novaPostReview,
+  autoconfig,
+  productAnswers,
 };
 
 function merge(locale: Locale): Messages {

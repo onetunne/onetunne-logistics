@@ -64,6 +64,7 @@ import {
   loadBox,
   lockForPacking,
   normalizeId,
+  parcelWeightNeeded,
   type ConfirmPackedResult,
   type PackingRow,
 } from "./packing.server";
@@ -369,7 +370,8 @@ export interface PackedMaterials {
 }
 
 export type PackPickingResult =
-  | { kind: "packed"; stage: PickingStage; packingId: string; materials: PackedMaterials; parcelChanged: string[] }
+  /** weightNeeded — запаковано до накладної без ваги посилки, а без неї накладну не створять (parcelWeightNeeded). */
+  | { kind: "packed"; stage: PickingStage; packingId: string; materials: PackedMaterials; parcelChanged: string[]; weightNeeded: boolean }
   | { kind: "already_packed"; packingId: string | null; name: string | null; at: Date | null };
 
 /** Матеріали, які спише «Запаковано» (коробка пакування + комплектація) і їхній відбиток (materialsPlanKey). */
@@ -379,6 +381,12 @@ export async function pickingMaterialsPlan(db: DbOrTx, orderId: string): Promise
   const boxMaterialId = packing?.boxMaterialId ?? null;
   const lines = await planPackingMaterials(db, id, boxMaterialId);
   return { lines, key: materialsPlanKey(lines), boxMaterialId };
+}
+
+/** Для підтвердження «Запаковано» до накладної: вагу посилки не записано, а без неї накладну не створять. */
+export async function pickingWeightNeeded(db: DbOrTx, orderId: string): Promise<boolean> {
+  const id = normalizeId(orderId, "order");
+  return parcelWeightNeeded(db, await loadOrderRow(db, id), await loadActivePacking(db, id), await loadLineItems(db, id));
 }
 
 /**
@@ -475,6 +483,7 @@ export async function packPicking(
         lines: consumed.lines.map((l) => ({ code: l.code, name: l.name, consumed: l.consumed, shortage: l.shortage, isBox: l.isBox })),
       },
       parcelChanged: parcel.changes,
+      weightNeeded: await parcelWeightNeeded(tx, { ...order, ...parcel.patch }, packing, items),
     };
   });
   if (prep.kind !== "after_waybill") return prep;
@@ -483,7 +492,7 @@ export async function packPicking(
     const p = await loadActivePacking(ctx.db, id);
     return { kind: "already_packed", packingId: r.packingId, name: p?.packedByName ?? null, at: p?.packedAt ?? null };
   }
-  return { kind: "packed", stage: "after_waybill", packingId: r.packingId, materials: r.materials, parcelChanged: [] };
+  return { kind: "packed", stage: "after_waybill", packingId: r.packingId, materials: r.materials, parcelChanged: [], weightNeeded: false };
 }
 
 export type UnpackPickingResult = { kind: "unpacked"; packingId: string } | { kind: "not_packed" };

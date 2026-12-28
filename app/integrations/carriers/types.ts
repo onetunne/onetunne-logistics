@@ -47,6 +47,8 @@ export interface CarrierAddress {
    */
   street?: string | null;
   building?: string | null;
+  /** Решта рядка address1 — квартира, поверх, назва будинку («Flat 3»); разом зі street і building це весь address1. */
+  unit?: string | null;
 }
 
 export interface CarrierParty {
@@ -134,6 +136,11 @@ export interface CustomsDeclaration {
   invoiceDate: string;
   invoiceType: "commercial" | "proforma";
   incoterm: Incoterm;
+  /**
+   * Хто сплачує митні платежі (рішення для країни й вартості — modules/shipments/waybill.server.ts). null — рішення «платника
+   * не передавати» (перевізник визначає сам); не задано — рішення не приймали, адаптер діє за умовою поставки.
+   */
+  dutiesPayer?: "Sender" | "Recipient" | null;
   exportReason: ExportReason;
   /** Загальна вартість товарів (валюта інвойсу). */
   totalValue: Money;
@@ -256,6 +263,8 @@ export interface CarrierAdapter {
    * номер — пов'язані записи відповіді не мають номера батьківського відправлення). null — номер невідомий перевізнику.
    */
   getTrackingDetails?(waybillNumber: string, opts?: CarrierCallOptions): Promise<TrackingSnapshot | null>;
+  /** Перевізник із кількома методами відстеження: який із них працює; restore — стан, збережений до перезапуску. */
+  readonly trackingMethods?: { state(): TrackingMethodState; restore(state: TrackingMethodState): void };
   /** Документ перевізника (PDF тощо) для створеного відправлення. Види — capabilities.documentKinds. */
   getDocument?(shipment: ShipmentRef, kind: CarrierDocumentKind, opts?: CarrierCallOptions): Promise<CarrierDocument>;
   /** Дані для передачі трек-номера в Shopify (назва перевізника зі списку Shopify і публічне посилання). */
@@ -285,6 +294,10 @@ export interface RateRequest {
   /** Товари (для оцінки мит і податків, якщо перевізник це підтримує). */
   items?: RateItem[];
   incoterm?: Incoterm;
+  /** Хто сплачує митні платежі — те саме значення, що й у накладній (CustomsDeclaration.dutiesPayer). */
+  dutiesPayer?: "Sender" | "Recipient" | null;
+  /** Мета експорту; не задано — з налаштувань адаптера. */
+  exportReason?: ExportReason;
 }
 
 export interface RateQuote {
@@ -416,6 +429,31 @@ export interface TrackingSnapshot {
   related?: TrackingRelatedShipment[];
   /** Причини недоставки — лише з детального запиту одного номера; undefined — не запитувалися. */
   undeliveryReasons?: TrackingUndeliveryReason[];
+  /** Запасний метод перевізника, який дав знімок (Nova Post: NOVA_POST_TRACKING_SOURCES); undefined — основний метод. */
+  source?: string;
+  /** "document" — відомий лише стан ДОКУМЕНТА перевізника, а не рух посилки; undefined / "movement" — рух. */
+  basis?: "movement" | "document";
+}
+
+/** Один запит до одного методу відстеження — без номерів і текстів перевізника. */
+export interface TrackingAttempt {
+  source: string;
+  /** Формат номерів (Nova Post: ua / world / other). */
+  format: string;
+  requested: number;
+  found: number;
+  /** HTTP-статус; null — відповіді не було (мережа, тайм-аут, немає токена). */
+  status: number | null;
+  /** Чому нічого не знайдено: not_found, bad_format, not_owned, empty, other_numbers, no_status або вид помилки; null — знайдено. */
+  reason: string | null;
+}
+
+/** Який метод відстеження зараз працює (зберігається між перезапусками й показується власнику). */
+export interface TrackingMethodState {
+  working: { format: string; source: string; movement: boolean; hitAt: string }[];
+  /** Останній обхід методів (перший запит, щоденна перевірка кращих методів). */
+  attempts: TrackingAttempt[];
+  attemptsAt: string | null;
 }
 
 export const CARRIER_DOCUMENT_KINDS = ["label", "invoice", "customs_declaration"] as const;

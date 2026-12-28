@@ -67,6 +67,8 @@ const RULES: Readonly<Record<string, RequestRule>> = {
   COUNTRY_MISSING: { key: "country", defaultField: "shipping.countryCode", requiredData: ["country"] },
   ADDRESS_MISSING: { key: "address", defaultField: "shipping.address1", requiredData: ["street", "building", "apartment_optional"] },
   ADDRESS_NO_HOUSE_NUMBER: { key: "houseNumber", defaultField: "shipping.address1", requiredData: ["building", "apartment_optional"] },
+  // Число в адресі є, але неясно, де будинок, а де квартира: просимо адресу повністю («не вказано» було б неправдою).
+  ADDRESS_BUILDING_UNCLEAR: { key: "address", defaultField: "shipping.address1", requiredData: ["street", "building", "apartment_optional"] },
   CITY_MISSING: { key: "city", defaultField: "shipping.city", requiredData: ["city"] },
   PROVINCE_MISSING: { key: "province", defaultField: "shipping.province", requiredData: ["province"] },
   PROVINCE_INVALID: { key: "province", defaultField: "shipping.province", requiredData: ["province"] },

@@ -19,7 +19,7 @@ import {
 export * from "./types";
 export { normalizePhone, isDigitPreserving, type PhoneNormalization } from "./phone";
 export { normalizePostalCode, isFormatOnlyPostalChange, type PostalNormalization } from "./postal";
-export { normalizeHsCode } from "./products";
+export { isKnownWeight, lineWeighedAsParcel, normalizeHsCode } from "./products";
 export { DEFAULT_COUNTRY_RULES, type DefaultCountryRule, type DutyPayer } from "./default-country-rules";
 export { issueCategory, isIssueCategory, ISSUE_CATEGORIES, type IssueCategory } from "./categories";
 export { REGIONS, regionsOf, findRegionByCode, regionCandidates, type Region, type RegionKind } from "./regions";
@@ -222,7 +222,7 @@ export function validateOrder(
     ...validateAddress(fixed.shipping, rules),
     ...validateShippingPhone(fixed.shipping.phone, country, rules, alternateCountries(options)),
     ...validateEmail(fixed.email, country, rules, options),
-    ...validateProducts(fixed.items),
+    ...validateProducts(fixed.items, fixed.parcelWeightGrams ?? null),
   ];
   return { issues, autoFixes, blocking: issues.some((i) => i.severity === "error") };
 }

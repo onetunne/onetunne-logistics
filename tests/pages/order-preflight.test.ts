@@ -8,10 +8,13 @@ import { renderToString } from "react-dom/server";
 import { Outlet, StaticRouterProvider, createStaticHandler, createStaticRouter } from "react-router";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ShellData } from "~/components/shell-types";
+import { WaybillPreflightPanel } from "~/components/waybill-preflight";
 import { orders } from "~/db/schema";
 import { PERMISSIONS } from "~/domain/permissions";
 import { DICTIONARIES } from "~/i18n";
 import { resetEnvCache } from "~/lib/env.server";
+import { formatMoney } from "~/lib/format";
+import { PREFLIGHT_NOTICES, type PreflightNotice, type PreflightSummary, type WaybillPreflight } from "~/modules/shipments/preflight.server";
 import { demoRoleCookie } from "~/server/cookies.server";
 import { getDemoRuntime } from "~/server/demo-runtime.server";
 
@@ -124,5 +127,123 @@ describe("order page: waybill pre-check panel", () => {
     const data = await load(id, "owner");
     // Демо: адреса й відділення заповнені — нічого не бракує.
     expect(data.missingShipperFields).toEqual([]);
+  });
+});
+
+describe("panel: who pays customs and the notices (uk / en)", () => {
+  type Payer = NonNullable<NonNullable<PreflightSummary["customs"]>["payer"]>;
+
+  function preflight(payer: Payer | null, notices: PreflightNotice[] = [], failed = false): WaybillPreflight {
+    return {
+      carrier: { code: "nova_post", displayName: "Nova Post", mode: "live", canCreate: true, canValidate: true },
+      checks: [{ key: "status", ok: !failed, params: { status: "awaiting_review" } }],
+      carrierProblems: [],
+      notices,
+      ready: !failed,
+      summary: {
+        senderBranch: "Test branch 1",
+        senderBranchFromDirectory: true,
+        recipientCountry: "GB",
+        recipientCity: "London",
+        recipientBuilding: "12",
+        recipientUnit: "Flat 3",
+        packageCode: "box_m",
+        parcelSource: "manual",
+        dimensionsCm: { length: 30, width: 20, height: 10 },
+        actualWeightGrams: 500,
+        volumetricWeightGrams: null,
+        chargeableWeightGrams: 500,
+        weightSource: "computed",
+        declaredValue: { amount: "129.00", currency: "EUR" },
+        customs: {
+          incoterm: payer?.who === "Recipient" ? "DAP" : "DDP",
+          payer,
+          invoiceType: "commercial",
+          total: { amount: "129.00", currency: "EUR" },
+          items: 1,
+          missingHs: 0,
+          euNoSku: 0,
+        },
+      },
+    };
+  }
+
+  async function renderPanel(locale: "uk" | "en", data: WaybillPreflight): Promise<string> {
+    const shell = { mode: "app", basePath: "/app", actor: null, nav: [], automation: { mode: "semi", globalPause: false }, openProblems: 0, demo: null };
+    const handler = createStaticHandler([
+      {
+        id: "root",
+        path: "/",
+        loader: () => ({ locale }),
+        Component: Outlet,
+        children: [
+          {
+            id: "routes/app-layout",
+            path: "app",
+            loader: () => shell,
+            Component: Outlet,
+            children: [{ id: "x", path: "x", Component: () => h(WaybillPreflightPanel, { preflight: data, canOpenSettings: true }) }],
+          },
+        ],
+      },
+    ] as never);
+    const context = await handler.query(new Request("http://localhost/app/x"));
+    if (context instanceof Response) throw new Error(`unexpected response ${context.status}`);
+    expect(context.errors).toBeNull();
+    // React екранує апострофи, лапки й «&» — порівнюємо з текстом словника.
+    return renderToString(h(StaticRouterProvider, { router: createStaticRouter(handler.dataRoutes, context), context }))
+      .replace(/&#x27;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/&amp;/g, "&");
+  }
+
+  const LIMIT = { amount: "135.00", currency: "GBP" };
+  const reasons: [string, Payer][] = [
+    ["dap_configured", { who: "Recipient", reason: "dap_configured", limit: null, sent: true }],
+    ["sender_allowed", { who: "Sender", reason: "sender_allowed", limit: LIMIT, sent: true }],
+    ["sender_not_allowed", { who: "Recipient", reason: "sender_not_allowed", limit: null, sent: true }],
+    ["over_limit", { who: "Recipient", reason: "over_limit", limit: LIMIT, sent: true }],
+    ["limit_not_checked", { who: "Sender", reason: "limit_not_checked", limit: LIMIT, sent: true }],
+    ["not_confirmed", { who: "Sender", reason: "not_confirmed", limit: null, sent: true }],
+    ["not_confirmed.notSent", { who: "Sender", reason: "not_confirmed", limit: null, sent: false }],
+  ];
+
+  it.each(["uk", "en"] as const)("%s: every reason and every notice is a plain text without keys or {params}", async (locale) => {
+    const dict = DICTIONARIES[locale];
+    for (const [key, payer] of reasons) {
+      const html = await renderPanel(locale, preflight(payer));
+      expect(html).toContain(dict["order.preflight.payer"]!);
+      expect(html, key).toContain(dict[`order.preflight.payer.${key}`]!.replace("{limit}", formatMoney(LIMIT.amount, LIMIT.currency, locale)));
+      expect(html).not.toMatch(/order\.preflight\.|\{[a-z]+\}/i);
+    }
+    const all = await renderPanel(locale, preflight(reasons[0]![1], [...PREFLIGHT_NOTICES]));
+    for (const n of PREFLIGHT_NOTICES) expect(all, n).toContain(dict[`order.preflight.notice.${n}`]!);
+    expect(all).not.toMatch(/order\.preflight\.|\{[a-z]+\}/i);
+  });
+
+  it.each(["uk", "en"] as const)("%s: the house number and the flat are shown the way the carrier will get them", async (locale) => {
+    const label = DICTIONARIES[locale]["order.preflight.building"]!;
+    const rowOf = (html: string) => html.slice(html.indexOf(label)).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|").split("|").slice(0, 2);
+    const data = preflight(null);
+    expect(rowOf(await renderPanel(locale, data))).toEqual([label, "12 · Flat 3"]);
+    expect(rowOf(await renderPanel(locale, { ...data, summary: { ...data.summary!, recipientUnit: null } }))).toEqual([label, "12"]);
+    expect(rowOf(await renderPanel(locale, { ...data, summary: { ...data.summary!, recipientBuilding: null, recipientUnit: null } }))).toEqual([label, "—"]);
+  });
+
+  it("notices are visible without opening the panel, and everything still counts as ready", async () => {
+    const quiet = await renderPanel("uk", preflight(reasons[1]![1]));
+    expect(quiet).not.toMatch(/<details[^>]*\sopen/);
+    expect(quiet).not.toContain(DICTIONARIES.uk["order.preflight.notices"]!);
+    const noticed = await renderPanel("uk", preflight(reasons[2]![1], ["dutiesByRecipient", "contractMissing"]));
+    // Панель лишається згорнутою, а попередження — перед нею (у згорнутій їх ніхто не побачив би).
+    expect(noticed).not.toMatch(/<details[^>]*\sopen/);
+    const beforePanel = noticed.slice(0, noticed.indexOf("<details"));
+    for (const key of ["notices", "notice.dutiesByRecipient", "notice.contractMissing"]) expect(beforePanel, key).toContain(DICTIONARIES.uk[`order.preflight.${key}`]!);
+    expect(noticed).toContain(DICTIONARIES.uk["order.preflight.ready"]!);
+    expect(noticed).not.toContain("✗");
+    // Є справжня помилка — панель відкрита, попередження її не приховують.
+    expect(await renderPanel("uk", preflight(reasons[2]![1], ["dutiesByRecipient"], true))).toMatch(/<details[^>]*\sopen/);
+    // Інший перевізник: рядка «Хто платить мито» немає.
+    expect(await renderPanel("uk", preflight(null))).not.toContain(DICTIONARIES.uk["order.preflight.payer"]!);
   });
 });

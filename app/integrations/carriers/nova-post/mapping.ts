@@ -106,6 +106,7 @@ export interface NovaPostRegistrationAddress {
   street?: string;
   zipCode?: string;
   building?: string;
+  apartment?: string;
   state?: string;
 }
 
@@ -232,6 +233,8 @@ export interface NovaPostCalculationService {
   serviceName?: string | null;
   recipientPayerFeesCustomsCost?: number | string | null;
   senderPayerFeesCustomsCost?: number | string | null;
+  /** Валюта сум рядка (в офіційному прикладі відповіді — "UAH"). */
+  currencyCode?: string | null;
 }
 
 export interface NovaPostCalculationResult {
@@ -314,6 +317,20 @@ interface TextRule {
   pattern?: RegExp;
 }
 
+/**
+ * З 14 грудня 2026 Nova Post не приймає в текстових полях «The `<` and `>` characters; HTML tags and markup; Encoded HTML
+ * constructs; Invalid control characters» (changelog «Updated Validation Rules for Shipment Creation and Update»). Правило
+ * щодо `&` там «currently being clarified» — сам знак лишається дозволеним. Значення не виправляємо: що писати замість
+ * нього, вирішує людина.
+ */
+function forbiddenContent(value: string): string | null {
+  if (/[<>]/.test(value)) return 'Nova Post does not accept the characters "<" and ">": remove them';
+  // eslint-disable-next-line no-control-regex -- саме керівні символи й шукаємо
+  if (/[\u0000-\u001F\u007F-\u009F]/.test(value)) return "contains a line break or another invisible control character: retype this field";
+  if (/&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]{1,30});/i.test(value)) return "contains an HTML code (like &amp;): write the character itself";
+  return null;
+}
+
 /** Обрізає пробіли по краях; порожнє → undefined. Порушення лімітів → проблема (значення НЕ обрізається). */
 function text(value: string | null | undefined, path: string, problems: RequestProblems, rule: TextRule = {}): string | undefined {
   const v = (value ?? "").trim();
@@ -325,6 +342,8 @@ function text(value: string | null | undefined, path: string, problems: RequestP
   if (rule.max !== undefined && len > rule.max) problems.add(path, `longer than ${rule.max} characters (${len}); shorten it`);
   if (rule.min !== undefined && len < rule.min) problems.add(path, `shorter than ${rule.min} characters`);
   if (rule.pattern && !rule.pattern.test(v)) problems.add(path, "invalid format");
+  const forbidden = forbiddenContent(v);
+  if (forbidden) problems.add(path, forbidden);
   return v;
 }
 
@@ -431,7 +450,62 @@ function invoiceDateTime(date: string, problems: RequestProblems): string | unde
 }
 
 const BUILDING_REQUIRED =
-  'house/building number is required as a separate field: write address line 1 as "Street 12" or "12 Street" (one number only)';
+  'house/building number is required as a separate field: write address line 1 as "High Street 12" or "12 High Street" and the flat in address line 2';
+
+const NOTE_MAX = 100;
+const noteTooLong = (length: number) =>
+  `the flat from address line 1 and address line 2 together are longer than ${NOTE_MAX} characters (${length}): shorten address line 2`;
+
+const NOTE_IS_BUILDING =
+  'address line 2 repeats the building number: if it is the flat number, write it as "Flat 5", otherwise clear line 2 (Nova Post refuses equal values in address fields)';
+
+/** Слова й числа поля без регістру та розділових знаків — «Hauptstr. 12» і «hauptstr 12» однакові. */
+const addressTokens = (value: string | null | undefined): string[] => (value ?? "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** Чи складається рядок лише з цілих інших полів адреси (кожне — не більше одного разу, у будь-якому порядку). */
+function consistsOf(tokens: readonly string[], fields: readonly (readonly string[])[]): boolean {
+  if (tokens.length === 0) return true;
+  return fields.some(
+    (f, i) => f.length > 0 && f.every((t, k) => tokens[k] === t) && consistsOf(tokens.slice(f.length), fields.filter((_, j) => j !== i)),
+  );
+}
+
+/**
+ * Примітка (рядок адреси 2) лише повторює інші поля. Документація (recipient.addressParts): «The values in the nested address
+ * fields must not duplicate each other. Providing the same address information in multiple inner fields will result in an
+ * error.» Повтор вулиці, міста, області, індексу чи квартири з рядка 1 нічого не додає — не надсилаємо. А самий номер будинку
+ * може бути номером квартири: це вирішує людина ("ambiguous").
+ */
+function noteRepeats(address: CarrierAddress, street: string | null | undefined, building: string, unit: string): "repeated" | "ambiguous" | null {
+  const note = addressTokens(address.address2);
+  if (note.length === 0) return null;
+  const streetTokens = addressTokens(street);
+  const buildingTokens = addressTokens(building);
+  const unitTokens = addressTokens(unit);
+  // «Flat 3» уже є в рядку 1. Саме число — ні: «3» поруч із «3. OG» може бути номером дверей (примітка одна, повтор не шкодить).
+  const bareNumber = note.every((t) => /^\d+$/.test(t));
+  if (!bareNumber && unitTokens.some((_, i) => note.every((t, k) => unitTokens[i + k] === t))) return "repeated";
+  if (buildingTokens.length > 0 && note.join(" ") === buildingTokens.join(" ")) return "ambiguous";
+  const fields = [
+    [...streetTokens, ...buildingTokens],
+    [...buildingTokens, ...streetTokens],
+    streetTokens,
+    unitTokens,
+    addressTokens(address.city),
+    addressTokens(address.province),
+    addressTokens(address.postalCode),
+  ];
+  return consistsOf(note, fields) ? "repeated" : null;
+}
+
+/**
+ * Квартира, поверх чи назва будинку з рядка адреси 1 («Flat 3, 12 High Street»). Не надсилаємо лише повтор міста, області чи
+ * індексу («Hauptstr. 5, Berlin») — інакше перевізник відмовить через однакові значення.
+ */
+function unitOf(address: CarrierAddress): string {
+  const placeFields = [addressTokens(address.city), addressTokens(address.province), addressTokens(address.postalCode)];
+  return consistsOf(addressTokens(address.unit), placeFields) ? "" : (address.unit ?? "").trim();
+}
 
 interface AddressRules {
   /** Країна відправника або одержувача — US/IE/CA (документація: region обов'язковий). */
@@ -447,6 +521,15 @@ interface AddressRules {
 function addressParts(address: CarrierAddress, path: string, problems: RequestProblems, rules: AddressRules): NovaPostAddressParts {
   const country = (address.countryCode ?? "").trim().toUpperCase();
   const building = (address.building ?? "").trim();
+  const street = building ? address.street?.trim() || address.address1 : address.address1;
+  const unit = building ? unitOf(address) : "";
+  const repeats = noteRepeats(address, street, building, unit);
+  if (repeats === "ambiguous") problems.add(`${path}.note`, NOTE_IS_BUILDING);
+  // Квартира стоїть першою і не скорочується: якщо разом із рядком 2 задовго, людина скорочує рядок 2.
+  const line2 = repeats === null ? (address.address2 ?? "").trim() : "";
+  const note = [unit, line2].filter(Boolean).join(", ");
+  const tooLong = unit !== "" && line2 !== "" && charLength(note) > NOTE_MAX;
+  if (tooLong) problems.add(`${path}.note`, noteTooLong(charLength(note)));
   return compact({
     city: text(address.city, `${path}.city`, problems, { required: true, max: 100 }),
     region: text(address.province, `${path}.region`, problems, {
@@ -456,12 +539,23 @@ function addressParts(address: CarrierAddress, path: string, problems: RequestPr
       // США: двобуквений код штату ISO 3166-2:US (напр. "WA").
       pattern: country === "US" ? /^[A-Z]{2}$/ : undefined,
     }),
-    street: text(building ? address.street?.trim() || address.address1 : address.address1, `${path}.street`, problems, { required: true, max: 100 }),
+    street: text(street, `${path}.street`, problems, { required: true, max: 100 }),
     building: text(building, `${path}.building`, problems, { required: true, requiredMessage: BUILDING_REQUIRED, max: 100 }),
     postCode: text(address.postalCode, `${path}.postCode`, problems, { required: true, max: 10 }),
-    // address2 (квартира/офіс/примітка) передається як примітка: flat має ліміт 10 символів і не завжди є номером.
-    note: text(address.address2, `${path}.note`, problems, { max: 100 }),
+    // Квартира (з рядка 1) і рядок 2 — приміткою («The space for any additional recipient-related address instructions or
+    // details»), а не полем flat: воно до 10 символів і не може дорівнювати building («Flat 12, 12 High Street»).
+    note: text(note, `${path}.note`, problems, tooLong ? {} : { max: NOTE_MAX }),
   });
+}
+
+/**
+ * registrationAddressRecipient.apartment — «The flat or apartment number within the building. Constraints: Max 10 chars».
+ * Поле необов'язкове: довше або без числа («Hinterhaus») — не надсилаємо (адреса реєстрації зараз — це адреса доставки, і в її
+ * примітці текст є повністю).
+ */
+function registeredApartment(reg: CarrierAddress): string | undefined {
+  const unit = unitOf(reg);
+  return /\d/.test(unit) && charLength(unit) <= 10 ? unit : undefined;
 }
 
 /**
@@ -483,6 +577,7 @@ function registrationAddress(p: CarrierParty, problems: RequestProblems): NovaPo
     street: text(reg.street?.trim() || reg.address1, `${path}.street`, problems, { required: true, max: 100 }),
     zipCode: text(reg.postalCode, `${path}.zipCode`, problems, { required: true, max: 10 }),
     building: text(reg.building, `${path}.building`, problems, { required: true, requiredMessage: BUILDING_REQUIRED, max: 100 }),
+    apartment: registeredApartment(reg),
     state: text(reg.province, `${path}.state`, problems, { max: 100 }),
   });
 }
@@ -517,12 +612,12 @@ function party(p: CarrierParty, path: "sender" | "recipient", problems: RequestP
   const atDivision = branchId !== null || branch !== "";
   return compact({
     name: text(p.name, `${path}.name`, problems, { required: true, max: 100 }),
-    // Телефон — як є (E.164 після перевірки замовлення). Ліміт 50 — з переліку помилок API.
-    phone: text(p.phone, `${path}.phone`, problems, { required: true, max: 50 }),
+    // Телефон — як є (E.164 після перевірки замовлення). Ліміти телефону й email — чинні з 14 грудня 2026 (forbiddenContent).
+    phone: text(p.phone, `${path}.phone`, problems, { required: true, max: 20 }),
     email: text(p.email, `${path}.email`, problems, {
       required: opts.emailRequired,
       requiredMessage: "email is required for international shipments",
-      max: 255,
+      max: path === "sender" ? 150 : 200,
     }),
     companyName: text(p.company, `${path}.companyName`, problems, { max: 100 }),
     companyTin: text(p.taxId, `${path}.companyTin`, problems, { max: 20 }),
@@ -576,9 +671,12 @@ export interface EuProductIdRule {
 
 const EU_PID_REQUIRED =
   "EU customs (from 1 November 2026) require the product's item number for shipments to EU countries: set the SKU of this product variant in Shopify";
-/** nsPid — номер виробника: застосунок не вигадує його (лише з підтвердження власника «товари виробляємо самі»). */
+/**
+ * nsPid (C128) — «Item number or reference number assigned by the product manufacturer or supplier»: застосунок не вигадує
+ * його (лише з підтвердження власника «товари виробляємо самі»).
+ */
 const EU_NSPID_REQUIRED =
-  "EU customs (from 1 November 2026) require the manufacturer's item number for shipments to EU countries: confirm in Settings → Customs documents that your shop manufactures these products";
+  "EU customs (from 1 November 2026) require the manufacturer's or supplier's item number for shipments to EU countries: confirm in Settings → Customs documents that your shop manufactures these products";
 
 /**
  * Правило ідентифікаторів товару для митниці ЄС — одне джерело для тіла запиту й перевірки «лише справжні дані»
@@ -626,9 +724,8 @@ function buildInvoice(
       madeInCountryCode: text((item.countryOfOrigin ?? "").toUpperCase(), `${path}.madeInCountryCode`, problems, { pattern: /^[A-Z]{2}$/ }),
       producerAndModel: text(item.producerAndModel, `${path}.producerAndModel`, problems, { max: 255 }),
       actualWeight: weights?.[i] ?? 0,
-      // Перелік допустимих measurementCode не документований; "pieces" — значення з офіційного прикладу запиту
-      // (чек-лист «Sender's Registration Address for UA–World Direction»). Кількість у нас — штуки
-      // (коди 210690/630900, що вимагають kg, відхиляються вище — hsCode()).
+      // "pieces" — значення з офіційних прикладів запиту (повний перелік кодів — довідник GET /dictionary/measurements).
+      // Кількість у нас — штуки (коди 210690/630900, що вимагають kg, відхиляються вище — hsCode()).
       measurementCode: "pieces",
       amount: item.quantity,
       cost: moneyNumber(item.unitValue.amount, `${path}.cost`, problems),
@@ -651,17 +748,23 @@ function buildInvoice(
     // exportReasonId не передаємо: зіставлення id → причина не документоване («Possible values: 1»).
     cost: moneyNumber(customs.totalValue.amount, "invoice.cost", problems),
     currency,
-    // Документація: payerFeesCustoms «обов'язковий і дійсний лише для напрямку UA-EU». DAP — мита платить одержувач, DDP — відправник.
-    payerFeesCustoms: toEu ? (customs.incoterm === "DDP" ? "Sender" : "Recipient") : undefined,
+    // Платника вирішує викликач за країною й вартістю (customs-fees.ts); null — «поля не передавати». Рішення не передали —
+    // лише документований напрямок UA-EU за умовою поставки: DAP — мита платить одержувач, DDP — відправник.
+    payerFeesCustoms:
+      customs.dutiesPayer === undefined ? (toEu ? (customs.incoterm === "DDP" ? "Sender" : "Recipient") : undefined) : (customs.dutiesPayer ?? undefined),
     items,
   });
 }
 
-/** IOSS — лише для UA → ЄС і внутрішньої вартості до 150 EUR (документація поля sender.ioss). Інша валюта → не перевірити → не передаємо. */
-function iossApplicable(req: CreateShipmentRequest, toEu: boolean, international: boolean): boolean {
-  const total = req.customs?.totalValue;
-  if (!toEu || !international || !total || total.currency !== "EUR" || !isDecimalString(total.amount)) return false;
-  if (EU_COUNTRY_CODES.has(req.sender.address.countryCode.toUpperCase())) return false;
+/**
+ * IOSS — лише для ввезення до ЄС і внутрішньої вартості до 150 EUR (документація поля sender.ioss). Інша валюта → не перевірити →
+ * не передаємо. Одна умова для накладної й розрахунку вартості: інакше розраховане мито відрізнялося б від фактичного.
+ */
+export function iossApplies(senderCountry: string | null | undefined, recipientCountry: string | null | undefined, total: Money | null | undefined): boolean {
+  const from = (senderCountry ?? "").trim().toUpperCase();
+  const to = (recipientCountry ?? "").trim().toUpperCase();
+  if (from === to || !EU_COUNTRY_CODES.has(to) || EU_COUNTRY_CODES.has(from)) return false;
+  if (!total || total.currency !== "EUR" || !isDecimalString(total.amount)) return false;
   return toMinor(total.amount) <= IOSS_MAX_EUR_MINOR;
 }
 
@@ -719,6 +822,8 @@ export function buildCreateShipmentBody(req: CreateShipmentRequest, settings: No
     if (insurance.some((v) => v <= 0n)) problems.add("parcels.insuranceCost", "declared value must be greater than 0");
   }
   const parcelDescription = describeContents(req.customsItems);
+  // З інвойсом ті самі назви перевіряються як invoice.items[].nameEng; без нього (внутрішнє відправлення) — тут.
+  if (!international) text(parcelDescription, "parcels.parcelDescription", problems);
   const parcels = req.parcels.map((parcel, i): NovaPostParcelBody => {
     const path = `parcels.${i}`;
     if (!Number.isFinite(parcel.actualWeightGrams) || parcel.actualWeightGrams <= 0) problems.add(`${path}.actualWeight`, "parcel weight is required");
@@ -739,7 +844,7 @@ export function buildCreateShipmentBody(req: CreateShipmentRequest, settings: No
   const totalParcelGrams = parcels.reduce((sum, p) => sum + p.actualWeight, 0);
 
   const regionRequired = REGION_REQUIRED_COUNTRIES.has(senderCountry) || REGION_REQUIRED_COUNTRIES.has(recipientCountry);
-  const sender = party(req.sender, "sender", problems, { ioss: iossApplicable(req, toEu, international), emailRequired: international, regionRequired });
+  const sender = party(req.sender, "sender", problems, { ioss: iossApplies(senderCountry, recipientCountry, req.customs?.totalValue), emailRequired: international, regionRequired });
   const recipient = party(req.recipient, "recipient", problems, { ioss: false, emailRequired: international, regionRequired });
   const tenDigitHs = HS_CODE_10_DIGIT_COUNTRIES.has(senderCountry) || HS_CODE_10_DIGIT_COUNTRIES.has(recipientCountry);
   // Митниця ЄС: ввезення з-поза ЄС до країни ЄС. B2C (відправник — компанія) — завжди; C2C — коли причина «Selling».
@@ -996,7 +1101,7 @@ export function convertMoney(value: Money, target: string, fxRates?: ReadonlyArr
 }
 
 export interface QuoteMappingOptions {
-  /** Валюта сум розрахунку (у відповіді API валюти немає) — settings.novaPost.tariffCurrency. */
+  /** Валюта сум, якщо рядок відповіді не має власної (services[].currencyCode), — settings.novaPost.tariffCurrency. */
   tariffCurrency: string;
   incoterm: Incoterm;
   /** Чи передавали інвойс (без нього оцінка мит не має сенсу). */
@@ -1012,15 +1117,22 @@ export interface QuoteMappingOptions {
  * з тим самим тарифом, покупцю не показується.
  * Мита: DDP → senderPayerFeesCustomsCost, DAP → recipientPayerFeesCustomsCost; чи повторюються вони в кожному рядку
  * тарифу — не документовано, тому беремо максимум, а не суму.
+ * Валюта — services[].currencyCode («The service cost is returned in the currency of the shipment's origin country»): інакше
+ * гривні показалися б у валюті з налаштувань. Рядки одного тарифу в різних валютах не додаються — такого тарифу немає.
  */
 export function mapCalculationToQuotes(result: NovaPostCalculationResult | null, opts: QuoteMappingOptions): RateQuote[] {
   const services = Array.isArray(result?.services) ? result.services : [];
-  const groups = new Map<NovaPostDeliveryType, { code: NovaPostDeliveryType; name: string; cost: bigint; hasCost: boolean; duties: bigint | null }>();
+  const groups = new Map<
+    NovaPostDeliveryType,
+    { code: NovaPostDeliveryType; name: string; cost: bigint; hasCost: boolean; duties: bigint | null; currencies: Set<string> }
+  >();
   for (const s of services) {
     if (!isObject(s)) continue;
     const code = typeof s.deliveryTypeName === "string" ? s.deliveryTypeName.trim().toLowerCase() : "";
     if (!isNovaPostDeliveryType(code)) continue;
-    const g = groups.get(code) ?? { code, name: code, cost: 0n, hasCost: false, duties: null };
+    const g = groups.get(code) ?? { code, name: code, cost: 0n, hasCost: false, duties: null, currencies: new Set<string>() };
+    const rowCurrency = trimmed(s.currencyCode);
+    if (/^[A-Z]{3}$/.test(rowCurrency)) g.currencies.add(rowCurrency);
     const cost = amountToMinor(s.cost);
     if (cost !== null) {
       g.cost += cost;
@@ -1033,15 +1145,16 @@ export function mapCalculationToQuotes(result: NovaPostCalculationResult | null,
   const date = typeof result?.scheduledDeliveryDate === "string" ? /^(\d{4}-\d{2}-\d{2})/.exec(result.scheduledDeliveryDate)?.[1] ?? null : null;
   const quotes: RateQuote[] = [];
   for (const g of groups.values()) {
-    if (!g.hasCost) continue;
+    if (!g.hasCost || g.currencies.size > 1) continue;
+    const currency = [...g.currencies][0] ?? opts.tariffCurrency;
     quotes.push({
       serviceCode: g.code,
       serviceName: g.name,
-      price: { amount: fromMinor(g.cost), currency: opts.tariffCurrency },
+      price: { amount: fromMinor(g.cost), currency },
       minDeliveryDays: null,
       maxDeliveryDays: null,
       estimatedDeliveryDate: date,
-      dutiesEstimate: opts.invoiceSent && g.duties !== null ? { amount: fromMinor(g.duties), currency: opts.tariffCurrency } : null,
+      dutiesEstimate: opts.invoiceSent && g.duties !== null ? { amount: fromMinor(g.duties), currency } : null,
     });
   }
   return quotes;

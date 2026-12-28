@@ -153,6 +153,8 @@ export interface WaybillListRow {
   status: ShipmentStatus;
   /** Нормалізований статус відстеження (лише для created; невідоме значення → "unknown"). */
   trackingStatus: string | null;
+  /** Перевізника вже запитували про цю накладну (без статусу → «ще не має даних», а не «ще не перевірявся»). */
+  trackingChecked: boolean;
   category: WaybillCategory;
   waybillNumber: string | null;
   reference: string;
@@ -254,6 +256,7 @@ export async function loadWaybillList(ctx: ServiceContext & { sessionShop?: stri
             mode: shipments.mode,
             status: shipments.status,
             trackingStatus: shipments.trackingStatus,
+            lastTrackedAt: shipments.lastTrackedAt,
             orderStatus: orders.status,
             waybillNumber: shipments.waybillNumber,
             reference: shipments.carrierReference,
@@ -297,6 +300,7 @@ export async function loadWaybillList(ctx: ServiceContext & { sessionShop?: stri
       mode: r.mode,
       status: r.status,
       trackingStatus: r.status !== "created" || r.trackingStatus === null ? null : isKnownTrackingStatus(r.trackingStatus) ? r.trackingStatus : "unknown",
+      trackingChecked: r.lastTrackedAt !== null,
       category,
       waybillNumber: r.waybillNumber,
       reference: r.reference,

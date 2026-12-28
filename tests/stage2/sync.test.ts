@@ -63,6 +63,24 @@ describe("installation and product sync", () => {
     expect((await currentShop(h.db))?.productsSyncedAt).toBeTruthy();
   });
 
+  it("a WHEELIE BAR synced from Shopify gets the material Steel at once (owner's rule); Shopify values are kept", async () => {
+    const bar = gqlProduct(7, { title: "ONE TUNNE WHEELIE BAR" });
+    store.products.set(bar.id, { ...bar, variants: { nodes: [{ ...bar.variants.nodes[0]!, inventoryItem: { ...bar.variants.nodes[0]!.inventoryItem!, measurement: { weight: { unit: "KILOGRAMS", value: 1.8 } } } }] } });
+    expect(await webhook("PRODUCTS_CREATE", { admin_graphql_api_id: bar.id })).toBe("queued");
+    await run();
+    const [v] = await h.db.select().from(productVariants).where(eq(productVariants.sku, "SKU-7"));
+    expect(v).toMatchObject({ material: null, customsOverrides: { material: "Steel" }, weightGrams: 1800 });
+    // Повторна синхронізація перевизначення не змінює.
+    store.products.set(bar.id, { ...store.products.get(bar.id)!, updatedAt: "2026-11-21T10:00:00Z" });
+    expect(await webhook("PRODUCTS_UPDATE", { admin_graphql_api_id: bar.id })).toBe("queued");
+    await run();
+    const [again] = await h.db.select().from(productVariants).where(eq(productVariants.sku, "SKU-7"));
+    expect(again!.customsOverrides).toEqual({ material: "Steel" });
+    // Інші товари — без матеріалу.
+    const [other] = await h.db.select().from(productVariants).where(eq(productVariants.sku, "SKU-1"));
+    expect(other!.customsOverrides).toBeNull();
+  });
+
   it("inventory webhook re-reads the product", async () => {
     store.products.set("gid://shopify/Product/1", gqlProduct(1, {
       updatedAt: "2026-11-21T10:00:00Z",

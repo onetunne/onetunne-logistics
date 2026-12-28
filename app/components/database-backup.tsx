@@ -123,9 +123,6 @@ function DownloadSection({ state, onDownloaded }: { state: BackupPageState | nul
             : t("backup.never")}
         </Text>
       ) : null}
-      {state?.stale ? (
-        <Banner tone="warning">{state.lastDownloadAt ? t("backup.remind.stale", { days: state.remindAfterDays }) : t("backup.remind.never")}</Banner>
-      ) : null}
       <div>
         <Button variant="primary" loading={pending} onClick={() => void download()}>
           {t("backup.download.button")}

@@ -12,12 +12,13 @@
  *   зняв «Лише порожні»;
  * - перевірка кількості: якщо між переглядом і підтвердженням список змінився (expected ≠ знайдено), нічого не записано;
  * - одна транзакція (FOR UPDATE варіантів у порядку id), журнал на кожен варіант (`product.customs_updated`, via
- *   bulk_material), після коміту — повторна перевірка замовлень із цими товарами.
+ *   bulk_material). Замовлення повторно не перевіряються: матеріал не є входом перевірки даних (validation/products.ts),
+ *   накладна читає його в момент створення (shipments/real-data.ts).
  */
 import { asc, eq } from "drizzle-orm";
 import { products, productVariants } from "~/db/schema";
 import { ForbiddenError, requirePermission } from "~/domain/permissions";
-import { revalidateOrdersAfterVariantEdit, writeVariantOverridesInTx } from "~/modules/orders/workflow.server";
+import { writeVariantOverridesInTx } from "~/modules/orders/workflow.server";
 import type { ServiceContext } from "~/server/types";
 import { customsOverridesInputSchema, effectiveVariant, readOverrides } from "./customs-overrides";
 import { variantListWhere } from "./repository.server";
@@ -35,7 +36,7 @@ export interface BulkMaterialInput {
 }
 
 export type BulkMaterialOutcome =
-  | { ok: true; updated: number; skipped: number; revalidated: number }
+  | { ok: true; updated: number; skipped: number }
   | { ok: false; reason: "query_required" | "invalid_material" | "count_changed" | "too_many" | "nothing_found"; found?: number };
 
 /** Масову зміну робить лише власник (роль owner + orders.edit): це зміна митних даних багатьох товарів одразу. */
@@ -76,7 +77,6 @@ export async function setMaterialForVariants(ctx: ServiceContext, input: BulkMat
     if (rows.length > BULK_MATERIAL_MAX_VARIANTS) return { kind: "too_many" as const, found: rows.length };
     if (rows.length === 0) return { kind: "nothing_found" as const, found: 0 };
     if (rows.length !== input.expected) return { kind: "count_changed" as const, found: rows.length };
-    const orderIds = new Set<string>();
     let updated = 0;
     let skipped = 0;
     for (const row of rows) {
@@ -86,12 +86,11 @@ export async function setMaterialForVariants(ctx: ServiceContext, input: BulkMat
         continue;
       }
       const overrides = { ...readOverrides(row.customsOverrides), material };
-      for (const id of await writeVariantOverridesInTx(tx, ctx, row.id, overrides, { fields: ["material"], via: "bulk_material" })) orderIds.add(id);
+      await writeVariantOverridesInTx(tx, ctx, row.id, overrides, { fields: ["material"], via: "bulk_material" });
       updated += 1;
     }
-    return { kind: "done" as const, updated, skipped, orderIds: [...orderIds] };
+    return { kind: "done" as const, updated, skipped };
   });
   if (result.kind !== "done") return { ok: false, reason: result.kind, found: result.found };
-  const revalidated = result.orderIds.length > 0 ? await revalidateOrdersAfterVariantEdit(ctx, result.orderIds) : 0;
-  return { ok: true, updated: result.updated, skipped: result.skipped, revalidated };
+  return { ok: true, updated: result.updated, skipped: result.skipped };
 }

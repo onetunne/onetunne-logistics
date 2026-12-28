@@ -1,3 +1,4 @@
+import { splitStreetAndBuilding } from "~/modules/customs/address-parts";
 import { extractPostalFromCity } from "./city-postal";
 import { checkPostalRegion } from "./postal-region";
 import { countryHasNoPostalCodes, matchesPostalPattern, normalizePostalCode } from "./postal";
@@ -38,6 +39,7 @@ export const ADDRESS_FIELD_LIMITS = { address1: 100, address2: 100, city: 100, p
 /**
  * Країни, де адреси без номера будинку звичні (назви будівель, сільські адреси), —
  * попередження ADDRESS_NO_HOUSE_NUMBER не показується. Плюс країни без поштових індексів (AE, HK тощо).
+ * Назву будинку чи номер перевізник однаково вимагає — тому ADDRESS_BUILDING_UNCLEAR у цих країнах лишається (крім AE, HK).
  */
 const HOUSE_NUMBER_OPTIONAL = new Set(["IE"]);
 
@@ -79,11 +81,16 @@ function validateNameAndLines(shipping: AddressInput): ValidationIssue[] {
   return issues;
 }
 
+/**
+ * Номера немає зовсім або його не відрізнити від квартири. Те саме розділення, що й для накладної (customs/address-parts.ts):
+ * інакше перевірка казала б «усе гаразд», а перевізник відмовляв. Лише попередження — статус замовлення не змінюється.
+ */
 function validateHouseNumber(shipping: AddressInput, country: string, rule: CountryRule): ValidationIssue[] {
   if (isBlank(shipping.address1)) return []; // порожню адресу вже повідомлено
-  if (HOUSE_NUMBER_OPTIONAL.has(country) || countryHasNoPostalCodes(rule)) return [];
+  if (countryHasNoPostalCodes(rule)) return [];
   const hasDigit = /\d/.test(shipping.address1 ?? "") || /\d/.test(shipping.address2 ?? "");
-  return hasDigit ? [] : [issue("ADDRESS_NO_HOUSE_NUMBER", "shipping.address1", {}, "warning")];
+  if (!hasDigit && !HOUSE_NUMBER_OPTIONAL.has(country)) return [issue("ADDRESS_NO_HOUSE_NUMBER", "shipping.address1", {}, "warning")];
+  return splitStreetAndBuilding(shipping.address1, country) ? [] : [issue("ADDRESS_BUILDING_UNCLEAR", "shipping.address1", {}, "warning")];
 }
 
 /** Регіон: відомий код країни; назва регіону → пропозиція коду (без автозаміни). */

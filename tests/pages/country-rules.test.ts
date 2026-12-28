@@ -1,11 +1,14 @@
 import { createElement as h } from "react";
 import { renderToString } from "react-dom/server";
+import { eq } from "drizzle-orm";
 import { Outlet, StaticRouterProvider, createStaticHandler, createStaticRouter } from "react-router";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShellData } from "~/components/shell-types";
-import { makeActor, type Actor } from "~/domain/permissions";
+import { countryRules, countryRulesHistory } from "~/db/schema";
+import { makeActor, SYSTEM_ACTOR, type Actor } from "~/domain/permissions";
 import { DICTIONARIES } from "~/i18n";
-import { getCountryRule } from "~/modules/country-rules/country-rules.server";
+import { confirmDefaultCountryRules, getCountryRule } from "~/modules/country-rules/country-rules.server";
+import { PREVIOUS_DEFAULT_RULES } from "~/modules/validation/default-country-rules";
 import type { RequestContext } from "~/server/types";
 import { OWNER, STAFF, createTestEnv, type TestEnv } from "../helpers";
 
@@ -169,7 +172,7 @@ describe("country rules action", () => {
     setContext(STAFF);
     expect(await act({ intent: "update", ...(await formFor("PL", { dutyPayer: "customer" })) })).toMatchObject({ ok: false, error: "error.forbidden" });
     expect(await act({ intent: "reset", ...(await formFor("PL")) })).toMatchObject({ ok: false, error: "error.forbidden" });
-    expect(await act({ intent: "add", ...(await formFor("PL")), countryCode: "IS" })).toMatchObject({ ok: false, error: "error.forbidden" });
+    expect(await act({ intent: "add", ...(await formFor("PL")), countryCode: "NZ" })).toMatchObject({ ok: false, error: "error.forbidden" });
     expect((await getCountryRule(env.handle.db, "PL"))?.dutyPayer).toBe("unknown");
   });
 
@@ -209,17 +212,17 @@ describe("country rules action", () => {
     const added = await act({
       intent: "add",
       ...(await formFor("DK")),
-      countryCode: "is",
+      countryCode: "nz",
       nameUk: "",
       nameEn: "",
     });
-    expect(added).toMatchObject({ ok: true, message: "countryRules.result.added", countryCode: "IS" });
-    expect((await load("?country=IS")).selected).toMatchObject({ hasDefault: false, changed: true, nameEn: "Iceland" });
-    expect(await act({ intent: "add", ...(await formFor("DK")), countryCode: "IS" })).toMatchObject({
+    expect(added).toMatchObject({ ok: true, message: "countryRules.result.added", countryCode: "NZ" });
+    expect((await load("?country=NZ")).selected).toMatchObject({ hasDefault: false, changed: true, nameEn: "New Zealand" });
+    expect(await act({ intent: "add", ...(await formFor("DK")), countryCode: "NZ" })).toMatchObject({
       ok: false,
       fieldErrors: { countryCode: "countryRules.error.codeExists" },
     });
-    expect(await act({ intent: "reset", ...(await formFor("IS")) })).toMatchObject({ ok: false, error: "countryRules.error.noDefault" });
+    expect(await act({ intent: "reset", ...(await formFor("NZ")) })).toMatchObject({ ok: false, error: "countryRules.error.noDefault" });
   });
 
   it("testPostal: owner tests an unsaved pattern; staff always uses the saved one", async () => {
@@ -250,6 +253,13 @@ describe("country rules page render", () => {
     const html = await render("/demo/country-rules?country=NL");
     expect(html).toContain(esc(uk("countryRules.verify.title")));
     expect(html).toContain(esc(uk("countryRules.verify.rule")));
+    // Ще не звірене правило нічого не блокує — без жовтих позначок; порожні поля самі кажуть, що вони необов'язкові.
+    expect(html).not.toMatch(/ot-(?:badge|banner)--warning/);
+    for (const field of ["postalCodePattern", "postalCodeExample", "notes", "name"]) {
+      expect(uk(`countryRules.field.${field}Help`)).toMatch(/^Необов’язково/);
+      expect(html).toContain(esc(uk(`countryRules.field.${field}Help`)));
+    }
+    expect(html).toContain(esc(uk("countryRules.field.dutyPayerHelp")));
     expect(html).toContain('name="postalCodePattern"');
     expect(html).toContain('value="update"');
     expect(html).toContain(esc(uk("countryRules.test.title")));
@@ -291,6 +301,38 @@ describe("country rules page render", () => {
     expect(html).toContain(esc(uk("countryRules.reset.button")));
     expect(html).toContain(esc(uk("countryRules.history.source.update")));
     expect(html).not.toContain(esc(uk("countryRules.verify.rule")));
+  });
+
+  it("after the automatic check: the mark is gone, only rules changed by people are «changed», the history says who did it", async () => {
+    const db = env.handle.db;
+    // Ірландія з попереднім типовим правилом — як у базі, створеній до його виправлення.
+    await db.update(countryRules).set(PREVIOUS_DEFAULT_RULES.IE![0]!).where(eq(countryRules.countryCode, "IE"));
+    const { upgraded } = await confirmDefaultCountryRules(env.ctx(SYSTEM_ACTOR), { dutyPayer: (code) => (code === "DE" ? "company" : null) });
+    expect(upgraded).toEqual(["IE"]);
+    const byPeople = new Set(
+      (await db.select({ code: countryRulesHistory.countryCode }).from(countryRulesHistory).where(eq(countryRulesHistory.changedBy, OWNER.id))).map((r) => r.code),
+    );
+
+    const { rules } = await load();
+    expect(rules.filter((r) => r.needsVerification && !byPeople.has(r.countryCode))).toEqual([]);
+    const changed = (await load("?changed=1")).rules.map((r) => r.countryCode);
+    expect(changed.length).toBeGreaterThan(0);
+    expect(changed.filter((code) => !byPeople.has(code))).toEqual([]);
+
+    const card = async (code: string) => {
+      const html = await render(`/demo/country-rules?country=${code}`);
+      const start = html.indexOf('<section id="rule"');
+      return html.slice(start, html.indexOf("</section>", start));
+    };
+    const de = await card("DE");
+    expect(rules.find((r) => r.countryCode === "DE")).toMatchObject({ dutyPayer: "company", changed: false });
+    expect(de).toContain(esc(uk("countryRules.badge.default")));
+    expect(de).not.toContain(esc(uk("countryRules.badge.verify")));
+    expect(de).not.toContain('value="verify"');
+    expect(de).toContain(esc(uk("countryRules.history.auto.verify")));
+    expect(await card("IE")).toContain(esc(uk("countryRules.history.auto.update")));
+    // Позначку людини застосунок собі не приписує.
+    expect(await card("LT")).not.toContain(esc(uk("countryRules.history.auto.verify")));
   });
 
   it("staff: read-only (no edit/add/reset forms), tester still available", async () => {

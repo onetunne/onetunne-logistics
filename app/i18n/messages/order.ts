@@ -145,6 +145,35 @@ const messages: MessageModule = {
       "Після підтвердження накладну можна буде створити повторно. Якщо вона насправді існує — виникне дублікат.",
     "order.waybill.notCreated.confirm": "Так, накладну не створено",
     "order.waybill.none": "Накладної ще немає.",
+    // --- Накладна, зроблена поза застосунком (захист від другої) ---
+    "order.external.exists.title": "Уже є накладна, створена поза застосунком",
+    "order.external.exists.body":
+      "Нову накладну застосунок не створить, щоб товар не поїхав двічі. Прив’яжіть її номер — далі застосунок сам стежитиме за посилкою.",
+    "order.external.possible.title": "У кабінеті Nova Post є схожа накладна",
+    "order.external.possible.body":
+      "Можливо, вона для цього замовлення. Перевірте її в кабінеті Nova Post і, якщо так, прив’яжіть номер. Доти нову накладну застосунок не створить.",
+    "order.external.second.title": "Є ще одна накладна, створена поза застосунком",
+    "order.external.second.body":
+      "Вона для цього замовлення або схожа на нього, тож товар може поїхати двічі. Перевірте її в кабінеті Nova Post і зайву видаліть.",
+    "order.external.linkLater": "Прив’язати номер можна після перевірки даних — у статусі «Очікує перевірки».",
+    "order.external.linkPermission": "Прив’язати номер може користувач із правом керувати накладними.",
+    "order.external.linkedBefore": "Цей номер уже прив’язували й зняли — вдруге прив’язати не можна. Якщо накладна зайва, видаліть її в кабінеті Nova Post.",
+    "order.external.ownerOnly": "Дозволити ще одну накладну може лише власник.",
+    "order.external.allow.title.exists": "Потрібна ще одна накладна",
+    "order.external.allow.title.possible": "Ця накладна не для цього замовлення",
+    "order.external.allow.title.second": "Потрібні обидві накладні",
+    "order.external.allow.reason": "Причина",
+    "order.external.allow.help": "Щонайменше 5 символів. Дозвіл діє на одну нову накладну й лише для показаних номерів. Рішення збережеться в історії замовлення.",
+    "order.external.allow.submit.exists": "Дозволити ще одну накладну",
+    "order.external.allow.submit.possible": "Дозволити нову накладну",
+    "order.external.allow.submit.second": "Так, потрібні обидві",
+    "order.external.checked.title": "Кабінет Nova Post можна перевірити самому",
+    "order.external.checked.body":
+      "Якщо повторна спроба за кілька хвилин не допоможе, відкрийте кабінет і пошукайте накладну для цього замовлення. Немає — підтвердьте це, і протягом 30 хвилин накладну можна буде створити.",
+    "order.external.checked.reason": "Що ви перевірили",
+    "order.external.checked.submit": "Накладної в кабінеті немає",
+    "order.external.reissueManual":
+      "Цей номер прив’язано до замовлення вручну, тому в Nova Post застосунок його не скасовує, і стара накладна лишилася б чинною. Видаліть її в кабінеті Nova Post або натисніть «Скасувати й виправити дані»: після цього ще одну накладну може дозволити власник.",
     "order.preflight.title": "Перевірка перед створенням накладної",
     "order.preflight.ready": "Усе готово до створення накладної.",
     "order.preflight.readyLiveOff": "Дані готові. Реальне створення накладних {carrier} ще вимкнено (потрібен дозвіл власника).",
@@ -156,6 +185,8 @@ const messages: MessageModule = {
     "order.preflight.check.status.fail": "Статус замовлення: {status}",
     "order.preflight.check.shopify": "Збігається з Shopify",
     "order.preflight.check.shopify.fail": "Shopify змінив позиції або вже виконав замовлення",
+    "order.preflight.check.external": "Іншої накладної для цього замовлення застосунок не бачить",
+    "order.preflight.check.external.fail": "Є інша накладна для цього замовлення (або схожа на нього): {numbers}",
     "order.preflight.check.shipper": "Дані відправника заповнено",
     "order.preflight.check.shipper.fail": "Не заповнено дані відправника: {fields}",
     "order.preflight.check.division": "Відділення відправлення вибрано з довідника",
@@ -172,6 +203,7 @@ const messages: MessageModule = {
     "order.preflight.sender": "Відділення відправлення",
     "order.preflight.senderText": "{branch} (текстом — перевізник не розпізнає)",
     "order.preflight.recipient": "Куди",
+    "order.preflight.building": "Будинок і квартира",
     "order.preflight.parcel": "Посилка",
     "order.preflight.parcelDims": "{length} × {width} × {height} см",
     "order.preflight.parcelNoDims": "габарити невідомі",
@@ -183,6 +215,25 @@ const messages: MessageModule = {
     "order.preflight.customsValue": "{incoterm} · {items} поз. · {total}",
     "order.preflight.missingHs": "без HS-коду: {count}",
     "order.preflight.euNoSku": "без артикула (SKU): {count} — митниці ЄС передається номер варіанта Shopify",
+    "order.preflight.payer": "Хто платить мито",
+    "order.preflight.payer.dap_configured": "Одержувач — так задано в налаштуваннях (DAP)",
+    "order.preflight.payer.sender_allowed": "Ви (відправник) — Nova Post це дозволяє",
+    "order.preflight.payer.sender_not_allowed": "Одержувач — для цієї країни Nova Post не дозволяє платити відправнику",
+    "order.preflight.payer.over_limit": "Одержувач — вартість вища за {limit}: понад цю межу Nova Post не дозволяє платити відправнику",
+    "order.preflight.payer.limit_not_checked": "Ви (відправник) — Nova Post це дозволяє, але межу вартості не перевірено",
+    "order.preflight.payer.not_confirmed": "Ви (відправник), як у налаштуваннях — Nova Post цього ще не підтвердила",
+    "order.preflight.payer.not_confirmed.notSent": "Не підтверджено Nova Post — мито може сплатити одержувач",
+    "order.preflight.notices": "Зверніть увагу (створенню не заважає)",
+    "order.preflight.notice.dutiesByRecipient":
+      "У налаштуваннях мито платите ви, але для цього відправлення Nova Post цього не дозволяє. У накладній та інвойсі буде DAP: мито сплатить одержувач. Попередьте покупця.",
+    "order.preflight.notice.dutiesLimitNotChecked":
+      "Не вдалося порівняти вартість посилки з межею Nova Post: немає курсу валюти або самої межі. Якщо вартість вища, мито за правилами Nova Post платить одержувач.",
+    "order.preflight.notice.dutiesNotConfirmed":
+      "Nova Post ще не підтвердила, що для цієї країни мито може платити відправник. У накладній платником буде вказано вас.",
+    "order.preflight.notice.dutiesPayerNotSent":
+      "Накладна буде з умовами з ваших налаштувань, але Nova Post ще не підтвердила, що для цієї країни мито може платити відправник, тому платника мита в ній не вказуємо. Уточніть у менеджера Nova Post, перш ніж щось обіцяти покупцеві.",
+    "order.preflight.notice.contractMissing":
+      "Не вказано номер договору Nova Post. Без нього доставку буде оформлено з оплатою готівкою, а не за договором. Поле — у «Налаштування → Nova Poshta та перевізники».",
     "order.waybill.create.test": "Створити тестову накладну",
     "order.waybill.create.live": "Створити накладну",
     "order.waybill.create.testHelp":
@@ -215,6 +266,7 @@ const messages: MessageModule = {
     "order.waybill.shipperField.address1": "адреса",
 
     // Службові коди в повідомленнях накладної (lastError / подія)
+    "order.code.cabinet_checked": "власник сам переглянув кабінет Nova Post — накладної там немає",
     "order.code.confirmed_not_created": "перевізник підтвердив, що накладну не створено",
     "order.code.confirmed_not_created_manually": "менеджер підтвердив, що накладну не створено",
     "order.code.manual_link_removed": "ручну прив’язку знято",
@@ -282,7 +334,9 @@ const messages: MessageModule = {
     "order.event.cancelled": "Накладну скасовано",
     "order.event.late_carrier_result": "Пізня відповідь перевізника — потрібен ручний розгляд",
     "order.event.found_cancelled": "Звірка: накладна у перевізника скасована",
+    "order.event.external_waybill_found": "Знайдено ще одну накладну, створену поза застосунком, — товар може поїхати двічі",
     "order.event.other": "Подія накладної: {type}",
+    "field.waybill.external": "Дозвіл на ще одну накладну (є інша)",
   },
   en: {
     // --- Header and actions ---
@@ -420,6 +474,35 @@ const messages: MessageModule = {
       "After confirming, the waybill can be created again. If it actually exists, a duplicate will be created.",
     "order.waybill.notCreated.confirm": "Yes, not created",
     "order.waybill.none": "No waybill yet.",
+    // --- Waybill made outside the app (protection from a second one) ---
+    "order.external.exists.title": "There is already a waybill made outside the app",
+    "order.external.exists.body":
+      "The app will not create a new one, so the parcel is not sent twice. Link its number, and the app will track the parcel from now on.",
+    "order.external.possible.title": "The Nova Post account has a similar waybill",
+    "order.external.possible.body":
+      "It may be for this order. Check it in the Nova Post account and, if it is, link the number. Until then the app will not create a new waybill.",
+    "order.external.second.title": "There is one more waybill made outside the app",
+    "order.external.second.body":
+      "It is for this order or looks like it, so the parcel may be sent twice. Check it in the Nova Post account and delete the extra one.",
+    "order.external.linkLater": "The number can be linked after the data check, in the “Awaiting review” status.",
+    "order.external.linkPermission": "The number can be linked by a user who is allowed to manage waybills.",
+    "order.external.linkedBefore": "This number was linked before and removed, so it cannot be linked again. If the waybill is not needed, delete it in the Nova Post account.",
+    "order.external.ownerOnly": "Only the owner can allow one more waybill.",
+    "order.external.allow.title.exists": "One more waybill is needed",
+    "order.external.allow.title.possible": "This waybill is not for this order",
+    "order.external.allow.title.second": "Both waybills are needed",
+    "order.external.allow.reason": "Reason",
+    "order.external.allow.help": "At least 5 characters. The permission covers one new waybill and only the numbers shown. The decision is kept in the order history.",
+    "order.external.allow.submit.exists": "Allow one more waybill",
+    "order.external.allow.submit.possible": "Allow a new waybill",
+    "order.external.allow.submit.second": "Yes, both are needed",
+    "order.external.checked.title": "You can check the Nova Post account yourself",
+    "order.external.checked.body":
+      "If trying again in a few minutes does not help, open the account and look for a waybill of this order. If there is none, confirm it, and the waybill can be created within 30 minutes.",
+    "order.external.checked.reason": "What you checked",
+    "order.external.checked.submit": "There is no waybill in the account",
+    "order.external.reissueManual":
+      "This number was linked to the order by hand, so the app does not cancel it at Nova Post, and the old waybill would stay valid. Delete it in the Nova Post account or press “Cancel and correct data”: after that the owner can allow one more waybill.",
     "order.preflight.title": "Pre-creation check",
     "order.preflight.ready": "Everything is ready to create the waybill.",
     "order.preflight.readyLiveOff": "The data is ready. Real {carrier} waybills are still switched off (owner permission needed).",
@@ -431,6 +514,8 @@ const messages: MessageModule = {
     "order.preflight.check.status.fail": "Order status: {status}",
     "order.preflight.check.shopify": "Matches Shopify",
     "order.preflight.check.shopify.fail": "Shopify changed the items or has already fulfilled the order",
+    "order.preflight.check.external": "The app sees no other waybill for this order",
+    "order.preflight.check.external.fail": "There is another waybill for this order (or one that looks like it): {numbers}",
     "order.preflight.check.shipper": "Sender details are complete",
     "order.preflight.check.shipper.fail": "Missing sender details: {fields}",
     "order.preflight.check.division": "Drop-off branch chosen from the directory",
@@ -447,6 +532,7 @@ const messages: MessageModule = {
     "order.preflight.sender": "Drop-off branch",
     "order.preflight.senderText": "{branch} (as text — the carrier will not recognise it)",
     "order.preflight.recipient": "Destination",
+    "order.preflight.building": "House and flat",
     "order.preflight.parcel": "Parcel",
     "order.preflight.parcelDims": "{length} × {width} × {height} cm",
     "order.preflight.parcelNoDims": "dimensions unknown",
@@ -458,6 +544,25 @@ const messages: MessageModule = {
     "order.preflight.customsValue": "{incoterm} · {items} items · {total}",
     "order.preflight.missingHs": "without HS code: {count}",
     "order.preflight.euNoSku": "no SKU: {count} — the Shopify variant number is sent to EU customs",
+    "order.preflight.payer": "Who pays customs",
+    "order.preflight.payer.dap_configured": "The recipient — as set in the settings (DAP)",
+    "order.preflight.payer.sender_allowed": "You (the sender) — Nova Post allows it",
+    "order.preflight.payer.sender_not_allowed": "The recipient — Nova Post does not allow the sender to pay for this country",
+    "order.preflight.payer.over_limit": "The recipient — the value is above {limit}, and above this limit Nova Post does not allow the sender to pay",
+    "order.preflight.payer.limit_not_checked": "You (the sender) — Nova Post allows it, but the value limit was not checked",
+    "order.preflight.payer.not_confirmed": "You (the sender), as in the settings — not confirmed by Nova Post yet",
+    "order.preflight.payer.not_confirmed.notSent": "Not confirmed by Nova Post — the recipient may have to pay",
+    "order.preflight.notices": "Please note (this does not stop the waybill)",
+    "order.preflight.notice.dutiesByRecipient":
+      "Your settings say you pay customs, but Nova Post does not allow it for this shipment. The waybill and the invoice will say DAP: the recipient pays customs. Let the customer know.",
+    "order.preflight.notice.dutiesLimitNotChecked":
+      "The parcel value could not be compared with the Nova Post limit: the exchange rate or the limit itself is missing. If the value is higher, Nova Post rules say the recipient pays customs.",
+    "order.preflight.notice.dutiesNotConfirmed":
+      "Nova Post has not confirmed yet that the sender can pay customs for this country. The waybill will name you as the payer.",
+    "order.preflight.notice.dutiesPayerNotSent":
+      "The waybill will follow your delivery terms, but Nova Post has not confirmed yet that the sender can pay customs for this country, so it will not name a customs payer. Ask your Nova Post manager before you promise anything to the customer.",
+    "order.preflight.notice.contractMissing":
+      "The Nova Post contract number is missing. Without it, delivery will be paid in cash and not under the contract. The field is in Settings → Nova Poshta & carriers.",
     "order.waybill.create.test": "Create test waybill",
     "order.waybill.create.live": "Create waybill",
     "order.waybill.create.testHelp":
@@ -490,6 +595,7 @@ const messages: MessageModule = {
     "order.waybill.shipperField.address1": "address",
 
     // Service codes in waybill messages (lastError / event)
+    "order.code.cabinet_checked": "the owner looked into the Nova Post account — there is no waybill there",
     "order.code.confirmed_not_created": "the carrier confirmed that the waybill was not created",
     "order.code.confirmed_not_created_manually": "a manager confirmed that the waybill was not created",
     "order.code.manual_link_removed": "manual link removed",
@@ -557,7 +663,9 @@ const messages: MessageModule = {
     "order.event.confirmed_not_created_manually": "Manager confirmed: waybill not created",
     "order.event.manual_review_required": "Manual review required",
     "order.event.cancelled": "Waybill cancelled",
+    "order.event.external_waybill_found": "One more waybill made outside the app was found — the parcel may be sent twice",
     "order.event.other": "Waybill event: {type}",
+    "field.waybill.external": "Permission for one more waybill (there is another)",
   },
 };
 

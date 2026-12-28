@@ -1,4 +1,5 @@
 import { isOrderStatus } from "~/domain/order-status";
+import { documentStatusOf } from "~/integrations/carriers/document-status";
 import { countryName, formatMonthYear } from "~/lib/format";
 import { hasKey, type TFunction, type TranslateParams } from "./index";
 import type { Locale } from "./types";
@@ -46,6 +47,9 @@ export function localizeParams(
   const out: TranslateParams = { ...params };
   if (typeof out.status === "string" && isOrderStatus(out.status)) out.status = t(`status.${out.status}`);
   if (typeof out.message === "string") out.message = localizeCode(out.message, t);
+  // Стан документа накладної («doc:Returned») замість числового коду руху — словами.
+  const document = typeof out.code === "string" ? documentStatusOf(out.code) : null;
+  if (document) out.code = t(`tracking.document.${document}`);
   for (const key of COUNTRY_PARAMS) {
     const value = out[key];
     if (typeof value === "string") out[key] = localizeCountry(value, locale);

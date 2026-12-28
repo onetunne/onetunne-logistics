@@ -52,10 +52,11 @@ import {
   type TrackingStatus,
 } from "~/integrations/carriers/types";
 import { recordTrackingPollOutcome, type TrackingPollOutcome } from "./poll-health.server";
+import { restoreTrackingSource, saveTrackingSource } from "./source-state.server";
 import type { ServiceContext } from "~/server/types";
 
-/** Тайм-аут ОДНОГО виклику перевізника (частини до TRACKING_CHUNK_SIZE номерів). */
-export const TRACKING_TIMEOUT_MS = 30_000;
+/** Тайм-аут ОДНОГО виклику перевізника (частини до TRACKING_CHUNK_SIZE номерів; перший виклик може обійти кілька методів). */
+export const TRACKING_TIMEOUT_MS = 60_000;
 /** Не опитувати одне відправлення частіше (ручне оновлення — без обмеження). */
 export const MIN_POLL_AGE_MS = 15 * 60 * 1000;
 export const POLL_BATCH_LIMIT = 200;
@@ -68,6 +69,12 @@ export const TRACKING_CHUNK_SIZE = 20;
 export const POLL_DEADLINE_MS = 4 * 60 * 1000;
 /** Детальних запитів одного номера (getTrackingDetails) щонайбільше за одне опитування. */
 export const TRACKING_DETAILS_LIMIT = 20;
+/** Накладна, молодша за це, може ще не з'явитися у відстеженні перевізника. */
+export const UNKNOWN_NUMBER_GRACE_MS = 24 * 60 * 60 * 1000;
+/** Стільки давніх невідомих накладних (і жодної відомої) — уже не випадковість, а збій надходження даних. */
+export const UNKNOWN_NUMBERS_MIN = 2;
+/** Дати запасних методів можуть бути без зони: у межах цієї різниці знімок не вважається старішим за відомий статус. */
+const FALLBACK_CLOCK_SLACK_MS = 3 * 60 * 60 * 1000;
 
 /** Статуси, з яких відправлення більше не опитується. */
 export const FINAL_TRACKING_STATUSES: readonly TrackingStatus[] = ["delivered", "returned", "cancelled"];
@@ -299,6 +306,23 @@ export interface ApplyTrackingResult {
   orderStatus: OrderStatus;
 }
 
+/**
+ * Знімок запасного методу, який НЕ можна застосувати поверх уже відомого руху посилки: лише стан документа (без ознаки
+ * повернення / утилізації) або статус, старіший за останню відому подію. Знімок основного методу (без source)
+ * застосовується завжди.
+ */
+export function isStaleFallback(
+  shipment: Pick<ShipmentRow, "handedOverAt" | "trackingStatus">,
+  snapshot: Pick<TrackingSnapshot, "source" | "basis" | "marker" | "statusAt">,
+  lastEventAt: Date | null,
+): boolean {
+  if (!snapshot.source) return false;
+  const moving = shipment.handedOverAt !== null || (shipment.trackingStatus !== null && shipment.trackingStatus !== "created" && shipment.trackingStatus !== "unknown");
+  if (!moving) return false;
+  if (snapshot.basis === "document") return !isTrackingMarker(snapshot.marker);
+  return Boolean(snapshot.statusAt && lastEventAt && snapshot.statusAt.getTime() < lastEventAt.getTime() - FALLBACK_CLOCK_SLACK_MS);
+}
+
 /** Остання причина недоставки знімка (деталі одного номера) — текст перевізника без персональних даних, ≤ 200. */
 function latestUndeliveryReason(snapshot: TrackingSnapshot): string | null {
   const reasons = (snapshot.undeliveryReasons ?? []).filter((r) => r.reason);
@@ -325,6 +349,15 @@ export async function applyTrackingSnapshot(
     const now = ctx.now();
     const active = and(eq(shipments.id, shipmentId), eq(shipments.status, "created"));
 
+    // Остання відома подія — ДО запису подій цього знімка (лише для запасного методу).
+    const [lastEvent] = snapshot.source
+      ? await tx
+          .select({ at: shipmentTrackingEvents.occurredAt })
+          .from(shipmentTrackingEvents)
+          .where(eq(shipmentTrackingEvents.shipmentId, shipmentId))
+          .orderBy(desc(shipmentTrackingEvents.occurredAt))
+          .limit(1)
+      : [];
     if (snapshot.events.length > 0) {
       await tx
         .insert(shipmentTrackingEvents)
@@ -340,7 +373,7 @@ export async function applyTrackingSnapshot(
         )
         .onConflictDoNothing();
     }
-    if (shipment.deliveredAt || shipment.returnedAt) {
+    if (shipment.deliveredAt || shipment.returnedAt || isStaleFallback(shipment, snapshot, lastEvent?.at ?? null)) {
       await tx.update(shipments).set({ lastTrackedAt: now }).where(active);
       return null;
     }
@@ -382,7 +415,8 @@ export async function applyTrackingSnapshot(
         trackingStatus: status,
         carrierStatusCode: snapshot.carrierStatusCode,
         carrierStatusText: snapshot.carrierStatusText ? snapshot.carrierStatusText.slice(0, 200) : null,
-        carrierStatusAt: snapshot.statusAt,
+        // Рух без дати: час, коли цей статус побачили вперше (інакше «без змін N днів» рахувалося б від передачі).
+        carrierStatusAt: snapshot.statusAt ?? (snapshot.basis === "document" ? null : changed ? now : (shipment.carrierStatusAt ?? now)),
         lastTrackedAt: now,
         handedOverAt: handover,
         deliveredAt,
@@ -672,6 +706,8 @@ export interface PollSummary {
   details: number;
   /** Посилок, чиє зворотне відправлення в цьому опитуванні видано відправнику (посилка повернулась). */
   returned: number;
+  /** Накладних, яких не знає жоден метод перевізника. */
+  notFound: number;
 }
 
 interface TrackOptions {
@@ -699,7 +735,7 @@ interface TrackTarget {
 }
 
 async function trackShipments(ctx: ServiceContext, rows: ShipmentRow[], opts: TrackOptions = {}): Promise<PollSummary> {
-  const summary: PollSummary = { checked: 0, updated: 0, handedOver: 0, failedCarriers: [], failed: 0, details: 0, returned: 0 };
+  const summary: PollSummary = { checked: 0, updated: 0, handedOver: 0, failedCarriers: [], failed: 0, details: 0, returned: 0, notFound: 0 };
   const byCarrier = new Map<string, ShipmentRow[]>();
   for (const r of rows) byCarrier.set(r.carrierCode, [...(byCarrier.get(r.carrierCode) ?? []), r]);
   const pastDeadline = () => opts.deadlineAt !== undefined && Date.now() > opts.deadlineAt;
@@ -714,6 +750,9 @@ async function trackShipments(ctx: ServiceContext, rows: ShipmentRow[], opts: Tr
     for (const s of list) if (s.returnWaybillNumber && !s.returnedAt && !s.deliveredAt) add(s.returnWaybillNumber, { shipment: s, role: "return" });
     const numbers = [...targets.keys()];
     const outcome: TrackingPollOutcome = { chunks: 0, failedChunks: 0, failedShipments: 0, errorKinds: [] };
+    const seen = { answered: 0, known: 0, unknownOld: 0 };
+    const oldBefore = ctx.now().getTime() - UNKNOWN_NUMBER_GRACE_MS;
+    await restoreTrackingSource(ctx, adapter);
     for (let i = 0; i < numbers.length; i += TRACKING_CHUNK_SIZE) {
       if (pastDeadline()) {
         logger.warn("tracking.poll_deadline", { carrier: code, remaining: numbers.length - i });
@@ -736,6 +775,7 @@ async function trackShipments(ctx: ServiceContext, rows: ShipmentRow[], opts: Tr
         if (opts.rotateFailed) await touchTracked(ctx, chunkShipments.map((s) => s.id));
         continue;
       }
+      seen.answered += snapshots.length;
       const snapshotByNumber = new Map(snapshots.map((s) => [s.waybillNumber, s]));
       for (const target of chunkTargets) {
         const { shipment } = target;
@@ -750,9 +790,12 @@ async function trackShipments(ctx: ServiceContext, rows: ShipmentRow[], opts: Tr
         summary.checked++;
         let snapshot = shipment.waybillNumber ? snapshotByNumber.get(shipment.waybillNumber) : undefined;
         if (!snapshot) {
+          summary.notFound++;
+          if (shipment.createdAt.getTime() < oldBefore) seen.unknownOld++;
           await touchTracked(ctx, [shipment.id]);
           continue;
         }
+        seen.known++;
         // Ознаки повернення / проблемний статус → деталі одного номера (зворотне відправлення, причини недоставки).
         // Збій деталей не скасовує пакетного знімка — застосовується він (спробуємо в наступному опитуванні).
         if (adapter.getTrackingDetails && detailBudget > 0 && !pastDeadline() && needsTrackingDetails(shipment, snapshot)) {
@@ -773,6 +816,16 @@ async function trackShipments(ctx: ServiceContext, rows: ShipmentRow[], opts: Tr
         }
       }
     }
+    // Мовчання перевізника (усі запити впали) — не «накладних не знайдено»: попередній висновок про відстеження лишається.
+    const answered = outcome.failedChunks < outcome.chunks;
+    // Перевізник відповідає, але не знає ЖОДНОЇ з давніх накладних: дані не надходять — той самий збій інтеграції, а не
+    // «посилки застрягли». Одна невідома накладна (напр. видалена в кабінеті) збоєм не вважається.
+    if (outcome.failedChunks === 0 && seen.known === 0 && seen.unknownOld >= UNKNOWN_NUMBERS_MIN) {
+      outcome.failedChunks = outcome.chunks;
+      outcome.failedShipments = seen.unknownOld;
+      outcome.errorKinds.push("not_found");
+    }
+    if (answered) await saveTrackingSource(ctx, adapter, { requested: numbers.length, found: seen.answered, origin: "poll" });
     // Збій / відновлення опитування — у журнал (INTEGRATION_ERROR перевізника й «збій, а не застрягла посилка» в детекторі).
     // Збій запису журналу не скасовує вже застосованих знімків.
     await recordTrackingPollOutcome(ctx.db, ctx.actor, code, outcome, ctx.now()).catch((e: unknown) =>
@@ -862,6 +915,10 @@ export async function scheduleTrackingPoll(db: DbOrTx, runAt: Date): Promise<boo
 export async function runTrackingPollJob(ctx: ServiceContext): Promise<PollSummary | null> {
   const settings = await getSetting(ctx.db, "tracking");
   await scheduleTrackingPoll(ctx.db, new Date(ctx.now().getTime() + settings.intervalMinutes * 60_000));
-  if (!settings.enabled) return null;
+  if (!settings.enabled) {
+    // Опитування вимкнено, а передача трек-номерів у Shopify — окреме налаштування: страховий прохід потрібен і тут.
+    if (ctx.mode === "production") await ensurePendingFulfillments(ctx);
+    return null;
+  }
   return pollTracking(ctx);
 }

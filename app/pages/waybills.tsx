@@ -357,7 +357,7 @@ export default function WaybillsPage() {
       header: t("tracking.col.tracking"),
       hideOnMobile: true,
       render: (r) =>
-        r.status === "created" ? <TrackingStatusBadge status={isTrackingStatus(r.trackingStatus) ? r.trackingStatus : null} size="sm" /> : <ShipmentStatusBadge status={r.status} />,
+        r.status === "created" ? <TrackingStatusBadge status={isTrackingStatus(r.trackingStatus) ? r.trackingStatus : null} checked={r.trackingChecked} size="sm" /> : <ShipmentStatusBadge status={r.status} />,
     },
     {
       key: "customer",

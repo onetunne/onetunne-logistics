@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import type { Db } from "~/db/client.server";
 import { getEnv } from "~/lib/env.server";
 
 /** Час запуску цього процесу (до секунди): відрізняє новий екземпляр від попереднього під час розгортання Render. */
@@ -19,10 +20,21 @@ export function instanceInfo(env: { RENDER_GIT_COMMIT?: string | undefined; TELE
   };
 }
 
+/** Фонова робота (health-background.server.ts): лише додаткові відомості — збій тут не робить застосунок «несправним». */
+async function backgroundOf(db: Db, commit: string | null) {
+  try {
+    return await (await import("~/server/health-background.server")).loadHealthBackground(db, commit);
+  } catch {
+    return null;
+  }
+}
+
 /** Контроль стану застосунку (для хостингу/моніторингу). Без внутрішніх деталей. */
 export async function loader() {
   const env = getEnv();
+  const instance = instanceInfo(env);
   const checks: Record<string, "ok" | "error" | "disabled"> = {};
+  let productionDb: Db | null = null;
   try {
     if (env.DEMO_MODE) {
       const { getDemoRuntime } = await import("~/server/demo-runtime.server");
@@ -35,12 +47,19 @@ export async function loader() {
   try {
     if (env.DATABASE_URL) {
       const { getProductionRuntime } = await import("~/server/production-runtime.server");
-      await (await getProductionRuntime()).handle.db.execute(sql`select 1`);
+      const { db } = (await getProductionRuntime()).handle;
+      await db.execute(sql`select 1`);
       checks.db = "ok";
+      productionDb = db;
     } else checks.db = "disabled";
   } catch {
     checks.db = "error";
   }
   const ok = !Object.values(checks).includes("error");
-  return Response.json({ status: ok ? "ok" : "degraded", checks, instance: instanceInfo(env) }, { status: ok ? 200 : 503 });
+  const background = productionDb ? await backgroundOf(productionDb, instance.commit) : null;
+  return Response.json(
+    { status: ok ? "ok" : "degraded", checks, instance, background },
+    // Проміжний кеш показував би стан попереднього екземпляра.
+    { status: ok ? 200 : 503, headers: { "Cache-Control": "no-store" } },
+  );
 }

@@ -201,6 +201,12 @@ const messages: MessageModule = {
     "bot.waybills.blocked.in_progress": "Накладна саме створюється іншим запитом — зачекайте кілька секунд.",
     "bot.waybills.blocked.shopify_lines_pending": "Shopify змінив позиції замовлення, а застосунок їх ще не прочитав — спершу синхронізуйте з Shopify.",
     "bot.waybills.blocked.fulfilled_in_shopify": "Замовлення вже виконано в Shopify поза застосунком — нова накладна була б повторним відправленням.",
+    "bot.waybills.blocked.external_waybill_exists":
+      "Для цього замовлення вже є накладна, створена поза застосунком: {numbers}. Нову не створено, щоб товар не поїхав двічі. Відкрийте замовлення в застосунку: там цей номер можна прив’язати, а дозволити другу накладну може лише власник.",
+    "bot.waybills.blocked.possible_external_waybill":
+      "У кабінеті Nova Post є накладна, схожа на це замовлення: {numbers}. Нову не створено. Відкрийте замовлення в застосунку й перевірте ту накладну.",
+    "bot.waybills.blocked.duplicate_check_unavailable":
+      "Застосунок не зміг переконатися, що накладної для цього замовлення ще немає: кабінет Nova Post не відповів або не показує таких давніх накладних. Нову не створено. Спробуйте за кілька хвилин; якщо не допоможе, власник може перевірити кабінет сам і підтвердити це на сторінці замовлення.",
     "bot.waybills.blocked.waybill_active": "У замовлення вже є активна накладна.",
     "bot.waybills.blocked.substitute_data": "Накладну не створено: перевізник отримав би не справжні дані — {substitutes}.",
     "bot.waybills.result.created": "✅ Накладну створено: {number}.",
@@ -578,6 +584,12 @@ const messages: MessageModule = {
     "bot.waybills.blocked.in_progress": "The waybill is being created by another request — wait a few seconds.",
     "bot.waybills.blocked.shopify_lines_pending": "Shopify changed the order items and the app has not read them yet — sync with Shopify first.",
     "bot.waybills.blocked.fulfilled_in_shopify": "The order was already fulfilled in Shopify outside the app — a new waybill would ship it twice.",
+    "bot.waybills.blocked.external_waybill_exists":
+      "This order already has a waybill made outside the app: {numbers}. No new one was created, so the parcel is not sent twice. Open the order in the app: there you can link this number, and only the owner can allow a second waybill.",
+    "bot.waybills.blocked.possible_external_waybill":
+      "The Nova Post account has a waybill that looks like this order: {numbers}. No new one was created. Open the order in the app and check that waybill.",
+    "bot.waybills.blocked.duplicate_check_unavailable":
+      "The app could not make sure that this order has no waybill yet: the Nova Post account did not answer or does not show waybills that old. No new one was created. Try again in a few minutes; if that does not help, the owner can check the account and confirm it on the order page.",
     "bot.waybills.blocked.waybill_active": "The order already has an active waybill.",
     "bot.waybills.blocked.substitute_data": "No waybill was created: the carrier would get data that is not real — {substitutes}.",
     "bot.waybills.result.created": "✅ Waybill created: {number}.",

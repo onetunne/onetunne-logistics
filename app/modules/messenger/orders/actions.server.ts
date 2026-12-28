@@ -533,7 +533,7 @@ export const TRACKING_REFRESH_ACTION: ActionDefinition<ShipmentPayload> = {
         // Подробиці перевізника (повний номер, місце подій) — НОВИМ повідомленням із protect; повідомлення про хід —
         // лише короткий підсумок (редагування protect не несе).
         return {
-          html: esc(t("bot.tracking.refreshedBelow", { updated: summary.updated })),
+          html: esc(summary.notFound > 0 ? t("tracking.result.notFound") : t("bot.tracking.refreshedBelow", { updated: summary.updated })),
           buttons: [[cardButton(t, orderId)]],
           outcome: "ok",
           code: "refreshed",
@@ -542,7 +542,7 @@ export const TRACKING_REFRESH_ACTION: ActionDefinition<ShipmentPayload> = {
         };
       }
       return {
-        html: trackingHtml(t, req.locale, mode, view, t("bot.tracking.refreshed", { updated: summary.updated })),
+        html: trackingHtml(t, req.locale, mode, view, t(summary.notFound > 0 ? "tracking.result.notFound" : "bot.tracking.refreshed", { updated: summary.updated })),
         buttons,
         outcome: "ok",
         code: "refreshed",

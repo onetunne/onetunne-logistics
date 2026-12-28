@@ -19,7 +19,7 @@
  *
  * Shopify при цьому лише ЧИТАЄТЬСЯ: дані в самому магазині не змінюються.
  */
-import { and, count, desc, eq, inArray, isNull, like, lt, ne, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull, like, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import type { Db, DbOrTx } from "~/db/client.server";
 import {
   auditLog,
@@ -27,6 +27,7 @@ import {
   orders,
   productVariants,
   products,
+  settings,
   shopInstallations,
   shopifySessions,
   stores,
@@ -39,8 +40,12 @@ import { ShopifyApiError, type AdminGraphql } from "~/integrations/shopify/admin
 import { SHOP_OVERVIEW_QUERY, type GqlShopOverview } from "~/integrations/shopify/store-graphql";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { enqueueJob } from "~/modules/jobs/queue.server";
+import { RECURRING_CHAINS } from "~/modules/jobs/recurring";
 import { hasScope } from "~/modules/rates/carrier-service.server";
 import { DEFAULT_STORE_ID } from "~/modules/finance/core/store.server";
+import type { AppStateKey } from "~/modules/settings/app-state.server";
+import { parseIsoDate } from "~/modules/warehouse/dates";
+import type { ImportStart, OrdersCheck, OrdersCheckStatus } from "./completeness.server";
 import { JOB } from "./jobs";
 
 // ---------------------------------------------------------------------------
@@ -289,6 +294,12 @@ export interface StoreStatus {
   lastSwitch: { at: string; from: string | null; to: string; archive: string } | null;
   lastDimensions: { at: string; scanned: number; updated: number; partial: number; missing: number } | null;
   archives: string[];
+  /** Остання автоматична перевірка «усі оплачені замовлення є в застосунку» і що завантажено після неї. */
+  ordersCheck: OrdersCheckStatus;
+  /** Від якої дати застосунок веде замовлення; null — застосунок не встановлено. */
+  importStart: ImportStart | null;
+  /** Замовлення, які не завантажив імпорт і яких досі немає (доки їх не взяла на себе перевірка вище). */
+  importFailed: string[];
 }
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
@@ -315,7 +326,14 @@ export async function storeStatus(db: DbOrTx, sessionShop: string | null | undef
   const jobRows = await db
     .select({ status: jobs.status, n: count() })
     .from(jobs)
-    .where(like(jobs.type, "shopify.%"))
+    // «У черзі» — лише те, що чекає саме зараз: регулярні ланцюжки й відкладені повтори завжди стоять у черзі, і бейдж
+    // «Синхронізація…» з ними не гас би ніколи.
+    .where(
+      and(
+        like(jobs.type, "shopify.%"),
+        or(ne(jobs.status, "queued"), and(sql`${jobs.runAt} <= now()`, notInArray(jobs.type, RECURRING_CHAINS.map((c) => c.type)))),
+      ),
+    )
     .groupBy(jobs.status);
   const jobCount = (s: string) => Number(jobRows.find((r) => r.status === s)?.n ?? 0);
   const target = sessionShop ?? bound;
@@ -340,6 +358,9 @@ export async function storeStatus(db: DbOrTx, sessionShop: string | null | undef
   const archives = await listArchives(db);
   const installation = installs.find((i) => i.shop === target) ?? null;
   const scopes = installation?.scopes ?? null;
+  // Динамічно: completeness.server → sync.server → цей модуль (без циклу під час завантаження).
+  const { loadOrdersCheckStatus, ordersImportStart } = await import("./completeness.server");
+  const ordersCheck = await loadOrdersCheckStatus(db);
   const num = (v: unknown) => (typeof v === "number" ? v : 0);
   const sw = (switched?.details ?? null) as Record<string, unknown> | null;
   const dd = (dims?.details ?? null) as Record<string, unknown> | null;
@@ -387,7 +408,22 @@ export async function storeStatus(db: DbOrTx, sessionShop: string | null | undef
     lastDimensions:
       dims && dd ? { at: dims.at.toISOString(), scanned: num(dd.scanned), updated: num(dd.updated), partial: num(dd.partial), missing: num(dd.missing) } : null,
     archives,
+    ordersCheck,
+    importStart: await ordersImportStart(db),
+    importFailed: await importFailures(db, installation?.importState ?? null, ordersCheck.check),
   };
+}
+
+/**
+ * Номери, які імпорт записав як незавантажені: кожне потім пробувало ще раз окреме завдання, тож показуються лише ті, яких
+ * справді досі немає. Після новішої перевірки — нічого: вона знає всі пропущені разом із причинами.
+ */
+async function importFailures(db: DbOrTx, state: Record<string, unknown> | null, check: OrdersCheck | null): Promise<string[]> {
+  const names = Array.isArray(state?.failed) ? state.failed.filter((n): n is string => typeof n === "string") : [];
+  if (names.length === 0 || (check && check.at > String(state?.updatedAt ?? ""))) return [];
+  const stored = await db.select({ name: orders.orderNumber }).from(orders).where(inArray(orders.orderNumber, names));
+  const found = new Set(stored.map((r) => r.name));
+  return names.filter((n) => !found.has(n));
 }
 
 /** Схеми резервних копій (новіші — першими). */
@@ -489,6 +525,8 @@ export async function switchToShop(
     await tx
       .update(financeState)
       .set({ reconcileWatermark: null, valuationBackfilledAt: null, backfilledAt: null, backfillCursor: null, updatedAt: now });
+    // «Усі замовлення є» і дата початку імпорту стосувалися очищених даних.
+    await tx.delete(settings).where(eq(settings.key, "state.orders_check" satisfies AppStateKey));
 
     const result: SwitchResult = {
       from: oldShop,
@@ -524,7 +562,7 @@ async function previousShop(db: DbOrTx, current: string): Promise<string | null>
 // Повна синхронізація і порівняння з Shopify
 // ---------------------------------------------------------------------------
 
-/** Від якої дати імпортувати замовлення за замовчуванням: усі (з read_all_orders) або останні 60 днів. */
+/** Від якої дати імпортувати замовлення, поки власник її не вибрав: усі (з read_all_orders) або останні 60 днів. */
 export function defaultImportSince(scopes: string | null | undefined, now: Date = new Date()): string {
   if (hasScope(scopes, "read_all_orders")) return "2000-01-01";
   return new Date(now.getTime() - 60 * 86_400_000).toISOString().slice(0, 10);
@@ -544,7 +582,10 @@ export async function startFullSync(db: Db, actor: Actor, shop: string, opts: { 
     .from(shopInstallations)
     .where(and(eq(shopInstallations.shop, shop), isNull(shopInstallations.uninstalledAt)));
   if (!install) throw new DomainError("shopifyStore.error.notInstalled", 409);
-  const since = opts.since && opts.since.length > 0 ? opts.since : defaultImportSince(install.scopes, opts.now);
+  // Порожня дата — від початку імпорту, який власник уже вибрав: інакше з read_all_orders завантажилась би вся історія
+  // магазину. Динамічно: completeness.server → sync.server → цей модуль (без циклу під час завантаження).
+  const start = await (await import("./completeness.server")).ordersImportStart(db);
+  const since = opts.since || (start?.chosen ? start.since : defaultImportSince(install.scopes, opts.now));
   if (!/^\d{4}-\d{2}-\d{2}$/.test(since) || Number.isNaN(Date.parse(since))) throw new DomainError("shopify.invalidDate", 400);
   const stamp = (opts.now ?? new Date()).getTime();
   // Окремі ключі: повторне натискання не «зливається» з уже завершеною чергою, а сторінки ланцюжків мають свої ключі.
@@ -564,8 +605,12 @@ export async function startFullSync(db: Db, actor: Actor, shop: string, opts: { 
 export interface CountComparison {
   shop: { name: string; domain: string; primaryDomain: string | null; currency: string };
   since: string;
-  shopify: { orders: number | null; paidOrders: number | null; products: number | null; variants: number | null; precise: boolean };
+  shopify: { orders: number; paidOrders: number; products: number | null; variants: number | null; precise: boolean };
   local: { orders: number; products: number; variants: number };
+  /** Поіменна перевірка замовлень: яких саме бракує й чому (completeness.server.ts). */
+  check: OrdersCheck;
+  /** Початок імпорту: раніші замовлення в застосунку й не очікуються; null — застосунок не встановлено. */
+  importStart: ImportStart | null;
   /** Дозволи, надані встановленню (з Shopify); null — Shopify не повернув. */
   grantedScopes: string[] | null;
 }
@@ -573,39 +618,54 @@ export interface CountComparison {
 /** Фінансові статуси, які порівнюються (як в імпорті): paid, partially_refunded, refunded. */
 export const COMPARED_FINANCIAL_STATUSES = ["paid", "partially_refunded", "refunded"] as const;
 
-/** Оплачені (як у імпорті: paid, partially_refunded, refunded) замовлення від дати — рядок пошуку Shopify. */
-export function paidOrdersQuery(since: string): string {
-  return `created_at:>=${since} AND (${COMPARED_FINANCIAL_STATUSES.map((s) => `financial_status:${s}`).join(" OR ")})`;
-}
-
 /** Часовий пояс магазину для межі дня (IANA, напр. Europe/Kyiv); невідомий / дивний → UTC. */
 export function comparisonTimeZone(tz: string | null | undefined): string {
-  return typeof tz === "string" && /^[A-Za-z]+(?:[/_+-][A-Za-z0-9]+)*$/.test(tz) && tz.length <= 64 ? tz : "UTC";
+  if (typeof tz !== "string" || !/^[A-Za-z]+(?:[/_+-][A-Za-z0-9]+)*$/.test(tz) || tz.length > 64) return "UTC";
+  try {
+    // Назва правильної форми, якої ця версія Node не знає, зривала б перевірку замовлень.
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return tz;
+  } catch {
+    return "UTC";
+  }
 }
 
-/** Кількості в Shopify (лише читання) проти бази застосунку. */
-export async function compareWithShopify(db: DbOrTx, admin: AdminGraphql, since: string): Promise<CountComparison> {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(since)) throw new DomainError("shopify.invalidDate", 400);
-  const data = await admin<GqlShopOverview>(SHOP_OVERVIEW_QUERY, { ordersQuery: `created_at:>=${since}`, paidQuery: paidOrdersQuery(since) });
-  // Той самий набір, що й «Оплачені» Shopify: ті самі фінансові статуси (застосунок зберігає й скасовані неоплачені) і
-  // межа дня в часовому поясі магазину (пошук Shopify), а не о 00:00 UTC.
-  const tz = comparisonTimeZone(data.shop.ianaTimezone);
-  const [ordersN] = await db
-    .select({ n: count() })
-    .from(orders)
-    .where(
-      and(
-        sql`(${orders.placedAt} at time zone ${tz})::date >= ${since}::date`,
-        inArray(orders.financialStatus, [...COMPARED_FINANCIAL_STATUSES]),
-      ),
-    );
+/** Чи віддає Shopify замовлення, старші за 60 днів: дозволи з відповіді Shopify, а без них — збережені. */
+export function readsAllOrders(overview: GqlShopOverview, storedScopes: string | null | undefined): boolean {
+  const granted = overview.currentAppInstallation?.accessScopes.map((s) => s.handle);
+  return granted ? granted.includes("read_all_orders") : hasScope(storedScopes, "read_all_orders");
+}
+
+/**
+ * Shopify (лише читання) проти бази застосунку. Замовлення звіряються поіменно (completeness.server.ts): обидва числа — з
+ * одного переліку Shopify, тож різниця — це саме перелічені замовлення, а не інше правило дат чи часовий пояс. Пропущені
+ * завантажує фонова перевірка — вона запускається одразу, але кнопка її не чекає.
+ */
+export async function compareWithShopify(db: DbOrTx, admin: AdminGraphql, since: string, now: Date = new Date()): Promise<CountComparison> {
+  if (!parseIsoDate(since)) throw new DomainError("shopify.invalidDate", 400);
+  // Динамічно: completeness.server → sync.server → цей модуль (без циклу під час завантаження).
+  const { checkOrders, ordersImportStart, requestOrdersCheck, zonedDayStart } = await import("./completeness.server");
+  const data = await admin<GqlShopOverview>(SHOP_OVERVIEW_QUERY);
+  const shop = data.shop.myshopifyDomain;
+  const [install] = await db.select({ scopes: shopInstallations.scopes }).from(shopInstallations).where(eq(shopInstallations.shop, shop));
+  const timeZone = comparisonTimeZone(data.shop.ianaTimezone);
+  const importStart = await ordersImportStart(db);
+  const check = await checkOrders(db, admin, {
+    shop,
+    since,
+    timeZone,
+    now,
+    importFrom: importStart ? zonedDayStart(importStart.since, timeZone) : null,
+    reportOnly: true,
+    readAllOrders: readsAllOrders(data, install?.scopes),
+  });
+  if (importStart && check.missing.some((m) => m.reason !== "queued")) await requestOrdersCheck(db, { now });
   const [productsN] = await db.select({ n: count() }).from(products).where(ne(products.status, "DELETED"));
   const [variantsN] = await db
     .select({ n: count() })
     .from(productVariants)
     .innerJoin(products, eq(products.id, productVariants.productId))
     .where(and(ne(products.status, "DELETED"), isNull(productVariants.removedAt)));
-  const counts = [data.allOrders, data.paidOrders, data.products, data.variants];
   const granted = data.currentAppInstallation?.accessScopes.map((s) => s.handle).sort() ?? null;
   // Збережені дозволи могли застаріти (новий дозвіл після схвалення): оновлюємо з відповіді Shopify.
   if (granted) {
@@ -623,13 +683,15 @@ export async function compareWithShopify(db: DbOrTx, admin: AdminGraphql, since:
     },
     since,
     shopify: {
-      orders: data.allOrders?.count ?? null,
-      paidOrders: data.paidOrders?.count ?? null,
+      orders: check.shopify.total,
+      paidOrders: check.shopify.paid,
       products: data.products?.count ?? null,
       variants: data.variants?.count ?? null,
-      precise: counts.every((c) => !c || c.precision === "EXACT"),
+      precise: [data.products, data.variants].every((c) => !c || c.precision === "EXACT"),
     },
-    local: { orders: Number(ordersN?.n ?? 0), products: Number(productsN?.n ?? 0), variants: Number(variantsN?.n ?? 0) },
+    local: { orders: check.inApp, products: Number(productsN?.n ?? 0), variants: Number(variantsN?.n ?? 0) },
+    check,
+    importStart,
     grantedScopes: granted,
   };
 }

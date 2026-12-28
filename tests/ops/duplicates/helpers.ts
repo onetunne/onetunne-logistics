@@ -115,7 +115,6 @@ function toCreated(s: FakeShipment): CreatedShipment {
 export class StrictCarrier implements CarrierAdapter {
   readonly code = "strict";
   readonly displayName = "Strict fake carrier";
-  readonly mode = "test" as const;
   readonly capabilities = CAPABILITIES;
   private creates = 0;
   private cancels = 0;
@@ -123,6 +122,8 @@ export class StrictCarrier implements CarrierAdapter {
   constructor(
     readonly backend: FakeCarrierBackend,
     readonly hooks: StrictHooks = {},
+    /** live — справжній перевізник для правил застосунку (лише справжні дані, перевірка кабінету); мережі все одно немає. */
+    readonly mode: CarrierAdapter["mode"] = "test",
   ) {}
 
   async createShipment(req: CreateShipmentRequest): Promise<CreatedShipment> {

@@ -27,7 +27,7 @@ import { createWaybill, findActiveShipment } from "~/modules/shipments/waybill.s
 import { loadSettings, updateSetting } from "~/modules/settings/settings.server";
 import type { ServiceContext } from "~/server/types";
 import { createTestEnv, OWNER, type TestEnv } from "../helpers";
-import { confirmManufacturer, giveRealWaybillData } from "../helpers/real-waybill-data";
+import { confirmManufacturer, giveRealWaybillData, readCabinet } from "../helpers/real-waybill-data";
 
 class LiveCarrier implements CarrierAdapter {
   readonly code = "live_rd";
@@ -164,6 +164,8 @@ describe("createWaybill / preflight / reissue with a live carrier", () => {
     env = await createTestEnv();
     carrier = new LiveCarrier();
     ctx = { ...env.ctx(OWNER), carriers: createCarrierRegistry([carrier], carrier.code) };
+    // Справжній перевізник: без щойно прочитаного кабінету відмова була б раніше (duplicate_check_unavailable).
+    await readCabinet(ctx);
   });
   afterAll(async () => {
     await env?.close();

@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Form } from "react-router";
 import { ActionBanner } from "~/components/action-banner";
 import { useShell } from "~/components/shell";
-import { useLocale, useT } from "~/i18n";
+import { hasKey, useLocale, useT, type TFunction } from "~/i18n";
 import { formatDateTime, formatWeight } from "~/lib/format";
 import type { BoxOverview, HistoryEntry, HistoryFilter, SettingsTab, SettingsView } from "~/modules/settings/overview.server";
 import type { TransferImportResult } from "~/modules/settings/transfer.server";
@@ -69,6 +69,11 @@ export function BoxesCard({ boxes }: { boxes: BoxOverview[] }) {
               },
             ]}
           />
+          {boxes.some((b) => b.tareWeightGrams === null) ? (
+            <Text variant="body-sm" tone="subdued">
+              {t("settingsTabs.boxes.tareOptional")}
+            </Text>
+          ) : null}
         </Stack>
       )}
     </Card>
@@ -82,12 +87,15 @@ export function DimensionsCard({ mapped }: { mapped: boolean }) {
     <Card title={t("settingsTabs.dimensions.title")} description={t("settingsTabs.dimensions.body")}>
       <Stack gap={3}>
         <div>
-          <Badge tone={mapped ? "success" : "warning"}>{mapped ? t("settingsTabs.dimensions.mapped") : t("settingsTabs.dimensions.notMapped")}</Badge>
+          <Badge tone={mapped ? "success" : "outline"}>{mapped ? t("settingsTabs.dimensions.mapped") : t("settings.optional")}</Badge>
         </div>
+        {mapped ? null : (
+          <Text variant="body-sm" tone="subdued">
+            {t("settingsTabs.dimensions.notMapped")}
+          </Text>
+        )}
         <Stack direction="horizontal" gap={2} wrap>
-          <Button variant={mapped ? "secondary" : "primary"} to={`${basePath}/settings?tab=store#shopify-dimensions`}>
-            {t("settingsTabs.dimensions.openStore")}
-          </Button>
+          <Button to={`${basePath}/settings?tab=store#shopify-dimensions`}>{t("settingsTabs.dimensions.openStore")}</Button>
           <Button to={`${basePath}/products`}>{t("settingsTabs.dimensions.openProducts")}</Button>
         </Stack>
       </Stack>
@@ -109,6 +117,22 @@ export function LinkCard({ title, body, to, label }: { title: string; body: stri
 }
 
 const HISTORY_FILTER_KEYS: readonly HistoryFilter[] = ["all", "settings", "shipments", "orders", "warehouse", "shopify"];
+
+/**
+ * Що застосунок заповнив чи змінив сам (modules/autoconfig) — словами. null — показати код дії: дії людей і технічні
+ * записи системи, для яких тексту немає.
+ */
+function systemActionText(entry: HistoryEntry, t: TFunction): string | null {
+  if (entry.actor.kind !== "system") return null;
+  if (entry.action === "settings.update") {
+    const section = `settingsTabs.section.${entry.entityRef}`;
+    const what = t(hasKey(section) ? section : "settingsTabs.history.auto.settings");
+    // Бота застосунок не «заповнює», а вимикає, коли його видаляють із магазину.
+    return t(entry.entityRef === "telegram" ? "settingsTabs.history.auto.changed" : "settingsTabs.history.auto.filled", { what });
+  }
+  const key = `settingsTabs.history.auto.${entry.action}`;
+  return hasKey(key) ? t(key, { ref: entry.entityRef ?? "" }) : null;
+}
 
 export function HistoryCard({ entries, filter }: { entries: HistoryEntry[] | null; filter: HistoryFilter }) {
   const t = useT();
@@ -138,7 +162,12 @@ export function HistoryCard({ entries, filter }: { entries: HistoryEntry[] | nul
               rows={entries}
               rowKey={(e) => String(e.id)}
               columns={[
-                { key: "action", header: t("settingsTabs.history.col.action"), primary: true, render: (e) => <InlineCode>{e.action}</InlineCode> },
+                {
+                  key: "action",
+                  header: t("settingsTabs.history.col.action"),
+                  primary: true,
+                  render: (e) => systemActionText(e, t) ?? <InlineCode>{e.action}</InlineCode>,
+                },
                 { key: "time", header: t("settingsTabs.history.col.time"), render: (e) => formatDateTime(e.at, locale) },
                 { key: "actor", header: t("settingsTabs.history.col.actor"), render: (e) => actorLabel(e.actor) },
                 {

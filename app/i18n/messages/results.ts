@@ -34,6 +34,17 @@ const messages: MessageModule = {
       "Shopify змінив позиції замовлення, а застосунок їх ще не застосував — накладна була б зі старими позиціями. Зачекайте повторного читання замовлення з Shopify (або поставте його на сторінці замовлення) і спробуйте знову.",
     "result.waybill.blocked.fulfilled_in_shopify":
       "Замовлення вже виконане (повністю або частково) у Shopify поза застосунком — накладна була б повторним відправленням. Якщо товари відправлено, підтвердьте «Відправлено поза застосунком» на сторінці замовлення. (Виконання лише позицій без доставки, напр. цифрової подарункової картки, накладну не блокує.)",
+    "result.waybill.blocked.external_waybill_exists":
+      "Для цього замовлення вже є накладна, створена поза застосунком: {numbers}. Нову не створено, щоб товар не поїхав двічі. Прив’яжіть цей номер до замовлення. Якщо потрібна саме друга накладна, це може дозволити власник.",
+    "result.waybill.blocked.possible_external_waybill":
+      "У кабінеті Nova Post є накладна, схожа на це замовлення: {numbers}. Перевірте її, перш ніж створювати нову.",
+    "result.waybill.blocked.duplicate_check_unavailable":
+      "Застосунок не зміг переконатися, що накладної для цього замовлення ще немає: кабінет Nova Post не відповів або не показує таких давніх накладних. Нову не створено. Спробуйте за кілька хвилин; якщо не допоможе, власник може перевірити кабінет сам і підтвердити це на сторінці замовлення.",
+    "result.waybill.externalAccepted":
+      "Рішення записано: для цього замовлення можна створити ще одну накладну. Воно діє на одну накладну й лише для показаних номерів.",
+    "result.waybill.cabinetChecked":
+      "Записано, що ви перевірили кабінет Nova Post. Накладну можна створити протягом 30 хвилин.",
+    "result.waybill.externalNotNeeded": "Дозвіл не потрібен: перешкоди для накладної вже немає.",
     "result.waybill.linked": "Накладну {number} прив’язано вручну.",
     "result.waybill.cancelled": "Накладну скасовано.",
     "result.waybill.confirmedNotCreated": "Позначено, що накладну не створено. Можна створити повторно.",
@@ -67,6 +78,10 @@ const messages: MessageModule = {
     "waybill.invalidNumber": "Некоректний номер накладної.",
     "waybill.noCarrier": "Перевізника не налаштовано.",
     "waybill.alreadyLinked": "Ця накладна вже прив’язана до іншого замовлення.",
+    "waybill.linkedToOtherOrder":
+      "За даними Shopify, ця накладна належить іншому замовленню. Перевірте номер: одна накладна — одне замовлення.",
+    "waybill.externalOwnerOnly": "Дозволити ще одну накладну може лише власник.",
+    "waybill.externalReasonRequired": "Напишіть причину — щонайменше {min} символів.",
     "waybill.alreadyExists": "Для замовлення вже є накладна.",
     "waybill.inProgress": "Накладна зараз створюється. Спробуйте за хвилину.",
     "waybill.linkRequiresReview": "Прив’язати накладну можна для замовлення зі статусом «Очікує перевірки».",
@@ -109,6 +124,16 @@ const messages: MessageModule = {
       "Shopify changed the order items and the app has not applied them yet — the waybill would use the old items. Wait for the fresh read of the order from Shopify (or queue it on the order page) and try again.",
     "result.waybill.blocked.fulfilled_in_shopify":
       "The order is already fulfilled (fully or partially) in Shopify outside the app — a waybill would ship it twice. If the goods were shipped, confirm “Shipped outside the app” on the order page. (Fulfilling only items without shipping, such as a digital gift card, does not block the waybill.)",
+    "result.waybill.blocked.external_waybill_exists":
+      "This order already has a waybill made outside the app: {numbers}. No new one was created, so the parcel is not sent twice. Link this number to the order. If a second waybill is really needed, the owner can allow it.",
+    "result.waybill.blocked.possible_external_waybill":
+      "The Nova Post account has a waybill that looks like this order: {numbers}. Check it before creating a new one.",
+    "result.waybill.blocked.duplicate_check_unavailable":
+      "The app could not make sure that this order has no waybill yet: the Nova Post account did not answer or does not show waybills that old. No new one was created. Try again in a few minutes; if that does not help, the owner can check the account and confirm it on the order page.",
+    "result.waybill.externalAccepted":
+      "Decision saved: one more waybill can be created for this order. It is valid for one waybill and only for the numbers shown.",
+    "result.waybill.cabinetChecked": "Saved: you checked the Nova Post account yourself. The waybill can be created within 30 minutes.",
+    "result.waybill.externalNotNeeded": "No permission is needed: nothing blocks the waybill any more.",
     "result.waybill.linked": "Waybill {number} linked manually.",
     "result.waybill.cancelled": "Waybill cancelled.",
     "result.waybill.confirmedNotCreated": "Marked as not created. You can create it again.",
@@ -142,6 +167,9 @@ const messages: MessageModule = {
     "waybill.invalidNumber": "Invalid waybill number.",
     "waybill.noCarrier": "No carrier is configured.",
     "waybill.alreadyLinked": "This waybill is already linked to another order.",
+    "waybill.linkedToOtherOrder": "According to Shopify, this waybill belongs to another order. Check the number: one waybill is for one order.",
+    "waybill.externalOwnerOnly": "Only the owner can allow another waybill.",
+    "waybill.externalReasonRequired": "Write the reason — at least {min} characters.",
     "waybill.alreadyExists": "The order already has a waybill.",
     "waybill.inProgress": "The waybill is being created right now. Try again in a minute.",
     "waybill.linkRequiresReview": "A waybill can be linked only for an order in “Awaiting review”.",

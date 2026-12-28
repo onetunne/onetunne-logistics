@@ -23,6 +23,10 @@ export const WEBHOOK_TOPICS = [
   "PRODUCTS_UPDATE",
   "PRODUCTS_DELETE",
   "INVENTORY_LEVELS_UPDATE",
+  // HS-код, країна походження й вага — поля InventoryItem, а не товару: про їх зміну Shopify повідомляє темою
+  // inventory_items/update («Occurs whenever an inventory item is updated. Requires at least one of the following scopes:
+  // read_inventory, read_products»); що тоді прийде й products/update, документація не обіцяє.
+  "INVENTORY_ITEMS_UPDATE",
   // Етап 5: колекції для шаблонів комплектації (read_products). Зміна товару, через яку він потрапляє в автоматичну
   // колекцію або випадає з неї, collections/update НЕ викликає — це покриває products/update (collections.server.ts).
   "COLLECTIONS_CREATE",
@@ -90,6 +94,9 @@ export async function handleShopifyWebhook(db: Db, event: IncomingWebhook): Prom
     } else if (topic === "INVENTORY_LEVELS_UPDATE") {
       // Id з admin_graphql_api_id (рядок): числове inventory_item_id понад 2^53 після JSON.parse неточне.
       const gid = inventoryItemGidFromLevelPayload(event.payload);
+      if (gid) queued = await enqueueOrQueued(db, JOB.syncInventoryItem, { shop, inventoryItemGid: gid }, `inventory:${gid}`);
+    } else if (topic === "INVENTORY_ITEMS_UPDATE") {
+      const gid = gidFromPayload(event.payload, "InventoryItem");
       if (gid) queued = await enqueueOrQueued(db, JOB.syncInventoryItem, { shop, inventoryItemGid: gid }, `inventory:${gid}`);
     }
     await completeWebhook(db, event.webhookId);

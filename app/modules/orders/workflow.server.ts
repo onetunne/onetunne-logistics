@@ -1,5 +1,5 @@
-import { customsOverridesInputSchema, type CustomsOverrides, type OverrideField } from "~/modules/products/customs-overrides";
-import { and, eq, inArray, like, notInArray, notLike, or, sql } from "drizzle-orm";
+import { customsOverridesInputSchema, readOverrides, type CustomsOverrides, type OverrideField } from "~/modules/products/customs-overrides";
+import { and, eq, inArray, isNotNull, like, notInArray, notLike, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DbOrTx, Tx } from "~/db/client.server";
 import { issues, orderChanges, orderLineItems, orders, productVariants, shipments } from "~/db/schema";
@@ -525,6 +525,15 @@ export async function automationDecision(db: DbOrTx, order: Pick<OrderRow, "auto
   return { run: true, mode: automation.mode };
 }
 
+function parseShownOverrides(json: string | undefined): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(json ?? "");
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Редагування митних даних, ваги й габаритів товару в застосунку (демо й робоча версія).
  * Зміни зберігаються як перевизначення (product_variants.customs_overrides) і мають пріоритет над Shopify;
@@ -535,6 +544,7 @@ export async function updateVariantCustomsData(
   ctx: ServiceContext,
   variantId: string,
   input: Partial<Record<OverrideField, string | number | null | undefined>>,
+  opts: { shown?: string } = {},
 ): Promise<{ revalidated: number }> {
   requirePermission(ctx.actor, "orders.edit");
   const asText = Object.fromEntries(
@@ -545,7 +555,19 @@ export async function updateVariantCustomsData(
   const affected = await ctx.db.transaction(async (tx) => {
     const [variant] = await tx.select().from(productVariants).where(eq(productVariants.id, variantId)).for("update");
     if (!variant) throw new NotFoundError("variant");
-    return writeVariantOverridesInTx(tx, ctx, variantId, clean, { fields: Object.keys(clean) });
+    // Поле, якого людина не чіпала (надіслане дорівнює показаному у формі), лишається таким, яке є зараз: поки форма була
+    // відкрита, його могло заповнити автоматичне налаштування.
+    const shown = parseShownOverrides(opts.shown);
+    const next: Record<string, unknown> = { ...clean };
+    if (shown) {
+      const stored = readOverrides(variant.customsOverrides) as Record<string, unknown>;
+      for (const [field, value] of Object.entries(asText)) {
+        if (value.trim() !== String(shown[field] ?? "").trim()) continue;
+        if (stored[field] === undefined) delete next[field];
+        else next[field] = stored[field];
+      }
+    }
+    return writeVariantOverridesInTx(tx, ctx, variantId, next as CustomsOverrides, { fields: Object.keys(next) });
   });
   return { revalidated: await revalidateOrdersAfterVariantEdit(ctx, affected) };
 }
@@ -560,7 +582,7 @@ export async function writeVariantOverridesInTx(
   ctx: ServiceContext,
   variantId: string,
   clean: CustomsOverrides,
-  audit: { fields: string[]; via?: "settings_import" | "bulk_material" },
+  audit: { fields: string[]; via?: "settings_import" | "bulk_material" | "material_rule" | "owner_answer" },
 ): Promise<string[]> {
   await tx
     .update(productVariants)
@@ -571,7 +593,9 @@ export async function writeVariantOverridesInTx(
     .selectDistinct({ id: orders.id })
     .from(orderLineItems)
     .innerJoin(orders, eq(orderLineItems.orderId, orders.id))
-    .where(and(eq(orderLineItems.variantId, variantId), inArray(orders.status, [...VALIDATABLE_STATUSES])));
+    // Лише замовлення, які вже перевіряли: нове замовлення ручного режиму (last_validated_at порожній) перевірить людина або
+    // createWaybill; інакше заповнення одного поля переводило б сотні нових замовлень у «Проблеми» і надсилало сповіщення.
+    .where(and(eq(orderLineItems.variantId, variantId), inArray(orders.status, [...VALIDATABLE_STATUSES]), isNotNull(orders.lastValidatedAt)));
   return rows.map((r) => r.id);
 }
 

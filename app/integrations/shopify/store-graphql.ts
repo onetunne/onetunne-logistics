@@ -1,9 +1,13 @@
 /**
  * GraphQL Admin API 2026-10: підключений магазин, порівняння кількостей і габарити товарів (лише ЧИТАННЯ Shopify).
  * Звірено з shopify.dev (.md-сторінки):
- * - queries/ordersCount (read_orders), queries/productsCount і queries/productVariantsCount (read_products):
- *   аргументи `query` і `limit` (за замовчуванням 10000; `limit: null` — без обмеження) → Count { count precision }.
- *   Без read_all_orders Shopify віддає лише замовлення за останні 60 днів (і рахує так само).
+ * - queries/productsCount і queries/productVariantsCount (read_products): аргументи `query` і `limit` (за замовчуванням
+ *   10000; `limit: null` — без обмеження) → Count { count precision }.
+ * - queries/orders (read_orders): `created_at` — «Filter by the date and time when the order was created in Shopify's
+ *   system.»; `reverse` — «Reverse the order of the underlying list.»; OrderSortKeys.CREATED_AT — «Sorts by the date and
+ *   time the order was created.» Сторінка — «up to a maximum of 250 resources» (usage/pagination-graphql). Дата в пошуку —
+ *   «must be a string surrounded by quotes» (usage/search-syntax).
+ *   Без read_all_orders Shopify віддає лише замовлення за останні 60 днів.
  * - queries/metafieldDefinitions(ownerType: MetafieldOwnerType!, first) → namespace, key, name, type { name }.
  * - objects/InventoryItemMeasurement — лише `weight`: окремих полів габаритів (довжина/ширина/висота) у Shopify НЕМАЄ.
  *   Габарити можуть бути лише в метаполях (тип `dimension` — JSON {"value", "unit"} — або число з одиницею з
@@ -17,11 +21,35 @@ export const DIMENSIONS_PAGE_SIZE = 50;
 /** Визначень метаполів на тип власника (діагностика габаритів). */
 export const METAFIELD_DEFINITIONS_FIRST = 100;
 
+/**
+ * Замовлень на сторінку переліку (найбільше, що дозволяє Shopify). У переліку — лише номер, час і статуси: без адрес і
+ * контактів покупців.
+ */
+export const ORDERS_INDEX_PAGE_SIZE = 250;
+
+/**
+ * Перелік замовлень для перевірки «чи всі є в застосунку» (completeness.server.ts). Від найновіших: якщо замовлень більше,
+ * ніж застосунок читає за раз, без перевірки лишаються найдавніші, а не сьогоднішні.
+ */
+export const ORDERS_INDEX_QUERY = `#graphql
+  query OtOrdersIndex($first: Int!, $after: String, $query: String!) {
+    orders(first: $first, after: $after, sortKey: CREATED_AT, reverse: true, query: $query) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id name createdAt updatedAt cancelledAt test displayFinancialStatus displayFulfillmentStatus }
+    }
+  }`;
+
+/**
+ * Пошук Shopify «створено не раніше ніж» — повний момент часу в UTC. Дата без часу залежала б від часового поясу, який
+ * Shopify у пошуку не документує: через це кількості розходились на замовлення, оформлені біля опівночі.
+ */
+export function ordersCreatedSinceQuery(from: Date): string {
+  return `created_at:>='${from.toISOString().replace(/\.\d{3}Z$/, "Z")}'`;
+}
+
 export const SHOP_OVERVIEW_QUERY = `#graphql
-  query OtShopOverview($ordersQuery: String!, $paidQuery: String!) {
+  query OtShopOverview {
     shop { name myshopifyDomain currencyCode ianaTimezone primaryDomain { host } }
-    allOrders: ordersCount(query: $ordersQuery, limit: null) { count precision }
-    paidOrders: ordersCount(query: $paidQuery, limit: null) { count precision }
     products: productsCount(limit: null) { count precision }
     variants: productVariantsCount(limit: null) { count precision }
     currentAppInstallation { accessScopes { handle } }
@@ -57,11 +85,25 @@ export interface GqlCount {
   precision: string;
 }
 
+/** Замовлення в переліку (OtOrdersIndex). */
+export interface GqlOrderIndexNode {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  cancelledAt: string | null;
+  test: boolean;
+  displayFinancialStatus: string | null;
+  displayFulfillmentStatus: string | null;
+}
+
+export interface GqlOrdersIndex {
+  orders: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: GqlOrderIndexNode[] };
+}
+
 export interface GqlShopOverview {
-  /** ianaTimezone — часовий пояс магазину (межа дня в пошуку Shopify «created_at:>=дата»); у старих імітаціях може бракувати. */
+  /** ianaTimezone — часовий пояс магазину (початок дня для дати, вибраної власником); у старих імітаціях може бракувати. */
   shop: { name: string; myshopifyDomain: string; currencyCode: string; ianaTimezone?: string | null; primaryDomain: { host: string } | null };
-  allOrders: GqlCount | null;
-  paidOrders: GqlCount | null;
   products: GqlCount | null;
   variants: GqlCount | null;
   /** Дозволи, фактично надані цьому встановленню (джерело правди для read_all_orders). */

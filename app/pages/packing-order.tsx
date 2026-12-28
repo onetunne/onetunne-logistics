@@ -65,6 +65,7 @@ import { mismatchNeedsReissue } from "~/modules/packing/parcel-compare";
 import { INITIAL_SCAN_FEEDBACK, scanFeedbackReducer } from "~/modules/packing/scan-feedback";
 import {
   NO_BOX,
+  goodsWithoutBoxGrams,
   initialParcelForm,
   parcelPrefillMarkers,
   prefillForBox,
@@ -231,8 +232,8 @@ function packResult(r: PackPickingResult, locale: Locale): PackingActionResult {
     ok: true,
     message: r.stage === "before_waybill" ? "packing.picking.result.packed" : "packing.picking.result.packedAfterWaybill",
     params: { count: shortage },
-    extra: shortage > 0 ? ["packing.picking.result.shortage"] : [],
-    tone: shortage > 0 ? "warning" : "success",
+    extra: [...(shortage > 0 ? ["packing.picking.result.shortage"] : []), ...(r.weightNeeded ? ["packing.picking.pack.weightNeeded"] : [])],
+    tone: shortage > 0 || r.weightNeeded ? "warning" : "success",
   };
 }
 
@@ -528,6 +529,7 @@ function PickingCard({ data }: { data: Data }) {
           materialsKey: data.materialsKey,
           materials: data.materials.filter((m) => !data.consumedMaterialIds.includes(m.materialId)),
           boxName: data.boxes.find((b) => b.id === packing.boxMaterialId)?.name ?? null,
+          weightNeeded: picking.weightNeeded,
         }
       : null;
   return (
@@ -1169,6 +1171,7 @@ function ParcelCard({ data }: { data: Data }) {
                 {t("packing.parcel.beforeWaybill")}
               </Text>
             ) : null}
+            {data.picking.weightNeeded && packing?.status === "packed" ? <Banner tone="warning">{t("packing.parcel.weightNeeded")}</Banner> : null}
             <ParcelForm key={formKey} data={data} />
           </>
         )}
@@ -1228,11 +1231,14 @@ function ParcelForm({ data }: { data: Data }) {
         ]
           .filter(Boolean)
           .join(" ");
+  const goodsOnlyGrams = goodsWithoutBoxGrams(env, state.boxId);
   const savedWeightShown = parcel.savedWeightGrams !== null && state.weight.trim() === String(parcel.savedWeightGrams);
   const weightHelp = !state.weightManual
     ? prefill.weightGrams
       ? t("packing.parcel.estimateHint", { weight: formatWeight(prefill.weightGrams, locale) })
-      : t("packing.parcel.weighHint")
+      : goodsOnlyGrams !== null
+        ? t("packing.parcel.goodsOnlyHint", { weight: formatWeight(goodsOnlyGrams, locale) })
+        : t("packing.parcel.weighHint")
     : savedWeightShown
       ? t(data.weightCheck?.use === "ignored" ? "packing.parcel.savedIgnoredHint" : "packing.parcel.savedHint")
       : prefill.weightGrams

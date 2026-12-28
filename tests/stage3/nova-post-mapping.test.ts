@@ -10,6 +10,7 @@ import {
   convertMoney,
   describeContents,
   documentFileName,
+  iossApplies,
   looksLikePdf,
   mapCalculationToQuotes,
   mapNovaPostErrorField,
@@ -241,7 +242,7 @@ describe("POST /shipments body mapping", () => {
     }
   });
 
-  it("non-EU destination: no payerFeesCustoms (UA-EU only) and no IOSS; region from province", () => {
+  it("non-EU destination, the caller decided nothing: no payerFeesCustoms and no IOSS; region from province", () => {
     const req = sampleRequest();
     req.recipient = {
       ...req.recipient,
@@ -256,6 +257,27 @@ describe("POST /shipments body mapping", () => {
     expect(body.recipient).not.toHaveProperty("registrationAddressRecipient");
   });
 
+  it("who pays customs: the caller's decision is sent as it is, for any country; null → the field is not sent", () => {
+    const to = (countryCode: "DE" | "GB", customs: Partial<NonNullable<CreateShipmentRequest["customs"]>>) => {
+      const req = sampleRequest();
+      if (countryCode === "GB") {
+        req.recipient = { ...req.recipient, address: { ...req.recipient.address, countryCode: "GB", city: "London", postalCode: "SW1A 1AA" }, registrationAddress: null };
+      }
+      req.customs = { ...req.customs!, ...customs };
+      const { invoice } = buildCreateShipmentBody(req, SETTINGS);
+      return [invoice!.incoterm, invoice!.payerFeesCustoms, "payerFeesCustoms" in invoice!];
+    };
+    expect(to("GB", { incoterm: "DDP", dutiesPayer: "Sender" })).toEqual(["DDP", "Sender", true]);
+    expect(to("GB", { incoterm: "DAP", dutiesPayer: "Recipient" })).toEqual(["DAP", "Recipient", true]);
+    expect(to("GB", { incoterm: "DDP", dutiesPayer: null })).toEqual(["DDP", undefined, false]);
+    expect(to("DE", { incoterm: "DAP", dutiesPayer: "Recipient" })).toEqual(["DAP", "Recipient", true]);
+    expect(to("DE", { incoterm: "DDP", dutiesPayer: null })).toEqual(["DDP", undefined, false]);
+    // Рішення не передали — правило лише для ЄС за умовою поставки.
+    expect(to("DE", { incoterm: "DDP" })).toEqual(["DDP", "Sender", true]);
+    expect(to("DE", { incoterm: "DAP" })).toEqual(["DAP", "Recipient", true]);
+    expect(to("GB", { incoterm: "DDP" })).toEqual(["DDP", undefined, false]);
+  });
+
   it("IOSS only for EUR value up to 150", () => {
     const over = sampleRequest();
     over.customs = { ...over.customs!, totalValue: { amount: "150.01", currency: "EUR" } };
@@ -267,6 +289,15 @@ describe("POST /shipments body mapping", () => {
     const exact = sampleRequest();
     exact.customs = { ...exact.customs!, totalValue: { amount: "150.00", currency: "EUR" } };
     expect(buildCreateShipmentBody(exact, SETTINGS).sender.ioss).toBe("IM1234567890");
+    // Те саме правило для розрахунку вартості (adapter.server.ts quoteRates): лише ввезення до ЄС з-поза ЄС.
+    const EUR = { amount: "100.00", currency: "EUR" };
+    expect(iossApplies("UA", "de ", EUR)).toBe(true);
+    expect([iossApplies("UA", "GB", EUR), iossApplies("PL", "DE", EUR), iossApplies("DE", "DE", EUR), iossApplies("UA", null, EUR)]).toEqual([false, false, false, false]);
+    expect([iossApplies("UA", "DE", null), iossApplies("UA", "DE", { amount: "100.00", currency: "UAH" }), iossApplies("UA", "DE", { amount: "abc", currency: "EUR" })]).toEqual([
+      false,
+      false,
+      false,
+    ]);
   });
 
   it("sender without branch → addressParts from the sender address; empty optional fields are omitted", () => {
@@ -361,6 +392,143 @@ describe("POST /shipments validation (never truncates personal data)", () => {
     req.sender = { ...req.sender, name: "x".repeat(101), taxId: "1".repeat(21), eori: "AB", ioss: "IM12345678901" };
     const err = rejection(() => buildCreateShipmentBody(req, SETTINGS));
     expect(err.details.map((d) => d.field)).toEqual(["shipper.contactName", "shipper.taxId", "shipper.eori", "shipper.ioss"]);
+  });
+
+  it("limits valid from 14 December 2026: phone 20, sender email 150, recipient email 200 — nothing is shortened", () => {
+    const email = (length: number) => `${"a".repeat(length - "@example.test".length)}@example.test`;
+    const req = sampleRequest();
+    req.sender = { ...req.sender, phone: "1".repeat(20), email: email(150) };
+    req.recipient = { ...req.recipient, phone: "2".repeat(20), email: email(200) };
+    const body = buildCreateShipmentBody(req, SETTINGS);
+    expect([body.sender.phone, body.sender.email, body.recipient.phone, body.recipient.email]).toEqual(["1".repeat(20), email(150), "2".repeat(20), email(200)]);
+
+    req.sender = { ...req.sender, phone: "1".repeat(21), email: email(151) };
+    req.recipient = { ...req.recipient, phone: "2".repeat(21), email: email(201) };
+    const err = rejection(() => buildCreateShipmentBody(req, SETTINGS));
+    expect(err.details.map((d) => [d.carrierCode, d.field, d.message])).toEqual([
+      ["sender.phone", "shipper.phone", "sender.phone: longer than 20 characters (21); shorten it"],
+      ["sender.email", "shipper.email", "sender.email: longer than 150 characters (151); shorten it"],
+      ["recipient.phone", "shipping.phone", "recipient.phone: longer than 20 characters (21); shorten it"],
+      ["recipient.email", "email", "recipient.email: longer than 200 characters (201); shorten it"],
+    ]);
+  });
+
+  it.each([
+    ["<", "Test <b> Recipient", /does not accept the characters "<" and ">"/],
+    [">", "Test > Recipient", /does not accept the characters "<" and ">"/],
+    ["a line break", "Test\nRecipient", /line break or another invisible control character/],
+    ["a tab", "Test\tRecipient", /line break or another invisible control character/],
+    ["a control character", "Test\u0007Recipient", /line break or another invisible control character/],
+    ["an HTML entity", "Test &amp; Recipient", /contains an HTML code/],
+    ["a numeric HTML entity", "Test &#39; Recipient", /contains an HTML code/],
+    ["a hexadecimal HTML entity", "Test &#x27; Recipient", /contains an HTML code/],
+  ] as const)("prohibited content since 14 December 2026: %s → a clear problem before the request, never removed silently", (_name, value, message) => {
+    const name = sampleRequest();
+    name.recipient = { ...name.recipient, name: value };
+    const err = rejection(() => buildCreateShipmentBody(name, SETTINGS));
+    expect(err.details).toHaveLength(1);
+    expect([err.details[0]!.carrierCode, err.details[0]!.field]).toEqual(["recipient.name", "order"]);
+    expect(err.details[0]!.message).toMatch(message);
+    // Саме значення (ім'я покупця) у повідомленні не повторюється.
+    expect(err.message).not.toContain(value);
+    // Те саме для опису товару — і в міжнародному, і у внутрішньому відправленні (parcelDescription).
+    const goods = sampleRequest();
+    goods.customsItems = [{ ...goods.customsItems[0]!, description: value }];
+    expect(rejection(() => buildCreateShipmentBody(goods, SETTINGS)).details.map((d) => d.carrierCode)).toEqual(["invoice.items.0.nameEng"]);
+    const domestic = sampleRequest({ customs: null, customsItems: goods.customsItems });
+    domestic.recipient = { ...domestic.recipient, registrationAddress: null, address: { ...domestic.recipient.address, countryCode: "UA" } };
+    expect(rejection(() => buildCreateShipmentBody(domestic, SETTINGS)).details.map((d) => d.carrierCode)).toEqual(["parcels.parcelDescription"]);
+  });
+
+  it("ordinary punctuation is allowed: &, quotes, apostrophes, slashes, «A&B;» without a code", () => {
+    const req = sampleRequest();
+    for (const name of ["Smith & Sons", "O'Neil \"Test\"", "Müller/Schmidt", "A & B; C", "№ 5 (2)"]) {
+      req.recipient = { ...req.recipient, name };
+      expect(buildCreateShipmentBody(req, SETTINGS).recipient.name).toBe(name);
+    }
+  });
+
+  it("address line 2 that only repeats other fields is not sent (Nova Post refuses equal values); anything new is", () => {
+    const note = (address2: string | null, over: Partial<CreateShipmentRequest["recipient"]["address"]> = {}) => {
+      const req = sampleRequest();
+      req.recipient = { ...req.recipient, address: { ...req.recipient.address, ...over, address2 } };
+      return buildCreateShipmentBody(req, SETTINGS).recipient.addressParts!.note;
+    };
+    // Адреса: Teststrasse 5, 10178 Berlin.
+    for (const repeat of ["Teststrasse 5", "teststrasse 5", "5 Teststrasse", "Teststrasse", "Berlin", "10178", "10178 Berlin", "Teststrasse 5, 10178 Berlin"]) {
+      expect(note(repeat), repeat).toBeUndefined();
+    }
+    expect(note("Bavaria", { province: "Bavaria" })).toBeUndefined();
+    // Нове — лишається повністю, навіть якщо частина повторюється.
+    for (const own of ["Apt 3", "Teststrasse 5, Apt 3", "Berlin Mitte", "Hinterhof", "5a", "Teststrasse 5 5"]) expect(note(own), own).toBe(own);
+    expect(note(null)).toBeUndefined();
+  });
+
+  it("address line 2 = the building number: could be the flat, so a person decides — not dropped silently", () => {
+    const req = sampleRequest();
+    req.recipient = { ...req.recipient, address: { ...req.recipient.address, address2: " 5 " } };
+    const err = rejection(() => buildCreateShipmentBody(req, SETTINGS));
+    expect(err.details.map((d) => [d.carrierCode, d.field])).toEqual([["recipient.addressParts.note", "shipping.address2"]]);
+    expect(err.details[0]!.message).toContain('write it as "Flat 5"');
+    // Відправник без відділення — те саме в налаштуваннях відправника.
+    const sender = sampleRequest();
+    sender.sender = { ...sender.sender, branchCode: null, address: { ...sender.sender.address, street: "Test street", building: "1", address2: "1" } };
+    expect(rejection(() => buildCreateShipmentBody(sender, SETTINGS)).details.map((d) => d.carrierCode)).toEqual(["sender.addressParts.note"]);
+  });
+
+  describe("the flat written in address line 1 (CarrierAddress.unit)", () => {
+    type Address = CreateShipmentRequest["recipient"]["address"];
+    const withAddress = (over: Partial<Address>) => {
+      const req = sampleRequest();
+      req.recipient = { ...req.recipient, address: { ...req.recipient.address, address2: null, ...over } };
+      return req;
+    };
+    const note = (over: Partial<Address>) => buildCreateShipmentBody(withAddress(over), SETTINGS).recipient.addressParts!.note;
+
+    it("goes to the note, before address line 2; a repeat is not written twice", () => {
+      expect(note({ unit: "Whg 3" })).toBe("Whg 3");
+      expect(note({ unit: "Whg 3", address2: "c/o Muster" })).toBe("Whg 3, c/o Muster");
+      for (const address2 of ["Whg 3", "whg. 3", "Teststrasse 5", "Whg 3, Teststrasse 5, Berlin"]) expect(note({ unit: "Whg 3", address2 }), address2).toBe("Whg 3");
+      expect(note({ unit: "3. OG, Hinterhaus", address2: "Hinterhaus" })).toBe("3. OG, Hinterhaus");
+      // Саме число може бути номером дверей на цьому поверсі — не губимо.
+      expect(note({ unit: "3. OG", address2: "3" })).toBe("3. OG, 3");
+      // Квартира з тим самим номером, що й будинок, — нічого не зникає.
+      expect(note({ unit: "Flat 5" })).toBe("Flat 5");
+      // Решта рядка 1 — лише місто чи індекс: рівні значення в різних полях перевізник відхиляє.
+      for (const unit of ["Berlin", "10178 Berlin", "", null]) expect(note({ unit }), String(unit)).toBeUndefined();
+      expect(note({ unit: "Berlin", address2: "Apt 3" })).toBe("Apt 3");
+    });
+
+    it("the limit of 100 characters: the flat is never cut, a person shortens address line 2", () => {
+      expect(note({ unit: "Whg 3", address2: "x".repeat(93) })).toBe(`Whg 3, ${"x".repeat(93)}`);
+      const err = rejection(() => buildCreateShipmentBody(withAddress({ unit: "Whg 3", address2: "x".repeat(94) }), SETTINGS));
+      expect(err.details).toEqual([
+        {
+          field: "shipping.address2",
+          carrierCode: "recipient.addressParts.note",
+          message:
+            "recipient.addressParts.note: the flat from address line 1 and address line 2 together are longer than 100 characters (101): shorten address line 2",
+        },
+      ]);
+    });
+
+    it("sender collected from an address: the same rule", () => {
+      const req = sampleRequest();
+      req.sender = { ...req.sender, branchCode: null, address: { ...req.sender.address, address2: null, street: "вул. Тестова", building: "1", unit: "оф. 3" } };
+      expect(buildCreateShipmentBody(req, SETTINGS).sender.addressParts).toMatchObject({ street: "вул. Тестова", building: "1", note: "оф. 3" });
+    });
+
+    it("registered address: apartment only when it is a number of at most 10 characters", () => {
+      const apartment = (unit: string | null) => {
+        const req = sampleRequest();
+        req.recipient = { ...req.recipient, registrationAddress: { ...req.recipient.registrationAddress!, unit } };
+        return buildCreateShipmentBody(req, SETTINGS).recipient.registrationAddressRecipient;
+      };
+      const rest = { city: "Hamburg", street: "Testweg", zipCode: "20095", building: "7" };
+      expect(apartment("Whg 3")).toStrictEqual({ ...rest, apartment: "Whg 3" });
+      expect(apartment("II. em. 3.")).toStrictEqual({ ...rest, apartment: "II. em. 3." });
+      for (const unit of ["3. OG links", "Hinterhaus", "20095 Hamburg", null]) expect(apartment(unit), String(unit)).toStrictEqual(rest);
+    });
   });
 
   it("characters are counted as code points (Cyrillic 100 chars is fine)", () => {
@@ -1159,6 +1327,23 @@ describe("rates mapping", () => {
     expect(mapCalculationToQuotes(res, { tariffCurrency: "UAH", incoterm: "DAP", invoiceSent: false })[0]!.dutiesEstimate).toBeNull();
     expect(mapCalculationToQuotes({ services: [{ deliveryType: "uuid-y", cost: 6 }] }, { tariffCurrency: "UAH", incoterm: "DAP", invoiceSent: false })).toEqual([]);
     expect(mapCalculationToQuotes(null, { tariffCurrency: "UAH", incoterm: "DAP", invoiceSent: false })).toEqual([]);
+  });
+
+  it("the currency of the response (services[].currencyCode) wins; the setting is only a fallback", () => {
+    const opts = { tariffCurrency: "EUR", incoterm: "DDP", invoiceSent: true } as const;
+    const quote = (...services: Record<string, unknown>[]) =>
+      mapCalculationToQuotes({ services: services.map((s) => ({ deliveryTypeName: "standard", ...s })) }, opts).map((q) => [q.price, q.dutiesEstimate]);
+    // Гривні не показуються як євро, навіть якщо в налаштуваннях EUR.
+    expect(quote({ cost: 410.5, senderPayerFeesCustomsCost: 7, currencyCode: "UAH" }, { cost: 0.1, currencyCode: "UAH" })).toEqual([
+      [{ amount: "410.60", currency: "UAH" }, { amount: "7.00", currency: "UAH" }],
+    ]);
+    // Немає коду або це не код ISO → валюта з налаштувань.
+    for (const currencyCode of [undefined, null, "", "uah", "₴", "UAHX", 980]) {
+      expect(quote({ cost: 5, currencyCode }), String(currencyCode)).toEqual([[{ amount: "5.00", currency: "EUR" }, null]]);
+    }
+    expect(quote({ cost: 5, currencyCode: "UAH" }, { cost: 1 })).toEqual([[{ amount: "6.00", currency: "UAH" }, null]]);
+    // Рядки одного тарифу в різних валютах не додаються.
+    expect(quote({ cost: 5, currencyCode: "UAH" }, { cost: 1, currencyCode: "EUR" })).toEqual([]);
   });
 
   it("exact money helpers", () => {

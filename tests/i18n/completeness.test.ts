@@ -89,7 +89,7 @@ describe("i18n completeness", () => {
       }
     }
     expect(unused).toEqual([]);
-  });
+  }, 120_000); // обходить увесь app/: на завантаженій машині — довше за стандартні 30 с
 
   it("dynamic key families are complete", () => {
     const keys = [

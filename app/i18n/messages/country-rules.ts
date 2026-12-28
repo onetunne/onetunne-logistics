@@ -9,12 +9,12 @@ const messages: MessageModule = {
     "countryRules.info.owner":
       "Ці правила одразу використовує перевірка даних замовлень. Після збереження відкриті замовлення цієї країни (ще без накладної) перевіряються повторно.",
     "countryRules.info.readOnly": "Перегляд правил. Змінювати правила може лише власник.",
-    "countryRules.verify.title": "Типові правила потребують перевірки",
+    "countryRules.verify.title": "Частину правил ще не звірено",
     "countryRules.verify.body":
-      "Правил зі значком «Потребує перевірки» (типові значення, ще не перевірені бізнесом): {count}. Перед роботою з реальними замовленнями перевірте формат індексу, обов’язкові поля і платника мита, потім натисніть «Позначити як перевірене» в правилі країни.",
+      "Таких правил: {count}. Типові правила в робочому магазині застосунок звіряє сам, раз на добу. Правила, які ви змінювали, перевірте самі й натисніть «Позначити як перевірене».",
     "countryRules.verify.rule":
-      "Це типове правило ще не перевірене (значок «Потребує перевірки»). Перевірте значення й натисніть «Позначити як перевірене» — значок зникне, а зміну буде записано в історію.",
-    "countryRules.verify.ruleReadOnly": "Це типове правило ще не перевірене власником (значок «Потребує перевірки»).",
+      "Це правило ще не звірено. Якщо ви його змінювали, перевірте значення й натисніть «Позначити як перевірене». Типове правило в робочому магазині застосунок звірить сам.",
+    "countryRules.verify.ruleReadOnly": "Це правило ще не звірено.",
     "countryRules.verify.button": "Позначити як перевірене",
 
     "countryRules.filters.searchPlaceholder": "Код (DE) або назва країни",
@@ -22,7 +22,7 @@ const messages: MessageModule = {
     "countryRules.filters.shipping.all": "Усі",
     "countryRules.filters.shipping.enabled": "Лише дозволена",
     "countryRules.filters.shipping.disabled": "Лише заборонена",
-    "countryRules.filters.changed": "Лише змінені відносно типових (або додані власником)",
+    "countryRules.filters.changed": "Лише змінені або додані власником",
     "countryRules.list.count": "Показано країн: {shown} з {total}",
     "countryRules.list.empty.title": "Нічого не знайдено",
     "countryRules.list.empty.description": "Змініть пошуковий запит або скиньте фільтри.",
@@ -31,7 +31,7 @@ const messages: MessageModule = {
 
     "countryRules.badge.changed": "Змінено",
     "countryRules.badge.custom": "Додано власником",
-    "countryRules.badge.verify": "Потребує перевірки",
+    "countryRules.badge.verify": "Ще не звірено",
     "countryRules.badge.default": "Типове",
 
     "countryRules.detail.close": "До списку",
@@ -44,19 +44,21 @@ const messages: MessageModule = {
     "countryRules.field.postalCodeRequired": "Поштовий індекс обов’язковий",
     "countryRules.field.postalCodePattern": "Формат індексу (регулярний вираз)",
     "countryRules.field.postalCodePatternHelp":
-      "Перевіряється весь індекс після нормалізації (верхній регістр, зайві пробіли прибрано). Напр. ^\\d{5}$ — п’ять цифр. Порожнє поле — формат не перевіряється.",
+      "Необов’язково: порожнє поле — формат не перевіряється. Напр. ^\\d{5}$ — п’ять цифр. Перевіряється весь індекс після нормалізації (верхній регістр, зайві пробіли прибрано).",
     "countryRules.field.postalCodeExample": "Приклад індексу",
-    "countryRules.field.postalCodeExampleHelp": "Має відповідати формату. Показується менеджерам як підказка.",
+    "countryRules.field.postalCodeExampleHelp": "Необов’язково. Показується менеджерам як підказка; має відповідати формату.",
     "countryRules.field.provinceRequired": "Регіон (область/штат) обов’язковий",
     "countryRules.field.phoneRequired": "Телефон одержувача обов’язковий",
     "countryRules.field.dutyPayer": "Платник мита",
+    "countryRules.field.dutyPayerHelp":
+      "Лише для довідки: у накладній платника визначають ваші «Умови поставки» (Налаштування, «Митні документи») і довідник Nova Post.",
     "countryRules.field.notes": "Примітки",
-    "countryRules.field.notesHelp": "До 500 символів. Не вносьте персональні дані.",
+    "countryRules.field.notesHelp": "Необов’язково. До 500 символів, без персональних даних.",
     "countryRules.field.countryCode": "Код країни (ISO 3166-1, 2 літери)",
     "countryRules.field.countryCodeHelp": "Напр. NO, CH, US. Країна ще не повинна бути в списку.",
     "countryRules.field.nameUk": "Назва українською",
     "countryRules.field.nameEn": "Назва англійською",
-    "countryRules.field.nameHelp": "Порожнє поле — стандартна назва країни.",
+    "countryRules.field.nameHelp": "Необов’язково: порожнє поле — стандартна назва країни.",
 
     "countryRules.test.title": "Перевірити індекс",
     "countryRules.test.description": "Перевірка на сервері: індекс нормалізується так само, як під час перевірки замовлення.",
@@ -84,6 +86,8 @@ const messages: MessageModule = {
     "countryRules.history.source.update": "зміна",
     "countryRules.history.source.reset": "повернення до типового",
     "countryRules.history.source.verify": "позначено як перевірене",
+    "countryRules.history.auto.verify": "звірено автоматично",
+    "countryRules.history.auto.update": "оновлено автоматично",
     "countryRules.history.by.system": "Система",
     "countryRules.history.by.owner": "Власник",
     "countryRules.history.change": "{field}: {from} → {to}",
@@ -112,12 +116,12 @@ const messages: MessageModule = {
     "countryRules.info.owner":
       "Order data validation uses these rules immediately. After saving, open orders for this country (without a waybill yet) are re-checked.",
     "countryRules.info.readOnly": "Read-only view. Only the owner can change rules.",
-    "countryRules.verify.title": "Default rules need verification",
+    "countryRules.verify.title": "Some rules have not been checked yet",
     "countryRules.verify.body":
-      "Rules with the “Needs verification” badge (default values not yet confirmed by the business): {count}. Before working with real orders, check the postal code format, required fields and duty payer, then click “Mark as verified” in the country rule.",
+      "Such rules: {count}. In the live store the app checks default rules by itself, once a day. Check the rules you changed yourself and press “Mark as verified”.",
     "countryRules.verify.rule":
-      "This default rule has not been verified yet (“Needs verification” badge). Check the values and click “Mark as verified” — the badge disappears and the change is recorded in the history.",
-    "countryRules.verify.ruleReadOnly": "This default rule has not been verified by the owner yet (“Needs verification” badge).",
+      "This rule has not been checked yet. If you changed it, check the values and press “Mark as verified”. In the live store the app checks a default rule by itself.",
+    "countryRules.verify.ruleReadOnly": "This rule has not been checked yet.",
     "countryRules.verify.button": "Mark as verified",
 
     "countryRules.filters.searchPlaceholder": "Code (DE) or country name",
@@ -125,7 +129,7 @@ const messages: MessageModule = {
     "countryRules.filters.shipping.all": "All",
     "countryRules.filters.shipping.enabled": "Allowed only",
     "countryRules.filters.shipping.disabled": "Prohibited only",
-    "countryRules.filters.changed": "Only changed from defaults (or added by the owner)",
+    "countryRules.filters.changed": "Only changed or added by the owner",
     "countryRules.list.count": "Countries shown: {shown} of {total}",
     "countryRules.list.empty.title": "Nothing found",
     "countryRules.list.empty.description": "Change the search query or reset the filters.",
@@ -134,7 +138,7 @@ const messages: MessageModule = {
 
     "countryRules.badge.changed": "Changed",
     "countryRules.badge.custom": "Added by owner",
-    "countryRules.badge.verify": "Needs verification",
+    "countryRules.badge.verify": "Not checked yet",
     "countryRules.badge.default": "Default",
 
     "countryRules.detail.close": "Back to list",
@@ -147,19 +151,21 @@ const messages: MessageModule = {
     "countryRules.field.postalCodeRequired": "Postal code is required",
     "countryRules.field.postalCodePattern": "Postal code format (regular expression)",
     "countryRules.field.postalCodePatternHelp":
-      "The whole postal code is checked after normalisation (upper case, extra spaces removed). E.g. ^\\d{5}$ — five digits. Empty — the format is not checked.",
+      "Optional: empty means the format is not checked. E.g. ^\\d{5}$ — five digits. The whole postal code is checked after normalisation (upper case, extra spaces removed).",
     "countryRules.field.postalCodeExample": "Postal code example",
-    "countryRules.field.postalCodeExampleHelp": "Must match the format. Shown to managers as a hint.",
+    "countryRules.field.postalCodeExampleHelp": "Optional. Shown to managers as a hint; must match the format.",
     "countryRules.field.provinceRequired": "Region (state/province) is required",
     "countryRules.field.phoneRequired": "Recipient phone is required",
     "countryRules.field.dutyPayer": "Duty payer",
+    "countryRules.field.dutyPayerHelp":
+      "For reference only: in the waybill the payer comes from your “Delivery terms” (Settings, “Customs documents”) and the Nova Post directory.",
     "countryRules.field.notes": "Notes",
-    "countryRules.field.notesHelp": "Up to 500 characters. Do not enter personal data.",
+    "countryRules.field.notesHelp": "Optional. Up to 500 characters, no personal data.",
     "countryRules.field.countryCode": "Country code (ISO 3166-1, 2 letters)",
     "countryRules.field.countryCodeHelp": "E.g. NO, CH, US. The country must not be in the list yet.",
     "countryRules.field.nameUk": "Name in Ukrainian",
     "countryRules.field.nameEn": "Name in English",
-    "countryRules.field.nameHelp": "Empty — the standard country name.",
+    "countryRules.field.nameHelp": "Optional: empty means the standard country name.",
 
     "countryRules.test.title": "Test a postal code",
     "countryRules.test.description": "Checked on the server: the code is normalised the same way as during order validation.",
@@ -187,6 +193,8 @@ const messages: MessageModule = {
     "countryRules.history.source.update": "change",
     "countryRules.history.source.reset": "restored to default",
     "countryRules.history.source.verify": "marked as verified",
+    "countryRules.history.auto.verify": "checked automatically",
+    "countryRules.history.auto.update": "updated automatically",
     "countryRules.history.by.system": "System",
     "countryRules.history.by.owner": "Owner",
     "countryRules.history.change": "{field}: {from} → {to}",

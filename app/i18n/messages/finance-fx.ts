@@ -125,9 +125,9 @@ const messages: MessageModule = {
 
     "financeFx.checkout.title": "Курси для тарифів Checkout (не фінансові)",
     "financeFx.checkout.description":
-      "Ці курси перераховують лише тарифи доставки в кошику Shopify (етап 3) і у фінансах не застосовуються. Змінюються в «Налаштуваннях» (тарифи Checkout).",
+      "Ці курси перераховують лише тарифи доставки в кошику Shopify (етап 3) і у фінансах не застосовуються. Змінюються в «Налаштуваннях» (тарифи Checkout). Якщо свого курсу немає, діє офіційний курс НБУ.",
     "financeFx.checkout.row": "1 {currency} = {rate} {base}",
-    "financeFx.checkout.empty": "Курсів для тарифів Checkout немає.",
+    "financeFx.checkout.empty": "Своїх курсів немає — діють офіційні курси НБУ.",
     "financeFx.checkout.on": "Тарифи Checkout увімкнено.",
     "financeFx.checkout.off": "Тарифи Checkout вимкнено.",
     "financeFx.checkout.link": "Відкрити налаштування",
@@ -312,9 +312,9 @@ const messages: MessageModule = {
 
     "financeFx.checkout.title": "Rates for Checkout shipping rates (not financial)",
     "financeFx.checkout.description":
-      "These rates only convert shipping rates in the Shopify checkout (stage 3) and are not used in finance. They are changed in «Settings» (Checkout rates).",
+      "These rates only convert shipping rates in the Shopify checkout (stage 3) and are not used in finance. They are changed in «Settings» (Checkout rates). Without your own rate the official NBU rate applies.",
     "financeFx.checkout.row": "1 {currency} = {rate} {base}",
-    "financeFx.checkout.empty": "There are no rates for Checkout shipping rates.",
+    "financeFx.checkout.empty": "No own rates — the official NBU rates apply.",
     "financeFx.checkout.on": "Checkout shipping rates are on.",
     "financeFx.checkout.off": "Checkout shipping rates are off.",
     "financeFx.checkout.link": "Open settings",
