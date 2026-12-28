@@ -53,7 +53,12 @@ const forms = (a: string) => {
   const spaced = i!.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
   return [a, `${i},${f}`, `${spaced},${f}`, `${spaced.replace(/ /g, " ")},${f}`, `${spaced.replace(/ /g, " ")},${f}`, `${i!.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${f}`, `-${a}`, `${i}${f}`];
 };
-const leaked = (body: string) => SENTINELS.filter((s) => forms(s).some((f) => body.includes(f)));
+// Форма «лише цифри» (сума в копійках, напр. 61329) — лише як окреме число: інакше її знаходить випадковий UUID сторінки
+// (шістнадцяткові символи), і тест хибно падає (так було в повному прогоні на PostgreSQL 2026-12-28: /warehouse/materials і
+// /warehouse/kits, ідентифікатори матеріалів). Інші форми мають «.» або «,» і в UUID не трапляються.
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const containsForm = (body: string, f: string) => (/^\d+$/.test(f) ? new RegExp(`(?<![0-9A-Za-z])${escapeRe(f)}(?![0-9A-Za-z])`).test(body) : body.includes(f));
+const leaked = (body: string) => SENTINELS.filter((s) => forms(s).some((f) => containsForm(body, f)));
 const FINANCE_KEY = /(profit|прибут|cogs|собіварт|margin|rentab|рентаб|revenue|оборот|turnover)/i;
 
 let env: TestEnv;
