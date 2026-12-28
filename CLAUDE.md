@@ -224,7 +224,7 @@ tests/            unit + інтеграційні тести (PGlite)
   §24; перевірка власником — `docs/stage6-testing.md`; E2E — `npm run test:e2e:stage6` (лише демо, скидає демо-дані; частини — `E2E_ONLY=…,s5d`).
 - Карта модулів: `finance/core` (журнал, ключі, доступ `requireFinance`/`canFinance`, блокування, знімки, реєстр F8
   `contracts.ts`), `finance/periods` (закриття місяця, чек-лист), `fx` (`rateFor` — єдине джерело курсів; НБУ —
-  `fx.nbuEnabled`, типово вимкнено), `costing` (оцінка запасів), `finance-sync` (факти Shopify, RC1–RC5),
+  `fx.nbuEnabled`; у робочому режимі вмикає правило `currencyRates`), `costing` (оцінка запасів), `finance-sync` (факти Shopify, RC1–RC5),
   `order-finance` (`syncOrderFinance` — прибуток замовлення), `shipping-costs` + `finance-import` (оцінки перевізника,
   імпорт рахунків XLSX/CSV), `expenses`, `partners`, `returns`, `finance-analytics` (P&L, панель, аналітика,
   `buildReportData`), `finance-reports` (знімки, експорт, команди для Telegram, набір для ШІ — `docs/finance-readiness.md`;
@@ -395,14 +395,15 @@ tests/            unit + інтеграційні тести (PGlite)
   `STORE_DATA_TABLES`/`STORE_KEPT_TABLES` і `DEMO_RESET_TABLES`/`DEMO_RESET_KEPT_TABLES` (тести store-switch, demo-reset); фінансовий журнал
   копіюється напряму (виняток із F2 — точність доведено контрольними сумами). Після перевірки — `after-restore.server.ts`:
   черга повідомлень → skipped, курсори → «зараз», підтвердження бота й масові операції закрито, завдання з наслідками
-  поза застосунком (`RESTORE_STALE_JOB_TYPES`) — failed. Нагадування на головній — `loadBackupStatus` (7 днів).
+  поза застосунком (`RESTORE_STALE_JOB_TYPES`) — failed. Нагадувань про копію на головній немає (база на платному тарифі Render: PITR 3 дні;
+  власник просив не просити копій без технічної причини) — стан видно лише на сторінці копії й у «Готовності» (за бажанням).
 - Тести: `tests/stage3/tracking-returns`, `tests/ops/{worker-lease,worker-stuck-creating,worker-shutdown-signal,migration-0017}`,
   `tests/ops/monitoring/{owner-alerts-routing,tracking-outage-delays}`, `tests/stage8/{telegram/photos,notifications/delivery,core/reprocess}`,
   `tests/backup/*`, `tests/pages/{settings-confidential,dashboard-tracking-outage}` (PGlite і PostgreSQL).
 - Нічого з етапу 8 не перевірено на справжньому Telegram, Render, Shopify, Nova Post чи основному магазині.
 
 ## Технічне завершення перед запуском (2026-12-19)
-- Стан і наступний крок — `DEVELOPMENT_CHECKPOINT.md` §0; кроки власника — `docs/launch-plan.md` §8. Коміти — з префіксом
+- Стан і наступний крок — `DEVELOPMENT_CHECKPOINT.md` §0; кроки власника — `docs/launch-plan.md` §1, §3. Коміти — з префіксом
   `[skip render]` (інакше автодеплой робочого сервера); «Save, rebuild and deploy» у Render теж розгортає останній коміт гілки.
 - **Лише справжні дані в накладній** (`modules/shipments/real-data.ts`): для `carrier.mode === "live"` накладна не створюється
   з підстановкою (`SUBSTITUTE_DATA_CODES`: шаблонна упаковка, коробка без розмірів, невідома тара при розрахунковій вазі,
@@ -428,25 +429,68 @@ tests/            unit + інтеграційні тести (PGlite)
 - Склад і Telegram: «Зібрано» / «Запаковано» — лише без відкритого «Немає товару» (`assertNoOpenMissingItem`);
   `PACKING_ALERT_CODES` (скасування після пакування — одразу власнику); «нове замовлення» для карток і сповіщень — до 14 днів
   від оформлення (`NEW_ORDER_MAX_AGE_MS`).
-- **«Звірка з накладними Nova Post»** (2026-12-21; «Налаштування → Nova Post», лише власник — `settings.manage` + роль owner):
-  `integrations/carriers/nova-post/shipment-list.ts` (чистий розбір GET /shipments — ЛИШЕ дозволені поля; з recipient —
-  тільки countryCode; note, tracking[], parcel_description, ПІБ / телефони / адреси одержувача НІКОЛИ не читаються),
-  `modules/carrier-review/nova-post-review.ts` (чистий аналіз), `.server.ts` (≤ 3 сторінки по 50, відстеження ≤ 20 номерів
-  адаптером з `allowShipmentCreation: false`; лише GET; журнал і аудит — лише кількості), `components/nova-post-review.tsx`.
-  Правила: реквізити, договір і контакти відправника — лише «збігається / інше»; значення поля товару — лише ОДНЕ (кілька →
-  «різні значення», не заповнюється); «одне для всіх накладних» поширюється на каталог лише якщо рядки належать ≥ 2 різним
-  товарам; матеріал — лише `materialEng`; вага лише показується. План застосовує власник кнопкою (`applyNovaPostReviewPlan`):
-  перед записом звужується до полів, які ДОСІ порожні → імпорт налаштувань (розділ `products`). Замовлення з накладною в
-  кабінеті, яким застосунок ще «потрібна накладна», показуються як ризик дубля; жодного зіставлення → попередження (не «дублів
-  немає»); добір замовлень — і за цифрами номера. Діагностика без номерів і ПД: формат номерів (`valueShape`), пробні GET-запити,
-  коли відстеження не повернуло нічого (`REVIEW_PROBE_KINDS`; `tracking_world` — FullTracking на api.novapost.com, бо
-  номери UA — 14 цифр, а метод описує `[A-Z]{4}\d{10}`), і рядок «Висновок» (`trackingDiagnosis`, `orderMatchDiagnosis`).
-  HS-код звірка НІКОЛИ не заповнює (`REVIEW_AUTO_FILL_FIELDS`; лише лічильник `hsSuggested`) — підтверджує власник.
-  Реквізити відправника при розбіжності — власнику обидва значення (`shown`; договір / ЄДРПОУ / телефон — останні 4,
-  email — `maskSensitive`); «Взяти з накладних» (`applyNovaPostSenderValues`) — лише назва й контактна особа, одне значення
-  в усіх накладних; у журнал і аудит — лише назви полів. Матеріал для знайдених варіантів — «Товари»
-  (`products/bulk-material.server.ts`, лише власник, ≤ 500, перевірка кількості). Тести — `tests/carriers/nova-post-review*.test.ts`,
-  `tests/pages/products.test.ts`.
+- **«Звірка з накладними Nova Post»** («Налаштування → Nova Post», лише власник — `settings.manage` + роль owner; щодня її ж
+  запускає правило `novaPostCabinet`): розбір GET /shipments — `integrations/carriers/nova-post/shipment-list.ts` (ЛИШЕ дозволені
+  поля; з recipient — тільки countryCode; note, tracking[], parcel_description, ПІБ / телефони / адреси одержувача НІКОЛИ не
+  читаються), аналіз — `carrier-review/nova-post-review.ts` (чистий), читання й зіставлення — `cabinet.server.ts` (нижче).
+  Результат зберігається (`review-state.server.ts`; зміна форми → `REVIEW_STATE_FORMAT`). Правила: значення поля товару — лише
+  ОДНЕ (кілька → «різні значення», не заповнюється); матеріал — лише `materialEng`; вага лише показується; HS-код звірка НІКОЛИ
+  не заповнює (`REVIEW_AUTO_FILL_FIELDS`); план звужується до полів, які ДОСІ порожні. Реквізити при розбіжності — власнику
+  обидва значення (договір / ЄДРПОУ / телефон — останні 4, email — `maskSensitive`); у журнал і аудит — лише назви полів і
+  кількості. Матеріал для знайдених варіантів — «Товари» (`products/bulk-material.server.ts`, лише власник, ≤ 500).
+  Тести — `tests/carriers/{nova-post-review*,cabinet*,waybill-order-match}.test.ts`, `tests/pages/products.test.ts`.
+
+## Автоматичне налаштування й щоденний самоконтроль (2026-12-28, другий раунд)
+- Міграцій немає (остання — 0017), тож копія бази перед оновленням не потрібна: НЕ просити її в власника без технічної
+  причини. Службовий стан — рядки `state.*` таблиці `settings` через `settings/app-state.server.ts` (`APP_STATE_KEYS`,
+  прив'язка до магазину, `format`); це не налаштування власника; нова форма → `format` + 1; відновлення з копії —
+  `backup/restore-rules.ts`.
+- **Автоматичне заповнення** (`modules/autoconfig/`): правила `AUTO_RULES` (types.ts), кожне ізольоване; завдання
+  `settings.autoconfig` — ≈ 90 с після старту нової версії, далі щогодинна ланка перевіряє, чи якомусь правилу час
+  (`dueAutoRules`: успіх — доба, очікування / збій — 1 / 6 / 24 год). МАЄ: заповнювати лише ПОРОЖНЄ й лише значенням із
+  джерела (доручення власника, Shopify, прийняті накладні кабінету, НБУ, довідник Nova Post, документація) через наявні
+  сервіси (версія, історія, аудит) від `SYSTEM_ACTOR`; `memory` — що вже заповнено: змінене чи очищене людиною НІКОЛИ не
+  заповнюється вдруге. НІКОЛИ: HS-коди, вага, розміри й тара, номер договору, підтвердження («виробляємо самі», адреса
+  реєстрації), відкриття обліку, режим автоматизації, `NOVA_POST_SHIPMENTS_ENABLED`. Нове правило → `AUTO_RULES` +
+  `rules.server.ts` + тексти uk/en `i18n/messages/autoconfig.ts` + рядок у таблиці `docs/launch-plan.md` §2.
+- **Матеріал «Steel»** — лише товари WHEELIE BAR (`products/wheelie-bar.ts`: сумнівна назва чи інший матеріал у сусіднього
+  варіанта → питання власнику); перевизначення застосунку, замовлення повторно не перевіряються. Матеріал, який уже хтось
+  записував (`details.fields` у журналі), правило не повертає. Правило кабінету без кліку заповнює лише країну походження
+  (`RULE_FILL_FIELDS`) і юридичну назву — описи й матеріал з накладних лише кнопкою; кирилиця в англійські поля не
+  переноситься. Форма товару надсилає показані значення (`shown`): незмінене людиною поле не перезаписується.
+- **Курси НБУ** вмикаються правилом `currencyRates` один раз; пропуски від першого замовлення дозавантажує
+  `fx/nbu-gaps.server.ts`; розрахунок доставки бере їх, коли свого курсу власника немає (`rates/official-fx.server.ts`).
+- **Правила країн:** типові правила, яких людина не змінювала, оновлює й підтверджує `confirmDefaultCountryRules`
+  (зміна типового правила в коді доходить до бази сама); формати — libaddressinput Google + документація Nova Post.
+- **Відстеження Nova Post** (`nova-post/tracking-sources.ts`, `tracking-fallback.server.ts`): методи full → full_world →
+  history → history_world → list; робочий метод пам'ятається для формату номерів (`state.nova_post_tracking`). Статус
+  документа (`carriers/document-status.ts`, `basis: "document"`) НІКОЛИ не доводить передачі. Факти документації й
+  невідоме — `docs/carrier-api-analysis.md`.
+- **Хто платить мито:** `nova-post/customs-fees.ts` (`decideCustomsPayer`) + `customs/customs-fees.server.ts`
+  (`resolveCustomsPayer`; довідник `/dictionary/customs-fees/{код}` раз на добу). Одне рішення для накладної, перевірки перед
+  створенням, інвойсу, розрахунку Checkout, фінансів і правил країн. DDP власника не змінюється: країна не дозволяє або
+  вартість понад межу → DAP + Recipient; довідник не відповів → DDP з позначкою «не підтверджено».
+- **Кабінет Nova Post** (`carrier-review/cabinet.server.ts` `refreshCabinet`, лише GET, ≤ 5 × 100): прочитати → зіставити
+  (`waybill-order-match.ts`: номер накладної ↔ номер відстеження Shopify; номер замовлення — лише з країною, датою й
+  ДОВЕДЕНИМ форматом) → `state.nova_post_cabinet`. Текст clientOrder / customerNumber НІКОЛИ не зберігається й не
+  журналюється (лише `valueShape`). Зміна форми результату звірки → `REVIEW_STATE_FORMAT`.
+- **Захист від другої накладної** (`shipments/external-waybills.server.ts`): накладна, зроблена поза застосунком (номер із
+  Shopify або зіставлена в кабінеті), блокує нову; для справжнього перевізника кабінет має бути прочитаний ≤ 3 хв тому й
+  сягати дати замовлення, інакше `duplicate_check_unavailable`. Обхід — лише рішення власника з причиною для показаних номерів.
+- **Адреси й зважені посилки:** `splitStreetAndBuilding(address1, countryCode)` повертає й квартиру (`unit`); незрозумілий
+  номер → null і попередження ADDRESS_BUILDING_UNCLEAR; нова відмова в `nova-post/mapping.ts` → рядок у
+  `components/carrier-problem.ts`. Вага зваженої посилки з ОДНІЄЮ відправленою позицією замінює відсутню вагу товару
+  (`lineWeighedAsParcel`); новий запис у `orders.parcel_*` — лише через `applyOrderParcel`.
+- **Переоформлення** не скасовує стару накладну, якщо нову відхилили б дані чи правила перевізника
+  (`validateShipmentRequest` у `reissue.server.ts`).
+- **Повнота замовлень** (`shopify-sync/completeness.server.ts`, `shopify.orders_check`, раз на добу): звірка за id із Shopify,
+  пропущені дозавантажуються звичайним `shopify.sync_order` (як нові — лише ≤ 14 днів і невиконані).
+- **Фонова робота:** новий ланцюжок → крок у `recurringChainSteps` (production-runtime) + рядок `RECURRING_CHAINS`
+  (`jobs/recurring.ts`) + назва в `jobs/labels.ts`; лідер поновлює ланцюжки кожні 30 хв; збій ланки → повтор за 30 с … 1 год.
+  Стан — `jobs/status.server.ts` (картка «Фонова робота», `/healthz` → `background`: лише фіксовані слова, часи й кількість
+  ВИДІВ завдань; без магазину, номерів, кількості замовлень і назв налаштувань). Перевірка після розгортання — через ≈ 3 хв.
+- Симуляція першої доби — `tests/ops/first-day` (імітація Shopify, Nova Post, НБУ на рівні мережі): нове фонове завдання
+  має пройти її без записів назовні.
 
 ## Нотатки для наступних етапів
 - Етап 2: Dev Dashboard → Custom Distribution, `shopify app config link`, мінімальні scopes (план у `shopify.app.toml`),

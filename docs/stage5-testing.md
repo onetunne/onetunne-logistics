@@ -283,7 +283,7 @@
 4. Там же має бути: «Передача змін складу в Shopify» — «Вимкнено»; «Зміни, зроблені в Shopify» — «На розгляд власника
    (розбіжність)»; банер «Передача змін складу в Shopify вимкнена (так за замовчуванням)…».
 5. «Налаштування» → «Інтеграції» → «Синхронізація Shopify» → картка «Підписки на події (webhooks)»: стан «Актуальні»,
-   серед тем — `INVENTORY_LEVELS_UPDATE`, `COLLECTIONS_CREATE`, `COLLECTIONS_UPDATE`, `COLLECTIONS_DELETE`.
+   серед тем — `INVENTORY_LEVELS_UPDATE`, `INVENTORY_ITEMS_UPDATE`, `COLLECTIONS_CREATE`, `COLLECTIONS_UPDATE`, `COLLECTIONS_DELETE`.
    Якщо «Потрібно оновити» або теми немає → «Оновити підписки» → «Оновлення підписок на webhooks поставлено в чергу.» →
    за 1–2 хв оновіть сторінку. Не допомогло — знімок картки й «Фонові завдання».
 
