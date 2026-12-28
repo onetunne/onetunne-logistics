@@ -14,8 +14,10 @@ import type { WaybillReviewOutcome } from "~/modules/carrier-review/nova-post-re
 
 const SECRET = { phone: "+380500000777", contract: "CN-SECRET-42", tin: "3141592653" };
 
-function sampleOutcome(opts: { orders?: boolean; probes?: boolean } = {}): WaybillReviewOutcome {
+function sampleOutcome(opts: { orders?: boolean; probes?: boolean; sender?: boolean } = {}): WaybillReviewOutcome {
   const withOrders = opts.orders ?? true;
+  // Розбіжність даних відправника (вигадані): інша назва, контакт і договір у кабінеті.
+  const cabinetSender = opts.sender ? { companyName: "ФОП Кабінет Тест", name: "Контакт Кабінет" } : {};
   const s = (i: number, country: string, item: Record<string, unknown>) =>
     readListedShipment({
       id: `u${i}`,
@@ -24,8 +26,8 @@ function sampleOutcome(opts: { orders?: boolean; probes?: boolean } = {}): Waybi
       createdAt: `2026-12-1${i}T10:00:00Z`,
       clientOrder: i === 1 ? "#1001" : null,
       payerType: "Sender",
-      payerContractNumber: SECRET.contract,
-      sender: { countryCode: "UA", divisionId: "d1", phone: SECRET.phone, companyTin: SECRET.tin },
+      payerContractNumber: opts.sender ? "ДОГ-555444" : SECRET.contract,
+      sender: { countryCode: "UA", divisionId: "d1", phone: SECRET.phone, companyTin: SECRET.tin, ...cabinetSender },
       recipient: { countryCode: country },
       parcels: [{ length: 300, width: 200, height: 100, actual_weight: 450 + i }],
       services: [{ service_type: "MainService", service_name: "Parcel" }],
@@ -44,7 +46,13 @@ function sampleOutcome(opts: { orders?: boolean; probes?: boolean } = {}): Waybi
       payerType: "Sender",
       payerContractNumber: SECRET.contract,
       senderDivision: { id: "d1", number: "72/17" },
-      shipper: { companyTin: SECRET.tin, companyName: "", contactName: "", phone: "+380 50 000 0777", email: "" },
+      shipper: {
+        companyTin: SECRET.tin,
+        companyName: opts.sender ? "ONE TUNNE APP" : "",
+        contactName: opts.sender ? "Контакт Застосунок" : "",
+        phone: "+380 50 000 0777",
+        email: "",
+      },
     },
     variants: [
       { id: "1", gid: "gid://shopify/ProductVariant/1", sku: "SKU-A", shopifyProductId: "gid://shopify/Product/1", productId: "p1", productTitle: "Крило", variantTitle: "Default Title", hsCode: null, countryOfOrigin: null, customsDescription: null, customsDescriptionLocal: null, material: null, weightGrams: 340 },
@@ -141,11 +149,34 @@ describe("Nova Post review block (render)", () => {
     });
   }
 
+  for (const locale of ["uk", "en"] as const) {
+    it(`sender mismatch (${locale}): both values for the owner, contract masked, «take from waybills»; conclusions in plain words`, async () => {
+      const html = await render(locale, { ok: true, message: "npReview.done", waybillReview: sampleOutcome({ sender: true, probes: true }) } as NovaPostReviewActionData);
+      expect(html).not.toMatch(/npReview\./);
+      expect(html).not.toMatch(/\{[a-zA-Z]+\}/);
+      expect(html).toContain("ФОП Кабінет Тест");
+      expect(html).toContain("ONE TUNNE APP");
+      expect(html).toContain("Контакт Кабінет");
+      expect(html).toContain("••••5444");
+      expect(html).not.toContain("ДОГ-555444");
+      expect(html).not.toContain(SECRET.contract);
+      expect(html).toContain('name="intent" value="applyNovaPostSender"');
+      expect(html).toContain('name="value_senderCompany" value="ФОП Кабінет Тест"');
+      expect(html).toContain('name="apply_senderName"');
+      expect(html).toContain(locale === "uk" ? "Взяти з накладних" : "Take from waybills");
+      // Висновки: відстеження за id працює; номери замовлень сумісні, але не знайдені; HS-код не заповнюється.
+      expect(html).toContain(locale === "uk" ? "знаходить ваші накладні за id" : "finds your waybills by id");
+      expect(html).toContain(locale === "uk" ? "не заповнюємо автоматично" : "not filled automatically");
+    });
+  }
+
   it("not configured / staff without manage rights: no fill button", async () => {
     const notConfigured = await render("uk", { ok: false, error: "npReview.notConfigured", waybillReview: { ok: false, reason: "not_configured" } } as NovaPostReviewActionData);
     expect(notConfigured).toContain("ключ Nova Post не задано");
     const readOnly = await render("uk", { ok: true, message: "npReview.done", waybillReview: sampleOutcome() } as NovaPostReviewActionData, false);
     expect(readOnly).not.toContain('value="applyNovaPostReview"');
     expect(readOnly).not.toContain('value="reviewNovaPost"');
+    const readOnlySender = await render("uk", { ok: true, message: "npReview.done", waybillReview: sampleOutcome({ sender: true }) } as NovaPostReviewActionData, false);
+    expect(readOnlySender).not.toContain('value="applyNovaPostSender"');
   });
 });

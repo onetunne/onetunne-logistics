@@ -9,7 +9,11 @@ import { mapNovaPostTrackingCode } from "~/integrations/carriers/nova-post/track
 import {
   analyzeNovaPostWaybills,
   clientOrderTokens,
+  maskSensitive,
+  orderMatchDiagnosis,
+  REVIEW_AUTO_FILL_FIELDS,
   reviewHsCode,
+  trackingDiagnosis,
   valueShape,
   type ReviewInput,
   type ReviewOrder,
@@ -189,7 +193,7 @@ describe("helpers", () => {
 });
 
 describe("analysis: settings", () => {
-  it("compares settings; sensitive values are never echoed", () => {
+  it("compares settings; sensitive values are shown (masked) only when they differ", () => {
     const r = analyzeNovaPostWaybills(
       input({
         shipments: [
@@ -211,10 +215,52 @@ describe("analysis: settings", () => {
     expect(row("senderName")).toMatchObject({ verdict: "mixed", theirs: [{ value: "different", n: 1 }, { value: "same", n: 1 }] });
     expect(row("senderTin")).toMatchObject({ verdict: "mixed" });
     expect(row("payerContract")).toMatchObject({ verdict: "match", ours: null });
+    // Збіг — значень немає; розбіжність — значення для власника: назва й контакт як є, ЄДРПОУ — лише хвіст.
+    for (const k of ["senderPhone", "senderEmail", "payerContract", "senderCompany"]) expect(row(k).shown).toBeUndefined();
+    expect(row("senderName").shown).toEqual({
+      ours: PII.senderName,
+      theirs: [
+        { value: "Other Person", n: 1 },
+        { value: PII.senderName, n: 1 },
+      ],
+      distinct: 2,
+    });
+    expect(row("senderTin").shown).toEqual({ ours: "••••9876", theirs: [{ value: "••••", n: 1 }, { value: "••••9876", n: 1 }], distinct: 2 });
 
+    // Повних реквізитів, контактів, договору й даних одержувача в результаті немає.
     const text = JSON.stringify(r);
-    for (const v of Object.values(PII)) expect(text).not.toContain(v);
-    expect(text).not.toContain("Other Person");
+    for (const v of [PII.recipientName, PII.recipientPhone, PII.recipientEmail, PII.recipientStreet, PII.note, PII.parcelDescription, PII.senderPhone, PII.senderEmail, PII.senderTin, PII.contract, PII.senderCompany]) {
+      expect(text).not.toContain(v);
+    }
+  });
+
+  it("a differing contract is shown masked; one cabinet value → candidate for «take from waybills»", () => {
+    const other = { countryCode: "UA", divisionId: "div-77", companyTin: PII.senderTin, companyName: "ФОП Інший Відправник", name: "Інша Особа", phone: PII.senderPhone, email: PII.senderEmail };
+    const r = analyzeNovaPostWaybills(
+      input({
+        shipments: [
+          ship({ payerType: "ThirdPerson", payerContractNumber: "ДОГ-000123", sender: other }),
+          ship({ id: "u2", number: "2", payerType: "ThirdPerson", payerContractNumber: "дог-000123", sender: other }),
+          ship({ id: "u3", number: "3", payerType: "ThirdPerson", payerContractNumber: "ДОГ-000123", sender: { ...other, companyName: "фоп  інший відправник" } }),
+        ],
+      }),
+    );
+    const row = (k: string) => r.settings.find((x) => x.key === k)!;
+    expect(row("payerType")).toMatchObject({ ours: "Sender", verdict: "differs", theirs: [{ value: "ThirdPerson", n: 3 }] });
+    expect(row("payerContract").shown).toEqual({ ours: "••••5521", theirs: [{ value: "••••0123", n: 3 }], distinct: 1 });
+    // Регістр і пробіли не роблять значення «іншим»: одне значення (найчастіше написання) на 3 накладні.
+    expect(row("senderCompany").shown).toEqual({ ours: PII.senderCompany, theirs: [{ value: "ФОП Інший Відправник", n: 3 }], distinct: 1 });
+    expect(row("senderName").shown).toEqual({ ours: PII.senderName, theirs: [{ value: "Інша Особа", n: 3 }], distinct: 1 });
+    expect(JSON.stringify(r)).not.toContain("000123");
+  });
+
+  it("masks: tail for contract / company code / phone, first letter and domain for email", () => {
+    expect(maskSensitive("CN-TEST-5521", "tail")).toBe("••••5521");
+    expect(maskSensitive("+380 50 000 0999", "tail")).toBe("••••0999");
+    expect(maskSensitive("123", "tail")).toBe("••••");
+    expect(maskSensitive("Owner.Sender@Example.invalid", "email")).toBe("O•••@example.invalid");
+    expect(maskSensitive("not-an-email", "email")).toBe("•••");
+    expect(maskSensitive("  ФОП Тест  ", "none")).toBe("ФОП Тест");
   });
 
   it("payerFeesCustoms is compared only for EU recipients; domestic and deleted waybills are skipped", () => {
@@ -265,10 +311,13 @@ describe("analysis: product customs data", () => {
     const plan = new Map(r.plan.map((p) => [p.shopifyVariantId, p]));
     // Model S (SKU): усе з його рядка. Model X у накладних немає (артикул вказує саме на Model S): лише значення,
     // однакові для всіх товарів (країна); HS не змінюється (уже є), опис і матеріал Model S на нього не переносяться.
+    // HS-код НІКОЛИ не потрапляє в план (підтверджує власник) — лише лічильник підказок.
+    expect(r.plan.some((p) => "hsCode" in p)).toBe(false);
+    expect(r.products.fill.hsCode).toBe(0);
+    expect(r.products.hsSuggested).toBe(4);
     expect(plan.get("gid://shopify/ProductVariant/1")).toEqual({
       shopifyVariantId: "gid://shopify/ProductVariant/1",
       label: "Крило заднє / Model S",
-      hsCode: "8714109000",
       countryOfOrigin: "UA",
       customsDescription: "Rear fender for electric scooter",
       customsDescriptionLocal: "Крило заднє",
@@ -276,10 +325,11 @@ describe("analysis: product customs data", () => {
     });
     expect(plan.get("gid://shopify/ProductVariant/2")).toEqual({ shopifyVariantId: "gid://shopify/ProductVariant/2", label: "Крило заднє / Model X", countryOfOrigin: "UA" });
     // Тримач (за назвою товару, обидва варіанти): матеріал наявний у WHT не змінюється.
-    expect(plan.get("gid://shopify/ProductVariant/3")).toMatchObject({ hsCode: "8714109000", material: "Aluminium", customsDescription: "Phone holder" });
+    expect(plan.get("gid://shopify/ProductVariant/3")).toMatchObject({ material: "Aluminium", customsDescription: "Phone holder" });
     expect(plan.get("gid://shopify/ProductVariant/4")).not.toHaveProperty("material");
-    // Покришки немає в накладних: лише значення, однакові для всіх товарів (HS, країна) — опис і матеріал не вигадуються.
-    expect(plan.get("gid://shopify/ProductVariant/5")).toEqual({ shopifyVariantId: "gid://shopify/ProductVariant/5", label: "Покришка", hsCode: "8714109000", countryOfOrigin: "UA" });
+    // Покришки немає в накладних: лише значення, однакові для всіх товарів (країна; HS — лише підказка) — опис і матеріал
+    // не вигадуються.
+    expect(plan.get("gid://shopify/ProductVariant/5")).toEqual({ shopifyVariantId: "gid://shopify/ProductVariant/5", label: "Покришка", countryOfOrigin: "UA" });
     expect(r.products.matchedVariants).toBe(3);
   });
 
@@ -345,7 +395,9 @@ describe("analysis: product customs data", () => {
       }),
     );
     const plan = new Map(r.plan.map((p) => [p.shopifyVariantId, p]));
-    expect(plan.get("gid://shopify/ProductVariant/3")).toMatchObject({ hsCode: "4202920000", material: "Polyester" });
+    expect(plan.get("gid://shopify/ProductVariant/3")).toMatchObject({ material: "Polyester" });
+    expect(plan.get("gid://shopify/ProductVariant/3")).not.toHaveProperty("hsCode");
+    expect(r.products.hsSuggested).toBe(1);
     expect(plan.get("gid://shopify/ProductVariant/77")).toMatchObject({ material: "Plastic", customsDescription: "Light set" });
     expect(plan.get("gid://shopify/ProductVariant/81")).toMatchObject({ material: "Rubber" });
     expect(plan.get("gid://shopify/ProductVariant/82")).toMatchObject({ material: "Rubber" });
@@ -429,5 +481,42 @@ describe("analysis: orders, parcels, tracking", () => {
     expect(r.parcels.perShipment).toEqual([{ value: "1", n: 1 }, { value: "2", n: 1 }]);
     expect(r.tracking.undocumented).toEqual(["4242"]);
     expect(r.services).toEqual([{ value: "Parcel", n: 2 }]);
+  });
+});
+
+describe("conclusions for the owner", () => {
+  const shapes = (...v: string[]) => v.map((value) => ({ value, n: 1 }));
+  const probe = (kind: string, status: number | null, found: number, sh: string[] = []) => ({ kind, status, found, shapes: shapes(...sh) });
+  const base = { requested: 5, returned: 0, error: null, requestedShapes: shapes("99999999999999"), probes: [] as ReturnType<typeof probe>[] };
+
+  it("HS code is not an auto-fill field", () => {
+    expect(REVIEW_AUTO_FILL_FIELDS).not.toContain("hsCode");
+  });
+
+  it("tracking conclusion from the check and probes", () => {
+    expect(trackingDiagnosis({ ...base, requested: 0 })).toBe("no_numbers");
+    expect(trackingDiagnosis({ ...base, returned: 3 })).toBe("ok");
+    expect(trackingDiagnosis({ ...base, error: "unavailable: timeout" })).toBe("error");
+    const notFound = [probe("tracking_numbers", 404, 0), probe("tracking_history", 404, 0), probe("list_numbers", 200, 5, ["99999999999999"])];
+    expect(trackingDiagnosis({ ...base, probes: [...notFound, probe("tracking_ids", 200, 5)] })).toBe("ids_work");
+    expect(trackingDiagnosis({ ...base, probes: [...notFound, probe("tracking_world", 200, 5)] })).toBe("world_works");
+    expect(trackingDiagnosis({ ...base, probes: [probe("tracking_numbers", 404, 0), probe("tracking_history", 200, 5)] })).toBe("history_works");
+    // 200 з номерами іншого формату (AAAA + 10 цифр замість 14 цифр).
+    expect(trackingDiagnosis({ ...base, probes: [probe("tracking_numbers", 200, 0, ["AAAA9999999999"]), probe("list_numbers", 200, 5)] })).toBe("format_mismatch");
+    expect(trackingDiagnosis({ ...base, probes: notFound })).toBe("list_only");
+    expect(trackingDiagnosis({ ...base, probes: [probe("tracking_numbers", 404, 0), probe("list_numbers", 200, 0)] })).toBe("not_found");
+  });
+
+  it("order match conclusion: older waybills, different formats, compatible but not found", () => {
+    const app = { total: 120, from: "2026-10-20T08:00:00.000Z", to: "2026-12-27T10:00:00.000Z", shapes: shapes("#9999") };
+    const o = { withClientOrder: 80, matched: 0, shapes: shapes("#9999"), from: "2026-03-01 10:00:00", to: "2026-12-20 10:00:00" };
+    expect(orderMatchDiagnosis({ ...o, withClientOrder: 0 }, app)).toBe("no_client_order");
+    expect(orderMatchDiagnosis({ ...o, matched: 3 }, app)).toBe("matched");
+    expect(orderMatchDiagnosis(o, { ...app, total: 0 })).toBe("no_app_orders");
+    expect(orderMatchDiagnosis({ ...o, to: "2026-10-19 23:00:00" }, app)).toBe("older_than_app_orders");
+    // Інша довжина номера (6 цифр проти 4) → формати різні; id замовлення Shopify (13 цифр) — сумісний.
+    expect(orderMatchDiagnosis({ ...o, shapes: shapes("999999") }, app)).toBe("formats_differ");
+    expect(orderMatchDiagnosis({ ...o, shapes: shapes("9999999999999") }, app)).toBe("not_found");
+    expect(orderMatchDiagnosis({ ...o, shapes: shapes("9999") }, app)).toBe("not_found");
   });
 });

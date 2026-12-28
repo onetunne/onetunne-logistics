@@ -18,7 +18,7 @@ import { writeAudit } from "~/modules/audit/audit.server";
 import { VALIDATABLE_STATUSES } from "~/modules/orders/workflow.server";
 import { effectiveVariant } from "~/modules/products/customs-overrides";
 import { isOrganizationSender } from "~/modules/settings/schema";
-import { loadSettings } from "~/modules/settings/settings.server";
+import { loadSettings, updateSetting } from "~/modules/settings/settings.server";
 import { BOX_KINDS } from "~/modules/packaging/box-selection";
 import { importSettingsFile, SETTINGS_FILE_FORMAT, SETTINGS_FILE_VERSION, type TransferImportResult } from "~/modules/settings/transfer.server";
 import { SETTINGS_FILE_MAX_PRODUCTS } from "~/modules/settings/transfer-products.server";
@@ -33,8 +33,10 @@ import type { ServiceContext } from "~/server/types";
 import {
   analyzeNovaPostWaybills,
   clientOrderTokens,
-  REVIEW_FILL_FIELDS,
+  REVIEW_AUTO_FILL_FIELDS,
+  REVIEW_SENDER_APPLY_KEYS,
   type NovaPostWaybillReview,
+  type ReviewSenderApplyKey,
   type ReviewCount,
   type ReviewOrder,
   type ReviewPlanRow,
@@ -52,9 +54,12 @@ export const NOVA_POST_REVIEW_PROBE_SIZE = 5;
 
 /**
  * Пробні запити (лише GET) для з'ясування, чому відстеження не повернуло номерів:
- * FullTracking за номерами й за id, BasicTracking (історія) за номерами, список накладних за номерами.
+ * FullTracking за номерами й за id, BasicTracking (історія) за номерами, список накладних за номерами і FullTracking
+ * за номерами на ендпоінті «для всіх напрямків» (api.novapost.com — у документації методу відстеження вказано лише його;
+ * JWT для нього — від того самого ендпоінта з тим самим ключем). Номери UA-накладних — 14 цифр, а схема відповіді
+ * відстеження описує «4 літери + 10 цифр» (документація Nova Post), тому відповідь саме цієї проби вирішальна.
  */
-export const REVIEW_PROBE_KINDS = ["tracking_numbers", "tracking_ids", "tracking_history", "list_numbers"] as const;
+export const REVIEW_PROBE_KINDS = ["tracking_numbers", "tracking_ids", "tracking_history", "list_numbers", "tracking_world"] as const;
 export type ReviewProbeKind = (typeof REVIEW_PROBE_KINDS)[number];
 
 export interface ReviewTrackingProbe {
@@ -239,7 +244,11 @@ async function probe(
 }
 
 /** Пробні запити, коли відстеження не повернуло жодного номера: ≤ NOVA_POST_REVIEW_PROBE_SIZE найновіших. Лише GET. */
-async function trackingProbes(client: NovaPostClient, sample: readonly ListedShipment[]): Promise<ReviewTrackingProbe[]> {
+async function trackingProbes(
+  client: NovaPostClient,
+  sample: readonly ListedShipment[],
+  worldClient: NovaPostClient | null,
+): Promise<ReviewTrackingProbe[]> {
   const picked = sample.slice(0, NOVA_POST_REVIEW_PROBE_SIZE);
   const numbers = picked.map((s) => s.number!).filter(Boolean);
   const ids = picked.map((s) => s.id).filter((id): id is string => id !== null && /^\d{1,20}$/.test(id));
@@ -248,11 +257,17 @@ async function trackingProbes(client: NovaPostClient, sample: readonly ListedShi
   if (ids.length > 0) out.push(await probe(client, "tracking_ids", "/shipments/tracking", { "ids[]": ids }, numbers));
   out.push(await probe(client, "tracking_history", "/shipments/tracking/history", { "numbers[]": numbers }, numbers));
   out.push(await probe(client, "list_numbers", "/shipments", { "numbers[]": numbers }, numbers));
+  if (worldClient) out.push(await probe(worldClient, "tracking_world", "/shipments/tracking", { "numbers[]": numbers }, numbers));
   return out;
 }
 
 /** Відстеження найновіших номерів тим самим адаптером, що й робоче опитування (лише GET). */
-async function trackingTest(client: NovaPostClient, ctx: ServiceContext, shipmentsRead: readonly ListedShipment[]): Promise<ReviewTrackingTest> {
+async function trackingTest(
+  client: NovaPostClient,
+  ctx: ServiceContext,
+  shipmentsRead: readonly ListedShipment[],
+  worldClient: NovaPostClient | null,
+): Promise<ReviewTrackingTest> {
   const newestFirst = [...shipmentsRead]
     .filter((s) => !s.deleted && s.number && s.recipientCountry && s.recipientCountry !== "UA")
     .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))
@@ -283,7 +298,7 @@ async function trackingTest(client: NovaPostClient, ctx: ServiceContext, shipmen
   } catch (e) {
     out.error = errorText(e);
   }
-  if (out.returned === 0 && out.error === null) out.probes = await trackingProbes(client, newestFirst);
+  if (out.returned === 0 && out.error === null) out.probes = await trackingProbes(client, newestFirst, worldClient);
   return out;
 }
 
@@ -408,7 +423,11 @@ export async function runNovaPostWaybillReview(ctx: ServiceContext, deps: Waybil
   const env = ctx.mode === "production" ? getEnv() : null;
   const apiKey = deps.apiKey ?? env?.NOVA_POSHTA_API_KEY;
   if (!apiKey) return { ok: false, reason: "not_configured" };
-  const client = new NovaPostClient({ apiKey, baseUrl: deps.baseUrl ?? env?.NOVA_POSHTA_API_BASE ?? NOVA_POST_ENDPOINTS.ua, fetch: deps.fetch });
+  const baseUrl = deps.baseUrl ?? env?.NOVA_POSHTA_API_BASE ?? NOVA_POST_ENDPOINTS.ua;
+  const client = new NovaPostClient({ apiKey, baseUrl, fetch: deps.fetch });
+  // Проба відстеження на ендпоінті «для всіх напрямків» — лише якщо робочий ендпоінт інший (лише GET, той самий ключ).
+  const worldClient =
+    baseUrl.replace(/\/+$/, "") === NOVA_POST_ENDPOINTS.world ? null : new NovaPostClient({ apiKey, baseUrl: NOVA_POST_ENDPOINTS.world, fetch: deps.fetch });
 
   const cabinet = await readCabinet(client);
   if (!cabinet.ok) {
@@ -425,7 +444,7 @@ export async function runNovaPostWaybillReview(ctx: ServiceContext, deps: Waybil
       .select({ name: packagingMaterials.name, lengthMm: packagingMaterials.innerLengthMm, widthMm: packagingMaterials.innerWidthMm, heightMm: packagingMaterials.innerHeightMm })
       .from(packagingMaterials)
       .where(and(eq(packagingMaterials.active, true), inArray(packagingMaterials.kind, [...BOX_KINDS]))),
-    trackingTest(client, ctx, cabinet.shipments),
+    trackingTest(client, ctx, cabinet.shipments, worldClient),
     loadAppOrders(ctx.db),
   ]);
   const review = analyzeNovaPostWaybills({
@@ -475,6 +494,7 @@ const planRowSchema = z
   .object({
     shopifyVariantId: z.string().regex(/^gid:\/\/shopify\/ProductVariant\/\d{1,20}$/),
     label: z.string().max(300).optional(),
+    /** Лише для сумісності зі сторінкою старої версії: значення ігнорується (HS-код не заповнюється звіркою). */
     hsCode: z.string().max(20).optional(),
     countryOfOrigin: z.string().max(2).optional(),
     customsDescription: z.string().max(200).optional(),
@@ -510,7 +530,8 @@ export async function applyNovaPostReviewPlan(ctx: ServiceContext, planJson: str
     if (!v) continue;
     const out: ReviewPlanRow = { shopifyVariantId: row.shopifyVariantId, label: row.label ?? "" };
     let fields = 0;
-    for (const field of REVIEW_FILL_FIELDS) {
+    // HS-код із плану не застосовується ніколи (навіть якщо його надіслала стара сторінка): його підтверджує власник.
+    for (const field of REVIEW_AUTO_FILL_FIELDS) {
       const value = row[field]?.trim();
       const existing = v[field];
       if (!value || (existing && existing.trim() !== "")) continue;
@@ -529,4 +550,43 @@ export async function applyNovaPostReviewPlan(ctx: ServiceContext, planJson: str
   const transfer = await importSettingsFile(ctx, JSON.stringify(file));
   await writeAudit(ctx.db, ctx.actor, "nova_post.waybill_review_applied", { type: "carrier", id: NOVA_POST_CODE }, { rows: rows.length, ok: transfer.ok });
   return { ok: transfer.ok, applied: true, transfer, rows: rows.length };
+}
+
+/** Найбільша довжина назви / контактної особи відправника (shipperSchema: trimmed(120)). */
+export const REVIEW_SENDER_VALUE_MAX = 120;
+
+export type ApplySenderOutcome =
+  | { ok: true; changed: ReviewSenderApplyKey[] }
+  | { ok: false; reason: "invalid_field" | "invalid_value" | "private_sender" | "nothing_selected" };
+
+const SENDER_FIELD: Record<ReviewSenderApplyKey, "companyName" | "contactName"> = { senderCompany: "companyName", senderName: "contactName" };
+
+/**
+ * «Взяти з накладних»: власник переносить назву відправника й / або контактну особу, які побачив у звірці, у налаштування
+ * «Дані відправника» (те саме, що ввести вручну: один updateSetting з версією, історією й аудитом «settings.update»).
+ * Значення приходять зі сторінки власника; у журнал і аудит — лише назви полів. Nova Post не змінюється.
+ */
+export async function applyNovaPostSenderValues(ctx: ServiceContext, input: Readonly<Record<string, string>>): Promise<ApplySenderOutcome> {
+  assertOwner(ctx.actor);
+  const entries = Object.entries(input);
+  if (entries.length === 0) return { ok: false, reason: "nothing_selected" };
+  const patch: Partial<Record<"companyName" | "contactName", string>> = {};
+  const keys: ReviewSenderApplyKey[] = [];
+  for (const [key, raw] of entries) {
+    const applyKey = REVIEW_SENDER_APPLY_KEYS.find((k) => k === key);
+    if (!applyKey) return { ok: false, reason: "invalid_field" };
+    const v = raw.replace(/\s+/g, " ").trim();
+    if (v === "" || v.length > REVIEW_SENDER_VALUE_MAX) return { ok: false, reason: "invalid_value" };
+    patch[SENDER_FIELD[applyKey]] = v;
+    keys.push(applyKey);
+  }
+  const { values, versions } = await loadSettings(ctx.db);
+  const shipper = values.shipper;
+  if (patch.companyName !== undefined && !isOrganizationSender(shipper)) return { ok: false, reason: "private_sender" };
+  const changed = keys.filter((k) => shipper[SENDER_FIELD[k]] !== patch[SENDER_FIELD[k]]);
+  if (changed.length === 0) return { ok: true, changed: [] };
+  await updateSetting(ctx.db, ctx.actor, "shipper", { ...shipper, ...patch }, versions.shipper);
+  await writeAudit(ctx.db, ctx.actor, "nova_post.sender_values_applied", { type: "carrier", id: NOVA_POST_CODE }, { fields: changed });
+  logger.info("nova_post.sender_values_applied", { fields: changed.join(",") });
+  return { ok: true, changed };
 }

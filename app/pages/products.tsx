@@ -15,6 +15,7 @@ import { requirePermission } from "~/domain/permissions";
 import { useLocale, useT } from "~/i18n";
 import { countryName, formatWeight } from "~/lib/format";
 import { updateVariantCustomsData } from "~/modules/orders/workflow.server";
+import { canBulkEditMaterial, setMaterialForVariants } from "~/modules/products/bulk-material.server";
 import { OVERRIDE_FIELDS, type OverrideField } from "~/modules/products/customs-overrides";
 import { VARIANTS_PAGE_SIZE, listVariants } from "~/modules/products/repository.server";
 import { getRequestContext } from "~/server/context.server";
@@ -25,6 +26,7 @@ import {
   Button,
   Card,
   Checkbox,
+  ConfirmSubmitButton,
   Divider,
   EmptyState,
   InlineCode,
@@ -88,6 +90,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const list = first.page > pages ? await listVariants(ctx.db, { ...listFilter, page: pages }) : first;
   return {
     isDemo: ctx.mode === "demo",
+    canBulkMaterial: canBulkEditMaterial(ctx.actor),
     filters: { ...filters, page: list.page },
     isFiltered: Boolean(filters.q || filters.missing),
     rows: list.rows.map((r) => ({
@@ -110,6 +113,19 @@ export async function action({ request }: ActionFunctionArgs): Promise<ProductAc
   try {
     requirePermission(ctx.actor, "orders.edit");
     const form = await request.formData();
+    if (formString(form, "intent") === "bulkMaterial") {
+      // Матеріал для всіх знайдених варіантів (лише власник; той самий фільтр, що й список; перевірка кількості).
+      const expected = Number(formString(form, "expected"));
+      const outcome = await setMaterialForVariants(ctx, {
+        q: formString(form, "q").slice(0, MAX_QUERY_LENGTH),
+        missing: formString(form, "missing") === "1",
+        material: formString(form, "material"),
+        onlyEmpty: form.has("onlyEmpty"),
+        expected: Number.isInteger(expected) && expected >= 0 ? expected : -1,
+      });
+      if (!outcome.ok) return { ok: false, error: `products.bulk.error.${outcome.reason}`, params: { found: outcome.found ?? 0 } };
+      return { ok: true, message: "products.bulk.done", params: { updated: outcome.updated, skipped: outcome.skipped, count: outcome.revalidated } };
+    }
     if (formString(form, "intent") !== "updateVariant") return { ok: false, error: "error.generic" };
     const variantId = formString(form, "variantId").trim();
     if (!UUID_RE.test(variantId)) return { ok: false, error: "error.notFound" };
@@ -195,6 +211,35 @@ export default function ProductsPage() {
             </Stack>
           </Form>
         </Card>
+
+        {data.canBulkMaterial && filters.q && data.total > 0 ? (
+          <Card title={t("products.bulk.title", { count: data.total })}>
+            <Form method="post">
+              <input type="hidden" name="intent" value="bulkMaterial" />
+              <input type="hidden" name="q" value={filters.q} />
+              {filters.missing ? <input type="hidden" name="missing" value="1" /> : null}
+              <input type="hidden" name="expected" value={data.total} />
+              <Stack gap={3}>
+                <Text variant="body-sm" tone="subdued">
+                  {t("products.bulk.help", { count: data.total, q: filters.q })}
+                </Text>
+                <TextField id="products-bulk-material" name="material" label={t("products.bulk.material")} maxLength={50} autoComplete="off" required />
+                <Checkbox id="products-bulk-only-empty" name="onlyEmpty" label={t("products.bulk.onlyEmpty")} defaultChecked />
+                <div>
+                  <ConfirmSubmitButton
+                    variant="primary"
+                    title={t("products.bulk.confirmTitle")}
+                    message={t("products.bulk.confirmMessage", { count: data.total, q: filters.q })}
+                    confirmLabel={t("products.bulk.button")}
+                    cancelLabel={t("common.cancel")}
+                  >
+                    {t("products.bulk.button")}
+                  </ConfirmSubmitButton>
+                </div>
+              </Stack>
+            </Form>
+          </Card>
+        ) : null}
 
         <Card title={t("products.list.caption")}>
           {rows.length === 0 ? (

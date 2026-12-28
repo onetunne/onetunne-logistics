@@ -127,6 +127,49 @@ const messages: MessageModule = {
     "npReview.probe.keys": "поля відповіді: {keys}",
     "npReview.probe.shapes": "формат номерів у відповіді: {shapes}",
     "npReview.probe.error": "помилка: {error}",
+    "npReview.probe.tracking_world": "Проба: відстеження на міжнародному ендпоінті (api.novapost.com)",
+    "npReview.settings.helpShown":
+      "«Інше» — значення в накладних не таке, як у застосунку. Для таких полів показано обидва значення (лише вам): номер договору, ЄДРПОУ, телефон і email — лише останні символи. Перевірте, яке правильне.",
+    "npReview.settings.moreValues": "і ще {n}",
+    "npReview.sender.summary":
+      "У всіх накладних кабінету одне значення. Можна взяти його в «Дані відправника» (Nova Post не змінюється):",
+    "npReview.sender.option": "{field}: «{value}» ({n})",
+    "npReview.sender.button": "Взяти з накладних",
+    "npReview.sender.confirmTitle": "Замінити дані відправника?",
+    "npReview.sender.confirmMessage":
+      "Вибрані значення з накладних кабінету замінять поточні в «Налаштування → Дані відправника». Їх буде використано в нових накладних застосунку.",
+    "npReview.sender.done": "Дані відправника збережено.",
+    "npReview.sender.applied": "Збережено в «Дані відправника»: {fields}. Запустіть звірку ще раз, щоб перевірити.",
+    "npReview.sender.nothing": "Нічого не змінено: у застосунку вже ці значення.",
+    "npReview.sender.error.invalid_field": "Невідоме поле.",
+    "npReview.sender.error.invalid_value": "Порожнє або задовге значення (до 120 символів).",
+    "npReview.sender.error.private_sender": "Відправник — фізична особа: назва компанії не використовується.",
+    "npReview.sender.error.nothing_selected": "Не вибрано жодного поля.",
+    "npReview.hsNotFilled": "не заповнюємо автоматично — HS-код підтверджуєте ви (одне значення в накладних для варіантів: {n})",
+    "npReview.verdictLabel": "Висновок",
+    "npReview.tracking.diagnosis.no_numbers": "у прочитаних накладних немає номерів для перевірки.",
+    "npReview.tracking.diagnosis.error": "запит відстеження завершився помилкою (текст — нижче); повторіть звірку пізніше.",
+    "npReview.tracking.diagnosis.ids_work":
+      "Nova Post знаходить ваші накладні за id, а за номером — ні. Застосунку треба відстежувати за id: надішліть цей знімок розробнику.",
+    "npReview.tracking.diagnosis.world_works":
+      "Відстеження працює лише на міжнародному ендпоінті Nova Post (api.novapost.com), а на українському — ні. Застосунку треба відстежувати через нього: надішліть цей знімок розробнику.",
+    "npReview.tracking.diagnosis.history_works":
+      "Працює лише коротке відстеження (історія статусів). Надішліть цей знімок розробнику — застосунок переключиться на нього.",
+    "npReview.tracking.diagnosis.format_mismatch":
+      "Nova Post відповідає, але номери у відповіді іншого формату, ніж у списку накладних. Надішліть цей знімок розробнику.",
+    "npReview.tracking.diagnosis.list_only":
+      "Накладні знаходить лише список кабінету (у ньому є статуси), а методи відстеження Nova Post — ні. Надішліть цей знімок розробнику: застосунок може брати статуси зі списку. Паралельно запитайте менеджера Nova Post, як через API відстежувати міжнародні накладні з України (FullTracking відповідає «Shipments not found»).",
+    "npReview.tracking.diagnosis.not_found":
+      "Жоден пробний запит не знайшов накладних. Запитайте менеджера Nova Post, чи має ваш ключ API доступ до відстеження накладних кабінету.",
+    "npReview.orders.diagnosis.matched": "накладні зіставлено із замовленнями.",
+    "npReview.orders.diagnosis.no_client_order": "у накладних немає номера замовлення.",
+    "npReview.orders.diagnosis.no_app_orders": "у застосунку ще немає замовлень — спершу синхронізуйте магазин.",
+    "npReview.orders.diagnosis.older_than_app_orders":
+      "усі накладні з номером замовлення створено раніше, ніж найраніше замовлення в застосунку. Ці замовлення не імпортовано, тож зіставити неможливо — це не помилка. Для нових замовлень захист працюватиме, якщо номер замовлення в накладній має той самий формат, що й у застосунку.",
+    "npReview.orders.diagnosis.formats_differ":
+      "номер у накладних іншого формату, ніж номери замовлень у застосунку (див. рядки «Формат номера»). Надішліть цей знімок розробнику.",
+    "npReview.orders.diagnosis.not_found":
+      "формати й дати сумісні, але номерів не знайдено. Надішліть цей знімок розробнику.",
   },
   en: {
     "npReview.title": "Check against your Nova Post waybills",
@@ -253,6 +296,47 @@ const messages: MessageModule = {
     "npReview.probe.keys": "response fields: {keys}",
     "npReview.probe.shapes": "number format in the response: {shapes}",
     "npReview.probe.error": "error: {error}",
+    "npReview.probe.tracking_world": "Probe: tracking on the international endpoint (api.novapost.com)",
+    "npReview.settings.helpShown":
+      "“Different” — the waybills have another value than the app. For such fields both values are shown (to you only); contract number, company code, phone and email show only the last characters. Check which one is correct.",
+    "npReview.settings.moreValues": "and {n} more",
+    "npReview.sender.summary": "All waybills in the account have one value. You can copy it to “Sender details” (Nova Post is not changed):",
+    "npReview.sender.option": "{field}: “{value}” ({n})",
+    "npReview.sender.button": "Take from waybills",
+    "npReview.sender.confirmTitle": "Replace sender details?",
+    "npReview.sender.confirmMessage":
+      "The selected waybill values will replace the current ones in “Settings → Sender details”. New waybills from the app will use them.",
+    "npReview.sender.done": "Sender details saved.",
+    "npReview.sender.applied": "Saved to “Sender details”: {fields}. Run the review again to check.",
+    "npReview.sender.nothing": "Nothing changed: the app already has these values.",
+    "npReview.sender.error.invalid_field": "Unknown field.",
+    "npReview.sender.error.invalid_value": "Empty or too long value (up to 120 characters).",
+    "npReview.sender.error.private_sender": "The sender is a private person: the company name is not used.",
+    "npReview.sender.error.nothing_selected": "No field selected.",
+    "npReview.hsNotFilled": "not filled automatically — you confirm the HS code (one value in waybills for variants: {n})",
+    "npReview.verdictLabel": "Conclusion",
+    "npReview.tracking.diagnosis.no_numbers": "the waybills read have no numbers to check.",
+    "npReview.tracking.diagnosis.error": "the tracking request failed (text below); run the review again later.",
+    "npReview.tracking.diagnosis.ids_work":
+      "Nova Post finds your waybills by id but not by number. The app should track by id: send this screenshot to the developer.",
+    "npReview.tracking.diagnosis.world_works":
+      "Tracking works only on the international Nova Post endpoint (api.novapost.com), not on the Ukrainian one. The app should track through it: send this screenshot to the developer.",
+    "npReview.tracking.diagnosis.history_works":
+      "Only basic tracking (status history) works. Send this screenshot to the developer — the app will switch to it.",
+    "npReview.tracking.diagnosis.format_mismatch":
+      "Nova Post answers, but the numbers in the response have another format than in the waybill list. Send this screenshot to the developer.",
+    "npReview.tracking.diagnosis.list_only":
+      "Only the account list finds the waybills (it has statuses); Nova Post tracking methods do not. Send this screenshot to the developer: the app can take statuses from the list. Meanwhile ask your Nova Post manager how to track international waybills from Ukraine via the API (FullTracking answers “Shipments not found”).",
+    "npReview.tracking.diagnosis.not_found":
+      "No test request found the waybills. Ask your Nova Post manager whether your API key has access to tracking the account’s waybills.",
+    "npReview.orders.diagnosis.matched": "waybills are matched with orders.",
+    "npReview.orders.diagnosis.no_client_order": "the waybills have no order number.",
+    "npReview.orders.diagnosis.no_app_orders": "the app has no orders yet — sync the store first.",
+    "npReview.orders.diagnosis.older_than_app_orders":
+      "all waybills with an order number were created before the earliest order in the app. Those orders were not imported, so matching is impossible — this is not an error. Protection will work for new orders if the order number in the waybill has the same format as in the app.",
+    "npReview.orders.diagnosis.formats_differ":
+      "the number in the waybills has another format than the app’s order numbers (see the “number format” rows). Send this screenshot to the developer.",
+    "npReview.orders.diagnosis.not_found": "formats and dates are compatible, but no numbers were found. Send this screenshot to the developer.",
   },
 };
 

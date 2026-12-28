@@ -14,7 +14,10 @@
  *   товару, єдина позиція замовлення); кілька різних значень → «суперечність», поле не заповнюється;
  * - заповнюються лише поля, яких у застосунку немає (ні з Shopify, ні перевизначення) — наявні дані не змінюються;
  * - вага з накладних лише показується (у накладній вага позицій може бути розподіленою вагою посилки), не заповнюється;
- * - персональних даних у результаті немає: дані відправника — лише «збігається / інше», одержувача — лише країна.
+ * - HS-код НІКОЛИ не заповнюється автоматично (рішення власника 28.12.2026: код підтверджується окремо) — лише показується,
+ *   скільки варіантів мають у накладних одне значення (REVIEW_AUTO_FILL_FIELDS без hsCode);
+ * - одержувач — лише країна; дані відправника — «збігається / інше», а при розбіжності — значення для власника
+ *   (сторінка лише власника; договір, ЄДРПОУ, телефон і email — замасковані; у журнал і аудит не потрапляють).
  */
 import type { OrderStatus } from "~/domain/order-status";
 import { normalizeCatalogName } from "~/lib/catalog-name";
@@ -36,6 +39,10 @@ export const REVIEW_WEIGHT_TOLERANCE = 0.3;
 
 export const REVIEW_FILL_FIELDS = ["hsCode", "countryOfOrigin", "customsDescription", "customsDescriptionLocal", "material"] as const;
 export type ReviewFillField = (typeof REVIEW_FILL_FIELDS)[number];
+/** Поля, які звірка може заповнити (план). HS-код — ні: його підтверджує власник (лише показується). */
+export const REVIEW_AUTO_FILL_FIELDS = ["countryOfOrigin", "customsDescription", "customsDescriptionLocal", "material"] as const satisfies readonly ReviewFillField[];
+export type ReviewAutoFillField = (typeof REVIEW_AUTO_FILL_FIELDS)[number];
+const AUTO_FILL: ReadonlySet<ReviewFillField> = new Set(REVIEW_AUTO_FILL_FIELDS);
 
 export const REVIEW_SETTING_KEYS = [
   "incoterm",
@@ -55,6 +62,11 @@ export type ReviewSettingKey = (typeof REVIEW_SETTING_KEYS)[number];
 
 /** Поля, значення яких не показуються (договір, реквізити й контакти відправника) — лише «збігається / інше». */
 const SENSITIVE_KEYS: ReadonlySet<ReviewSettingKey> = new Set(["payerContract", "senderTin", "senderCompany", "senderName", "senderPhone", "senderEmail"]);
+/** Скільки різних значень із накладних показувати власнику при розбіжності прихованого поля. */
+export const REVIEW_SHOWN_LIMIT = 3;
+/** Поля відправника, які власник може взяти з накладних кнопкою (одне значення в усіх накладних). */
+export const REVIEW_SENDER_APPLY_KEYS = ["senderCompany", "senderName"] as const satisfies readonly ReviewSettingKey[];
+export type ReviewSenderApplyKey = (typeof REVIEW_SENDER_APPLY_KEYS)[number];
 
 export interface ReviewCount {
   value: string;
@@ -138,6 +150,11 @@ export interface ReviewSettingRow {
   /** Значення в накладних (для прихованих полів — "same" / "different"). */
   theirs: ReviewCount[];
   verdict: ReviewVerdict;
+  /**
+   * Лише для прихованого поля з розбіжністю: значення для власника — застосунок і різні значення з накладних
+   * (≤ REVIEW_SHOWN_LIMIT). Назва й контактна особа — як є; договір, ЄДРПОУ, телефон, email — замасковані (maskSensitive).
+   */
+  shown?: { ours: string | null; theirs: ReviewCount[]; distinct: number };
 }
 
 export interface ReviewProducts {
@@ -161,6 +178,8 @@ export interface ReviewProducts {
   fill: Record<ReviewFillField, number>;
   /** Порожні поля, для яких у накладних кілька різних значень (не заповнюються). */
   conflicts: Record<ReviewFillField, number>;
+  /** Порожній HS-код, для якого в накладних одне значення: лише підказка — HS-код не заповнюється (підтверджує власник). */
+  hsSuggested: number;
   /** Одне значення для всіх рядків усіх накладних. */
   single: Partial<Record<ReviewFillField, string>>;
   weights: { compared: number; differ: number; observedForMissing: number };
@@ -169,7 +188,6 @@ export interface ReviewProducts {
 export interface ReviewPlanRow {
   shopifyVariantId: string;
   label: string;
-  hsCode?: string;
   countryOfOrigin?: string;
   customsDescription?: string;
   customsDescriptionLocal?: string;
@@ -258,6 +276,21 @@ export function reviewHsCode(raw: string | null | undefined): string | null {
 }
 
 const digitsOnly = (v: string) => v.replace(/\D/g, "");
+
+/** Маска приховуваного значення для показу власнику: лише хвіст (договір, ЄДРПОУ, телефон) або перша літера й домен (email). */
+export type ReviewMask = "none" | "tail" | "email";
+
+export function maskSensitive(value: string, mask: ReviewMask): string {
+  const v = value.trim();
+  if (mask === "none") return v.slice(0, 120);
+  if (mask === "email") {
+    const at = v.lastIndexOf("@");
+    if (at <= 0) return "•••";
+    return `${v[0]}•••${v.slice(at).toLowerCase().slice(0, 80)}`;
+  }
+  const alnum = v.replace(/[^0-9A-Za-z\u0400-\u04ff]/g, "");
+  return alnum.length <= 4 ? "••••" : `••••${alnum.slice(-4)}`;
+}
 /** Телефон: порівнюються останні 9 цифр (+380 67… і 067… — той самий номер). */
 const phoneKey = (v: string) => digitsOnly(v).slice(-9);
 const emailKey = (v: string) => v.trim().toLowerCase();
@@ -448,7 +481,40 @@ export function analyzeNovaPostWaybills(input: ReviewInput): NovaPostWaybillRevi
         return ours && key(ours) !== "" && key(ours) === key(t) ? "same" : "different";
       }),
     );
-  addRow("payerContract", s.payerContractNumber, compare(s.payerContractNumber, (x) => x.payerContractNumber, contractKey));
+  /**
+   * Приховане поле: «збігається / інше»; при розбіжності — значення для власника (замасковані за `mask`), згруповані за
+   * ключем порівняння (найчастіше написання), щоб «ФОП Х» і «фоп х» не рахувалися різними значеннями.
+   */
+  const addSensitive = (
+    key: ReviewSettingKey,
+    ours: string,
+    theirs: (x: ListedShipment) => string | null,
+    keyFn: (v: string) => string,
+    mask: ReviewMask,
+  ) => {
+    addRow(key, ours, compare(ours, theirs, keyFn));
+    const row = settingsRows[settingsRows.length - 1]!;
+    if (row.verdict !== "differs" && row.verdict !== "mixed") return;
+    const byKey = new Map<string, Map<string, number>>();
+    for (const x of considered) {
+      const t = clean(theirs(x));
+      if (!t || keyFn(t) === "") continue;
+      const spellings = byKey.get(keyFn(t)) ?? new Map<string, number>();
+      spellings.set(t, (spellings.get(t) ?? 0) + 1);
+      byKey.set(keyFn(t), spellings);
+    }
+    const values = [...byKey.values()].map((spellings) => {
+      let n = 0;
+      for (const c of spellings.values()) n += c;
+      return { value: maskSensitive(top(spellings, 1)[0]!.value, mask), n };
+    });
+    row.shown = {
+      ours: clean(ours) ? maskSensitive(ours, mask) : null,
+      theirs: values.sort((a, b) => b.n - a.n || a.value.localeCompare(b.value)).slice(0, REVIEW_SHOWN_LIMIT),
+      distinct: byKey.size,
+    };
+  };
+  addSensitive("payerContract", s.payerContractNumber, (x) => x.payerContractNumber, contractKey, "tail");
   {
     const ourId = s.senderDivision?.id ?? null;
     const theirs = countAll(considered.map((x) => x.sender.divisionId));
@@ -464,11 +530,11 @@ export function analyzeNovaPostWaybills(input: ReviewInput): NovaPostWaybillRevi
       verdict: verdictOf(theirs, ourId),
     });
   }
-  addRow("senderTin", s.shipper.companyTin, compare(s.shipper.companyTin, (x) => x.sender.companyTin, digitsOnly));
-  addRow("senderCompany", s.shipper.companyName, compare(s.shipper.companyName, (x) => x.sender.companyName, textKey));
-  addRow("senderName", s.shipper.contactName, compare(s.shipper.contactName, (x) => x.sender.name, textKey));
-  addRow("senderPhone", s.shipper.phone, compare(s.shipper.phone, (x) => x.sender.phone, phoneKey));
-  addRow("senderEmail", s.shipper.email, compare(s.shipper.email, (x) => x.sender.email, emailKey));
+  addSensitive("senderTin", s.shipper.companyTin, (x) => x.sender.companyTin, digitsOnly, "tail");
+  addSensitive("senderCompany", s.shipper.companyName, (x) => x.sender.companyName, textKey, "none");
+  addSensitive("senderName", s.shipper.contactName, (x) => x.sender.name, textKey, "none");
+  addSensitive("senderPhone", s.shipper.phone, (x) => x.sender.phone, phoneKey, "tail");
+  addSensitive("senderEmail", s.shipper.email, (x) => x.sender.email, emailKey, "email");
 
   // ----------------------------------------------------------------------------------------------------- товари
   const idx = buildIndex(input.variants);
@@ -580,6 +646,7 @@ export function analyzeNovaPostWaybills(input: ReviewInput): NovaPostWaybillRevi
     material: (v) => clean(v.material),
   };
   const plan: ReviewPlanRow[] = [];
+  let hsSuggested = 0;
   let weightsCompared = 0;
   let weightsDiffer = 0;
   let weightsForMissing = 0;
@@ -601,7 +668,12 @@ export function analyzeNovaPostWaybills(input: ReviewInput): NovaPostWaybillRevi
       if (values && values.size === 1) value = top([...values.values()][0]!, 1)[0]!.value;
       else if (single[field]) value = single[field]!;
       if (!value || !row) continue;
-      row[field] = value;
+      // HS-код не заповнюється автоматично: лише рахується як підказка (код підтверджує власник).
+      if (!AUTO_FILL.has(field)) {
+        if (field === "hsCode") hsSuggested += 1;
+        continue;
+      }
+      row[field as ReviewAutoFillField] = value;
       fill[field] += 1;
       fields += 1;
     }
@@ -630,6 +702,7 @@ export function analyzeNovaPostWaybills(input: ReviewInput): NovaPostWaybillRevi
     missing,
     fill,
     conflicts,
+    hsSuggested,
     single,
     weights: { compared: weightsCompared, differ: weightsDiffer, observedForMissing: weightsForMissing },
   };
@@ -691,4 +764,94 @@ export function analyzeNovaPostWaybills(input: ReviewInput): NovaPostWaybillRevi
       undocumented: [...codes.keys()].filter((c) => !documented.has(c)).sort(),
     },
   };
+}
+
+// ------------------------------------------------------------------------------------------------------ висновки
+
+/**
+ * Висновок про відстеження простими словами (за перевіркою й пробними запитами звірки):
+ * - ok — відстеження повернуло статуси; no_numbers — немає номерів для перевірки; error — помилка запиту;
+ * - ids_work — FullTracking знаходить накладні за id, а за номером — ні;
+ * - world_works — знаходить FullTracking на ендпоінті «для всіх напрямків» (api.novapost.com), а на українському — ні;
+ * - history_works — знаходить лише коротке відстеження (BasicTracking);
+ * - format_mismatch — відстеження відповідає (200), але номери у відповіді іншого формату, ніж запитані;
+ * - list_only — накладні знаходить лише список (GET /shipments), методи відстеження — ні;
+ * - not_found — жоден запит не знайшов накладних.
+ */
+export const TRACKING_DIAGNOSES = ["ok", "no_numbers", "error", "ids_work", "world_works", "history_works", "format_mismatch", "list_only", "not_found"] as const;
+export type TrackingDiagnosis = (typeof TRACKING_DIAGNOSES)[number];
+
+export interface TrackingDiagnosisInput {
+  requested: number;
+  returned: number;
+  error: string | null;
+  requestedShapes: readonly ReviewCount[];
+  probes: readonly { kind: string; status: number | null; found: number; shapes: readonly ReviewCount[] }[];
+}
+
+export function trackingDiagnosis(t: TrackingDiagnosisInput): TrackingDiagnosis {
+  if (t.requested === 0) return "no_numbers";
+  if (t.returned > 0) return "ok";
+  if (t.error) return "error";
+  const found = (kind: string) => t.probes.some((p) => p.kind === kind && p.found > 0);
+  if (found("tracking_ids")) return "ids_work";
+  if (found("tracking_world")) return "world_works";
+  if (found("tracking_history")) return "history_works";
+  const requested = new Set(t.requestedShapes.map((s) => s.value));
+  const mismatch = t.probes.some(
+    (p) => p.kind.startsWith("tracking") && p.status === 200 && p.shapes.length > 0 && p.shapes.every((s) => !requested.has(s.value)),
+  );
+  if (mismatch) return "format_mismatch";
+  if (found("list_numbers")) return "list_only";
+  return "not_found";
+}
+
+/**
+ * Висновок про зіставлення накладних із замовленнями (clientOrder ↔ замовлення застосунку):
+ * - matched — є зіставлення; no_client_order — у накладних немає номера замовлення; no_app_orders — у застосунку немає
+ *   замовлень;
+ * - older_than_app_orders — усі накладні з номером замовлення старші за найраніше замовлення застосунку (імпорт замовлень
+ *   почався пізніше) — зіставити неможливо, це не помилка;
+ * - formats_differ — довжина номера в накладних (найдовша група цифр) не збігається з жодним форматом застосунку
+ *   (10–20 цифр — id замовлення Shopify, з ним застосунок теж звіряє);
+ * - not_found — формати й дати сумісні, але номерів не знайдено.
+ */
+export const ORDER_MATCH_DIAGNOSES = ["matched", "no_client_order", "no_app_orders", "older_than_app_orders", "formats_differ", "not_found"] as const;
+export type OrderMatchDiagnosis = (typeof ORDER_MATCH_DIAGNOSES)[number];
+
+/** Найдовша група «9» у формі значення: «#9999» → 4. */
+function longestDigitRun(shape: string): number {
+  let best = 0;
+  for (const m of shape.matchAll(/9+/g)) best = Math.max(best, m[0].length);
+  return best;
+}
+
+/** Формат номера: 10–20 цифр — «id» (id замовлення Shopify), коротший — довжина групи цифр. */
+function numberFormats(shapes: readonly ReviewCount[]): Set<string> {
+  const out = new Set<string>();
+  for (const s of shapes) {
+    const n = longestDigitRun(s.value);
+    if (n >= 10) out.add("id");
+    else if (n >= 3) out.add(String(n));
+  }
+  return out;
+}
+
+const dayOf = (v: string | null) => (v && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null);
+
+export function orderMatchDiagnosis(
+  o: { withClientOrder: number; matched: number; shapes: readonly ReviewCount[]; from: string | null; to: string | null },
+  app: { total: number; from: string | null; to: string | null; shapes: readonly ReviewCount[] },
+): OrderMatchDiagnosis {
+  if (o.withClientOrder === 0) return "no_client_order";
+  if (o.matched > 0) return "matched";
+  if (app.total === 0) return "no_app_orders";
+  const waybillsTo = dayOf(o.to);
+  const ordersFrom = dayOf(app.from);
+  if (waybillsTo && ordersFrom && waybillsTo < ordersFrom) return "older_than_app_orders";
+  const theirs = numberFormats(o.shapes);
+  const ours = numberFormats(app.shapes);
+  ours.add("id");
+  if (theirs.size > 0 && ![...theirs].some((f) => ours.has(f))) return "formats_differ";
+  return "not_found";
 }

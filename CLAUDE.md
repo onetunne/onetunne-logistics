@@ -430,7 +430,14 @@ tests/            unit + інтеграційні тести (PGlite)
   перед записом звужується до полів, які ДОСІ порожні → імпорт налаштувань (розділ `products`). Замовлення з накладною в
   кабінеті, яким застосунок ще «потрібна накладна», показуються як ризик дубля; жодного зіставлення → попередження (не «дублів
   немає»); добір замовлень — і за цифрами номера. Діагностика без номерів і ПД: формат номерів (`valueShape`), пробні GET-запити,
-  коли відстеження не повернуло нічого (`REVIEW_PROBE_KINDS`). Тести — `tests/carriers/nova-post-review*.test.ts`.
+  коли відстеження не повернуло нічого (`REVIEW_PROBE_KINDS`; `tracking_world` — FullTracking на api.novapost.com, бо
+  номери UA — 14 цифр, а метод описує `[A-Z]{4}\d{10}`), і рядок «Висновок» (`trackingDiagnosis`, `orderMatchDiagnosis`).
+  HS-код звірка НІКОЛИ не заповнює (`REVIEW_AUTO_FILL_FIELDS`; лише лічильник `hsSuggested`) — підтверджує власник.
+  Реквізити відправника при розбіжності — власнику обидва значення (`shown`; договір / ЄДРПОУ / телефон — останні 4,
+  email — `maskSensitive`); «Взяти з накладних» (`applyNovaPostSenderValues`) — лише назва й контактна особа, одне значення
+  в усіх накладних; у журнал і аудит — лише назви полів. Матеріал для знайдених варіантів — «Товари»
+  (`products/bulk-material.server.ts`, лише власник, ≤ 500, перевірка кількості). Тести — `tests/carriers/nova-post-review*.test.ts`,
+  `tests/pages/products.test.ts`.
 
 ## Нотатки для наступних етапів
 - Етап 2: Dev Dashboard → Custom Distribution, `shopify app config link`, мінімальні scopes (план у `shopify.app.toml`),

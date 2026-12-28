@@ -7,12 +7,25 @@ import { ActionBanner } from "~/components/action-banner";
 import { TransferResult, type TransferActionData } from "~/components/settings-tabs";
 import { useLocale, useT, type TFunction } from "~/i18n";
 import { countryName, formatWeight } from "~/lib/format";
-import type { ReviewCount, ReviewFillField, ReviewSettingRow, ReviewVerdict } from "~/modules/carrier-review/nova-post-review";
+import {
+  orderMatchDiagnosis,
+  REVIEW_SENDER_APPLY_KEYS,
+  trackingDiagnosis,
+  type ReviewCount,
+  type ReviewFillField,
+  type ReviewSenderApplyKey,
+  type ReviewSettingRow,
+  type ReviewVerdict,
+} from "~/modules/carrier-review/nova-post-review";
 import type { WaybillReviewOutcome } from "~/modules/carrier-review/nova-post-review.server";
-import { Badge, Banner, Button, Card, ConfirmSubmitButton, DataTable, KeyValueList, Stack, Text, type BadgeTone } from "~/ui";
+import { Badge, Banner, Button, Card, Checkbox, ConfirmSubmitButton, DataTable, KeyValueList, Stack, Text, type BadgeTone } from "~/ui";
 
 export type NovaPostReviewActionData =
-  | (TransferActionData & { waybillReview?: WaybillReviewOutcome; reviewApplied?: { applied: boolean; rows: number } })
+  | (TransferActionData & {
+      waybillReview?: WaybillReviewOutcome;
+      reviewApplied?: { applied: boolean; rows: number };
+      senderApplied?: { changed: ReviewSenderApplyKey[] };
+    })
   | undefined;
 
 const FIELDS: readonly ReviewFillField[] = ["hsCode", "countryOfOrigin", "customsDescription", "customsDescriptionLocal", "material"];
@@ -32,23 +45,42 @@ function dayOf(value: string | null): string {
 
 function theirsText(t: TFunction, row: ReviewSettingRow): string {
   if (row.theirs.length === 0) return "—";
+  // Приховане поле з розбіжністю: значення для власника (договір, ЄДРПОУ, телефон, email — замасковані).
+  if (row.shown && row.shown.theirs.length > 0) {
+    const more = row.shown.distinct > row.shown.theirs.length ? ` ${t("npReview.settings.moreValues", { n: row.shown.distinct - row.shown.theirs.length })}` : "";
+    return `${counts(row.shown.theirs)}${more}`;
+  }
   if (row.sensitive) return row.theirs.map((c) => `${t(`npReview.compare.${c.value === "same" ? "same" : "different"}`)} (${c.n})`).join(", ");
   return counts(row.theirs);
 }
 
 function oursText(t: TFunction, row: ReviewSettingRow): string {
+  if (row.shown) return row.shown.ours ?? t("npReview.ours.empty");
   if (row.sensitive) return row.oursFilled ? t("npReview.ours.filled") : t("npReview.ours.empty");
   return row.ours ?? t("npReview.ours.empty");
+}
+
+/** Поля відправника, які можна взяти з накладних: розбіжність і одне значення в усіх накладних. */
+function senderCandidates(rows: readonly ReviewSettingRow[]): { key: ReviewSenderApplyKey; value: string; n: number }[] {
+  const out: { key: ReviewSenderApplyKey; value: string; n: number }[] = [];
+  for (const key of REVIEW_SENDER_APPLY_KEYS) {
+    const row = rows.find((r) => r.key === key);
+    const only = row?.shown?.distinct === 1 ? row.shown.theirs[0] : undefined;
+    if (only) out.push({ key, value: only.value, n: only.n });
+  }
+  return out;
 }
 
 export function NovaPostReviewSection({
   editable,
   review,
   apply,
+  sender,
 }: {
   editable: boolean;
   review: { result: NovaPostReviewActionData; pending: boolean };
   apply: { result: NovaPostReviewActionData; pending: boolean };
+  sender?: { result: NovaPostReviewActionData; pending: boolean };
 }) {
   const t = useT();
   const locale = useLocale();
@@ -77,6 +109,17 @@ export function NovaPostReviewSection({
             <ActionBanner data={apply.result.ok ? { ok: true, message: apply.result.message ?? "npReview.apply.nothing" } : { ok: false, error: apply.result.error ?? "error.generic" }} />
           )
         ) : null}
+        {sender?.result ? (
+          sender.result.ok && sender.result.senderApplied ? (
+            <Banner tone={sender.result.senderApplied.changed.length > 0 ? "success" : "info"}>
+              {sender.result.senderApplied.changed.length > 0
+                ? t("npReview.sender.applied", { fields: sender.result.senderApplied.changed.map((k) => t(`npReview.key.${k}`)).join(", ") })
+                : t("npReview.sender.nothing")}
+            </Banner>
+          ) : (
+            <ActionBanner data={{ ok: false, error: sender.result.error ?? "error.generic" }} />
+          )
+        ) : null}
         {outcome && !outcome.ok ? (
           <Banner tone="critical">
             {outcome.reason === "not_configured"
@@ -84,7 +127,9 @@ export function NovaPostReviewSection({
               : t("npReview.fetchFailed", { status: outcome.status ?? "—", error: outcome.error || "—" })}
           </Banner>
         ) : null}
-        {ok ? <ReviewResult outcome={ok} editable={editable} applyPending={apply.pending} t={t} locale={locale} /> : null}
+        {ok ? (
+          <ReviewResult outcome={ok} editable={editable} applyPending={apply.pending} senderPending={sender?.pending ?? false} t={t} locale={locale} />
+        ) : null}
       </Stack>
     </Card>
   );
@@ -94,12 +139,14 @@ function ReviewResult({
   outcome,
   editable,
   applyPending,
+  senderPending,
   t,
   locale,
 }: {
   outcome: Extract<WaybillReviewOutcome, { ok: true }>;
   editable: boolean;
   applyPending: boolean;
+  senderPending: boolean;
   t: TFunction;
   locale: ReturnType<typeof useLocale>;
 }) {
@@ -107,6 +154,10 @@ function ReviewResult({
   const p = review.products;
   const planRows = review.plan.length;
   const fieldsToFill = FIELDS.reduce((sum, f) => sum + p.fill[f], 0);
+  const senderApply = senderCandidates(review.settings);
+  const shownAny = review.settings.some((r) => r.shown);
+  const trackingVerdict = trackingDiagnosis(tracking);
+  const ordersVerdict = orderMatchDiagnosis(review.orders, appOrders);
   return (
     <Stack gap={4}>
       <KeyValueList
@@ -150,8 +201,33 @@ function ReviewResult({
           ]}
         />
         <Text variant="body-sm" tone="subdued">
-          {t("npReview.settings.help")}
+          {t(shownAny ? "npReview.settings.helpShown" : "npReview.settings.help")}
         </Text>
+        {editable && senderApply.length > 0 ? (
+          <Form method="post">
+            <input type="hidden" name="intent" value="applyNovaPostSender" />
+            <Stack gap={2}>
+              <Text variant="body-sm">{t("npReview.sender.summary")}</Text>
+              {senderApply.map((c) => (
+                <div key={c.key}>
+                  <input type="hidden" name={`value_${c.key}`} value={c.value} />
+                  <Checkbox name={`apply_${c.key}`} defaultChecked label={t("npReview.sender.option", { field: t(`npReview.key.${c.key}`), value: c.value, n: c.n })} />
+                </div>
+              ))}
+              <div>
+                <ConfirmSubmitButton
+                  loading={senderPending}
+                  title={t("npReview.sender.confirmTitle")}
+                  message={t("npReview.sender.confirmMessage")}
+                  confirmLabel={t("npReview.sender.button")}
+                  cancelLabel={t("common.cancel")}
+                >
+                  {t("npReview.sender.button")}
+                </ConfirmSubmitButton>
+              </div>
+            </Stack>
+          </Form>
+        ) : null}
       </Stack>
 
       <Stack gap={2}>
@@ -183,7 +259,9 @@ function ReviewResult({
               render: (r) =>
                 r.field === "weightGrams"
                   ? t("npReview.weightNotFilled")
-                  : p.single[r.field]
+                  : r.field === "hsCode"
+                    ? t("npReview.hsNotFilled", { n: p.hsSuggested })
+                    : p.single[r.field]
                     ? t("npReview.fillSingle", { n: p.fill[r.field], value: p.single[r.field]! })
                     : String(p.fill[r.field]),
             },
@@ -288,9 +366,14 @@ function ReviewResult({
           />
         ) : null}
         {review.orders.withClientOrder > 0 && review.orders.matched === 0 ? (
-          <Text variant="body-sm" tone="subdued">
-            {t("npReview.orders.noneMatchedHelp")}
-          </Text>
+          <>
+            <Text variant="body-sm">
+              <strong>{t("npReview.verdictLabel")}:</strong> {t(`npReview.orders.diagnosis.${ordersVerdict}`)}
+            </Text>
+            <Text variant="body-sm" tone="subdued">
+              {t("npReview.orders.noneMatchedHelp")}
+            </Text>
+          </>
         ) : null}
       </Stack>
 
@@ -298,6 +381,11 @@ function ReviewResult({
         <Text as="h3" variant="heading-sm">
           {t("npReview.tracking.title")}
         </Text>
+        {trackingVerdict !== "ok" ? (
+          <Text variant="body-sm">
+            <strong>{t("npReview.verdictLabel")}:</strong> {t(`npReview.tracking.diagnosis.${trackingVerdict}`)}
+          </Text>
+        ) : null}
         <KeyValueList
           items={[
             {

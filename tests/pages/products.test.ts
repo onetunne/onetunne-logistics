@@ -4,7 +4,7 @@ import { renderToString } from "react-dom/server";
 import { Outlet, StaticRouterProvider, createStaticHandler, createStaticRouter } from "react-router";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShellData } from "~/components/shell-types";
-import { orderLineItems, orders, productVariants } from "~/db/schema";
+import { auditLog, orderLineItems, orders, productVariants } from "~/db/schema";
 import { makeActor, type Actor } from "~/domain/permissions";
 import { DICTIONARIES } from "~/i18n";
 import type { MappedProduct } from "~/modules/shopify-sync/mappers";
@@ -374,5 +374,69 @@ describe("order detail customs editor in production", () => {
     const reset = new FormData();
     for (const [k, v] of Object.entries({ intent: "updateVariant", variantId: variant!.id, ...EMPTY_FORM })) reset.set(k, v);
     await orderPage.action({ request: request({ method: "POST", body: reset }), params: { orderId }, context: {} } as never);
+  });
+});
+
+describe("bulk material for the variants found (owner only)", () => {
+  const route = () => ({ path: "products", loader: page.loader, action: page.action, Component: page.default });
+
+  it("sets the material for all variants found; only empty by default; other overrides and Shopify values are kept", async () => {
+    setContext(OWNER);
+    // Демо-варіант без матеріалу (як більшість варіантів WHEELIE BAR у власника) і варіант зі своїм матеріалом.
+    await env.handle.db.update(productVariants).set({ material: null }).where(eq(productVariants.sku, "OT-PH-WHT"));
+    const blk = await variantIdBySku("OT-PH-BLK");
+    expect(await act({ intent: "updateVariant", variantId: blk, ...EMPTY_FORM, material: "Aluminium", customsDescription: "Phone holder" })).toMatchObject({ ok: true });
+    const before = await load("?q=OT-PH");
+    expect(before.canBulkMaterial).toBe(true);
+    const n = before.total;
+    expect(n).toBeGreaterThanOrEqual(2);
+    const emptyBefore = before.rows.filter((r) => !r.effective.material).length;
+    expect(emptyBefore).toBeGreaterThanOrEqual(1);
+    const shopifyBefore = new Map(before.rows.map((r) => [r.id, r.shopify.material]));
+
+    // Список змінився між переглядом і підтвердженням → нічого не записано.
+    expect(await act({ intent: "bulkMaterial", q: "OT-PH", material: "Steel", onlyEmpty: "on", expected: String(n + 1) })).toEqual({
+      ok: false,
+      error: "products.bulk.error.count_changed",
+      params: { found: n },
+    });
+    expect((await load("?q=OT-PH")).rows.filter((r) => !r.effective.material).length).toBe(emptyBefore);
+
+    const res = await act({ intent: "bulkMaterial", q: "OT-PH", material: " Steel ", onlyEmpty: "on", expected: String(n) });
+    expect(res).toMatchObject({ ok: true, message: "products.bulk.done", params: { updated: emptyBefore, skipped: n - emptyBefore } });
+    const after = (await load("?q=OT-PH")).rows;
+    for (const r of after) {
+      expect(r.effective.material).toBe(r.id === blk ? "Aluminium" : "Steel");
+      expect(r.shopify.material).toBe(shopifyBefore.get(r.id));
+    }
+    expect(after.find((r) => r.id === blk)?.overrides).toMatchObject({ material: "Aluminium", customsDescription: "Phone holder" });
+    const audits = await env.handle.db.select().from(auditLog).where(eq(auditLog.action, "product.customs_updated"));
+    expect(audits.filter((a) => (a.details as { via?: string } | null)?.via === "bulk_material")).toHaveLength(emptyBefore);
+
+    // Без «Лише порожні»: інше значення замінюється, таке саме — пропускається; інші перевизначення лишаються.
+    const res2 = await act({ intent: "bulkMaterial", q: "OT-PH", material: "Steel", expected: String(n) });
+    expect(res2).toMatchObject({ ok: true, params: { updated: 1, skipped: n - 1 } });
+    expect((await load("?q=OT-PH")).rows.find((r) => r.id === blk)?.overrides).toMatchObject({ material: "Steel", customsDescription: "Phone holder" });
+  });
+
+  it("validation and permissions: search and material required, at most 50 characters, staff cannot", async () => {
+    setContext(OWNER);
+    expect(await act({ intent: "bulkMaterial", q: "", material: "Steel", expected: "1" })).toMatchObject({ ok: false, error: "products.bulk.error.query_required" });
+    expect(await act({ intent: "bulkMaterial", q: "OT-PH", material: "  ", expected: "2" })).toMatchObject({ ok: false, error: "products.bulk.error.invalid_material" });
+    expect(await act({ intent: "bulkMaterial", q: "OT-PH", material: "x".repeat(51), expected: "2" })).toMatchObject({ ok: false, error: "products.bulk.error.invalid_material" });
+    expect(await act({ intent: "bulkMaterial", q: "no-such-product-zzz", material: "Steel", expected: "0" })).toMatchObject({ ok: false, error: "products.bulk.error.nothing_found" });
+    setContext(STAFF);
+    expect((await load("?q=OT-PH")).canBulkMaterial).toBe(false);
+    expect(await act({ intent: "bulkMaterial", q: "OT-PH", material: "Steel", expected: "2" })).toEqual({ ok: false, error: "error.forbidden" });
+  });
+
+  it("the card is shown only to the owner and only with a search", async () => {
+    setContext(OWNER);
+    const withSearch = await render("/demo/products?q=OT-PH", route());
+    expect(withSearch).toContain('name="intent" value="bulkMaterial"');
+    expect(withSearch).toContain('name="onlyEmpty"');
+    expect(await render("/demo/products", route())).not.toContain('value="bulkMaterial"');
+    setContext(STAFF);
+    expect(await render("/demo/products?q=OT-PH", route())).not.toContain('value="bulkMaterial"');
   });
 });

@@ -67,7 +67,13 @@ import type { DimensionDefinitionView } from "~/modules/shopify-sync/dimensions.
 import { ShopifyStoreSection, ShopifyStoreUnavailable } from "~/components/shopify-store-section";
 import { NovaPostDivisionPicker } from "~/components/nova-post-division-picker";
 import { NovaPostReviewSection } from "~/components/nova-post-review";
-import { applyNovaPostReviewPlan, runNovaPostWaybillReview, type WaybillReviewOutcome } from "~/modules/carrier-review/nova-post-review.server";
+import {
+  applyNovaPostReviewPlan,
+  applyNovaPostSenderValues,
+  runNovaPostWaybillReview,
+  type WaybillReviewOutcome,
+} from "~/modules/carrier-review/nova-post-review.server";
+import { REVIEW_SENDER_APPLY_KEYS, type ReviewSenderApplyKey } from "~/modules/carrier-review/nova-post-review";
 import { BoxesCard, DimensionsCard, HistoryCard, LinkCard, SettingsTabs, TransferCards } from "~/components/settings-tabs";
 import {
   loadBoxOverview,
@@ -135,6 +141,7 @@ const INTENTS = [
   "checkNovaPost",
   "reviewNovaPost",
   "applyNovaPostReview",
+  "applyNovaPostSender",
   "confirmTariffs",
   "revokeTariffs",
   "previewRates",
@@ -186,6 +193,7 @@ export type SettingsActionResult = ActionResult & {
   exportJson?: string;
   waybillReview?: WaybillReviewOutcome;
   reviewApplied?: { applied: boolean; rows: number };
+  senderApplied?: { changed: ReviewSenderApplyKey[] };
 };
 
 type CapabilityFlags = Pick<CarrierCapabilities, "rates" | "documents" | "tracking" | "createShipment" | "cancelShipment">;
@@ -475,6 +483,7 @@ type IntentResult = ActionResult & {
   exportJson?: string;
   waybillReview?: WaybillReviewOutcome;
   reviewApplied?: { applied: boolean; rows: number };
+  senderApplied?: { changed: ReviewSenderApplyKey[] };
 };
 
 async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): Promise<IntentResult> {
@@ -649,6 +658,14 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
       return outcome.transfer.ok
         ? { ok: true, message: "settingsTabs.transfer.done", transfer: outcome.transfer, reviewApplied: { applied: true, rows: outcome.rows } }
         : { ok: false, error: "settingsTabs.transfer.failed", transfer: outcome.transfer, reviewApplied: { applied: true, rows: outcome.rows } };
+    }
+    case "applyNovaPostSender": {
+      // «Взяти з накладних»: лише вибрані власником поля (назва відправника / контактна особа) → «Дані відправника».
+      const input: Record<string, string> = {};
+      for (const key of REVIEW_SENDER_APPLY_KEYS) if (form.has(`apply_${key}`)) input[key] = formString(form, `value_${key}`);
+      const outcome = await applyNovaPostSenderValues(ctx, input);
+      if (!outcome.ok) return { ok: false, error: `npReview.sender.error.${outcome.reason}` };
+      return { ok: true, message: "npReview.sender.done", senderApplied: { changed: outcome.changed } };
     }
     case "confirmTariffs":
     case "revokeTariffs": {
@@ -1069,7 +1086,12 @@ export default function SettingsPage() {
             />
           ) : null}
           {data.novaPost ? (
-            <NovaPostReviewSection editable={data.can.manage} review={sectionProps("reviewNovaPost")} apply={sectionProps("applyNovaPostReview")} />
+            <NovaPostReviewSection
+              editable={data.can.manage}
+              review={sectionProps("reviewNovaPost")}
+              apply={sectionProps("applyNovaPostReview")}
+              sender={sectionProps("applyNovaPostSender")}
+            />
           ) : null}
           <TrackingSection data={data} {...sectionProps("saveTracking")} />
           {data.checkoutRates ? (

@@ -560,7 +560,7 @@ export async function writeVariantOverridesInTx(
   ctx: ServiceContext,
   variantId: string,
   clean: CustomsOverrides,
-  audit: { fields: string[]; via?: "settings_import" },
+  audit: { fields: string[]; via?: "settings_import" | "bulk_material" },
 ): Promise<string[]> {
   await tx
     .update(productVariants)

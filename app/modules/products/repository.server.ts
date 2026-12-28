@@ -111,12 +111,12 @@ function toParts(v: VariantCustomsFields) {
   };
 }
 
-export async function listVariants(
-  db: DbOrTx,
-  filter: VariantListFilter = {},
-): Promise<{ rows: VariantListRow[]; total: number; page: number; pageSize: number; missingTotal: number }> {
-  const pageSize = Math.min(Math.max(filter.pageSize ?? VARIANTS_PAGE_SIZE, 1), 100);
-  const page = Math.max(filter.page ?? 1, 1);
+/**
+ * Умова списку варіантів (пошук і «бракує митних даних») — та сама для сторінки «Товари» і масової зміни матеріалу
+ * (bulk-material.server.ts), щоб кількість, яку бачить власник, збігалася з кількістю, яку буде змінено.
+ * Потрібне з'єднання з products (назва товару).
+ */
+export function variantListWhere(filter: Pick<VariantListFilter, "q" | "missing">): SQL | undefined {
   const conditions: SQL[] = [];
   const q = filter.q?.trim();
   if (q) {
@@ -131,7 +131,16 @@ export async function listVariants(
     );
   }
   if (filter.missing) conditions.push(missingCustomsCondition());
-  const where = conditions.length > 0 ? and(...conditions) : undefined;
+  return conditions.length > 0 ? and(...conditions) : undefined;
+}
+
+export async function listVariants(
+  db: DbOrTx,
+  filter: VariantListFilter = {},
+): Promise<{ rows: VariantListRow[]; total: number; page: number; pageSize: number; missingTotal: number }> {
+  const pageSize = Math.min(Math.max(filter.pageSize ?? VARIANTS_PAGE_SIZE, 1), 100);
+  const page = Math.max(filter.page ?? 1, 1);
+  const where = variantListWhere(filter);
 
   const [rows, [totalRow], [missingRow]] = await Promise.all([
     db
