@@ -116,6 +116,18 @@ export async function openPostgres(connectionString: string, opts: { migrate?: b
   return { db, driver: "pg", close: () => pool.end() };
 }
 
+/** Заборона запису на рівні PostgreSQL: будь-який INSERT / UPDATE / DELETE / DDL на з'єднанні — помилка 25006. */
+export const POSTGRES_READ_ONLY_OPTION = "-c default_transaction_read_only=on";
+
+/** Окремий малий пул лише для читання (перевірка сервера, modules/ops). Без міграцій; вільні з'єднання закриваються. */
+export async function openPostgresReadOnly(connectionString: string): Promise<DatabaseHandle> {
+  const { Pool } = await import("pg");
+  const base = postgresPoolOptions(connectionString);
+  const pool = new Pool({ ...base, max: 2, idleTimeoutMillis: 10_000, options: `${base.options} ${POSTGRES_READ_ONLY_OPTION}`, statement_timeout: 30_000 });
+  guardConnectionErrors(pool);
+  return { db: drizzlePg(pool, { schema }) as unknown as Db, driver: "pg", close: () => pool.end() };
+}
+
 /**
  * shared_buffers ФАЙЛОВОЇ демо-бази PGlite (типово в PGlite — 128MB). Демо працює на хостингу з 512 МБ пам'яті:
  * менший буфер сторінок зменшує пік пам'яті процесу при першому заповненні демо. Бази тестів у пам'яті й робочий

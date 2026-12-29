@@ -2,6 +2,7 @@
  * Правила, джерело яких — Shopify (лише читання Admin API): єдина локація складу, поля габаритів і огляд полів товарів, у яких
  * магазин зберігає митні дані. Значення товарів звідси не записуються — лише знайдені поля показуються власнику.
  */
+import { ShopifyApiError } from "~/integrations/shopify/admin-client.server";
 import { ensureDefaultWarehouse } from "~/modules/inventory/warehouse.server";
 import { ensureWarehouseLocation } from "~/modules/inventory-sync/location.server";
 import { applyWheelieBarMaterial } from "~/modules/products/wheelie-bar-material.server";
@@ -27,7 +28,12 @@ export const shopifyCatalogRule: AutoRule = async ({ svc, shop, admin, memory })
   const api = await admin();
 
   const warehouse = await ensureDefaultWarehouse(svc.db);
-  const location = await ensureWarehouseLocation(svc.db, api, warehouse);
+  // Перелік локацій потребує окремого дозволу Shopify (read_locations). Без нього решта правила (габарити) працює далі:
+  // локація потрібна лише звірці складу, накладним — ні.
+  const location = await ensureWarehouseLocation(svc.db, api, warehouse).catch((e: unknown) => {
+    if (e instanceof ShopifyApiError && e.code === "ACCESS_DENIED") return { status: "denied" as const };
+    throw e;
+  });
   let applied = location.status === "ready" && location.source === "auto" ? 1 : 0;
 
   const scan = await scanShopifyProductFields(svc.db, api, svc.now());

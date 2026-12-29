@@ -51,6 +51,8 @@ const EnvSchema = z.object({
    * Робочий режим її не використовує (там SHOPIFY_APP_URL).
    */
   RENDER_EXTERNAL_URL: z.string().optional(),
+  /** true — вимкнути перевірку сервера (/ops/check, modules/ops) без нового коміту. */
+  OPS_ACCESS_DISABLED: bool,
   /** Коміт розгортання — Render задає сам (лише для позначки екземпляра в /healthz). */
   RENDER_GIT_COMMIT: z.string().optional(),
 });

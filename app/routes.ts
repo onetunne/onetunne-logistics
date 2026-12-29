@@ -93,6 +93,8 @@ export default [
   route("api/sidekick/tools/:tool", "routes/sidekick-tool.tsx"),
   // Етап 8 (S8-1B): вебхук Telegram-бота (POST від Telegram, секретний заголовок; docs/stage8-design.md §5.1, §6).
   route("telegram/webhook", "routes/telegram-webhook.tsx"),
+  // Перевірка сервера для розробки: підписаний POST, лише читання, без персональних даних (modules/ops).
+  route("ops/check", "routes/ops-check.tsx"),
   route("preferences", "routes/preferences.tsx"),
   route("healthz", "routes/healthz.tsx"),
 ] satisfies RouteConfig;
