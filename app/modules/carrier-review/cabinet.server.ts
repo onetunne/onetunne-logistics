@@ -142,6 +142,9 @@ export async function refreshCabinet(ctx: ServiceContext, deps: WaybillReviewDep
     live: live.length,
     pages: window.pages.length,
     complete: window.complete,
+    coveredSince,
+    total: firstPage.total,
+    lastPage: firstPage.lastPage,
     outside: outside.length,
     certain: outside.filter((m) => m.certain).length,
   });

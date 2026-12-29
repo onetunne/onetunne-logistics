@@ -240,6 +240,26 @@ function direction(p: CabinetPage): "asc" | "desc" | "flat" | "mixed" {
 const range = (a: number, b: number) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
 
 /**
+ * Справжній кабінет (29.12.2026): список іде від найновішої, але не строго — накладні однієї партії переставлені на ≈ 10 годин,
+ * а сторінка last_page порожня. Відхилення до CABINET_MAX_DISORDER_MS допускається, якщо відступити від найстарішої прочитаної
+ * накладної на CABINET_DISORDER_MARGIN_MS; більший безлад — «прочитано від дати» не стверджується (накладна не створюється).
+ */
+export const CABINET_MAX_DISORDER_MS = 36 * 3_600_000;
+export const CABINET_DISORDER_MARGIN_MS = 3 * 86_400_000;
+
+/** Від якої дати прочитано суцільний шматок «майже впорядкованого» списку (сторінки підряд від найновішої); null — не доведено. */
+function nearlySortedSince(pages: readonly CabinetPage[]): number | null {
+  let oldest = Infinity;
+  for (const item of pages.flatMap((p) => p.items)) {
+    const t = ts(item.createdAt);
+    if (Number.isNaN(t) || t - oldest > CABINET_MAX_DISORDER_MS) return null;
+    oldest = Math.min(oldest, t);
+  }
+  if (pages.some((p) => (p.rows ?? p.items.length) > p.items.length)) return null;
+  return Number.isFinite(oldest) ? oldest + CABINET_DISORDER_MARGIN_MS : null;
+}
+
+/**
  * Найновіша частина списку GET /shipments. Порядок не документовано, тож напрям визначається за датами першої й останньої
  * сторінок; «прочитано від дати X» стверджується лише поки сторінки справді впорядковані за створенням, інакше — тільки
  * повне читання. fetchPage(n) = null — сторінку прочитати не вдалося: повертається прочитане до неї.
@@ -297,11 +317,16 @@ export async function readCabinetWindow(
   let sorted = ordered(first) && ordered(tail);
   let oldest = Math.min(...times(isDesc ? first : tail), Infinity);
   const rest = range(2, last - 1);
+  // Не строго впорядкований список: лише спадання (так відповідає справжній кабінет), лише сторінки підряд від першої.
+  const run = [first];
+  const covered = () => (sorted ? oldest : isDesc ? nearlySortedSince(run) : null);
   for (const n of isDesc ? rest : rest.reverse()) {
-    if (sorted && oldest < opts.since.getTime()) return done(false, oldest);
-    if (read.size >= opts.maxPages) return done(false, sorted ? oldest : null);
+    const reached = covered();
+    if (reached !== null && reached < opts.since.getTime()) return done(false, reached);
+    if (read.size >= opts.maxPages) return done(false, reached);
     const p = await get(n);
-    if (!p) return done(false, sorted ? oldest : null);
+    if (!p) return done(false, reached);
+    run.push(p);
     if (!ordered(p) || newest(p) > oldest) sorted = false; // не за датою створення: рахується лише повне читання
     oldest = Math.min(oldest, ...times(p));
   }

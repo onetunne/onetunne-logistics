@@ -42,6 +42,31 @@ const missed = (all: readonly ListedShipment[], got: readonly ListedShipment[], 
   return all.filter((s) => Date.parse(s.createdAt!) >= since.getTime() && !ids.has(s.id)).length;
 };
 
+/** Як у справжньому кабінеті: від найновішої, але сусідні накладні переставлено в межах `hours`; last_page — порожня. */
+const nearlyDesc = (n: number, hours: number, step = 2.4) =>
+  list(n, step)
+    .map((s, i) => ({ s, key: Date.parse(s.createdAt!) + (((i * 7919) % 101) / 101) * hours * HOUR }))
+    .sort((a, b) => b.key - a.key)
+    .map((x) => x.s);
+
+describe("майже впорядкований список (справжній кабінет)", () => {
+  it("зсув у кілька годин: покриття доведено із запасом, і в ньому нічого не пропущено", async () => {
+    const items = nearlyDesc(2100, 12);
+    const w = await read({ ...api(items), fetchPage: async (p) => (p === 22 ? { items: [], lastPage: null, total: 0 } : { ...(await api(items).fetchPage(p))!, lastPage: 22, total: 2124 }) }, new Date(0));
+    expect(w.complete).toBe(false);
+    expect(w.coveredSince).not.toBeNull();
+    expect(missed(items, w.items, new Date(w.coveredSince!))).toBe(0);
+    // Запас: заявлена дата новіша за найстарішу прочитану щонайменше на 3 доби.
+    expect(Date.parse(w.coveredSince!) - Math.min(...w.items.map((i) => Date.parse(i.createdAt!)))).toBeGreaterThanOrEqual(3 * 24 * HOUR);
+  });
+
+  it("великий безлад або накладна без дати — покриття не стверджується", async () => {
+    expect((await read(api(nearlyDesc(2100, 24 * 20)), new Date(0))).coveredSince).toBeNull();
+    const undated = nearlyDesc(2100, 12).map((s, i) => (i === 150 ? shipment(150, null) : s));
+    expect((await read(api(undated), new Date(0))).coveredSince).toBeNull();
+  });
+});
+
 describe("вікно кабінету", () => {
   it.each([
     [98, 1],

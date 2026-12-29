@@ -492,6 +492,15 @@ tests/            unit + інтеграційні тести (PGlite)
 - Симуляція першої доби — `tests/ops/first-day` (імітація Shopify, Nova Post, НБУ на рівні мережі): нове фонове завдання
   має пройти її без записів назовні.
 
+## Перевірка справжніх даних на сервері (`/ops/check`, 2026-12-29)
+- `modules/ops/` + `routes/ops-check.tsx`: підписаний POST (Ed25519, 60 с, одноразовий номер; без підпису — 404), окремий актор
+  `OPS_ACTOR` лише з правами читання, окреме з'єднання з `default_transaction_read_only`. НІКОЛИ: запис, створення накладних,
+  персональні дані у відповіді (тест `tests/ops/server-check`), секрети. `/app/*` не обходить і не змінює.
+- Перевірки (`opsInputSchema`): `status`, `cabinet`, `cabinetPages`, `candidates`, `order` (+ `quote`), `whatIf` (ціна й правила з
+  припущеними HS-кодом, описом і посилкою — нічого не зберігає). Клієнт — `scripts/ops-check.mjs`; закритий ключ — лише поза
+  репозиторієм; новий ключ → рядок у `modules/ops/keys.ts`. Вимкнути — `OPS_ACCESS_DISABLED=true`.
+- Після кожного виправлення: розгорнути → дочекатися свого коміту в `/healthz` → повторити перевірку на справжніх даних.
+
 ## Нотатки для наступних етапів
 - Етап 2: Dev Dashboard → Custom Distribution, `shopify app config link`, мінімальні scopes (план у `shopify.app.toml`),
   запит Protected Customer Data, робочий ShopifyGateway (GraphQL Admin API), webhooks orders/*, імпорт старих замовлень,
