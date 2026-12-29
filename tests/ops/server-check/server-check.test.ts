@@ -72,7 +72,7 @@ describe("answers", () => {
 
   it("carry no personal data of any order", async () => {
     const rows = await env.handle.db.select().from(orders);
-    const answers = [await run({ check: "status" }), await run({ check: "candidates", days: 90, limit: 50 })];
+    const answers = [await run({ check: "status" }), await run({ check: "cabinet" }), await run({ check: "candidates", days: 90, limit: 50 })];
     for (const r of rows.slice(0, 12)) answers.push(await run({ check: "order", order: r.orderNumber, quote: true }));
     const text = JSON.stringify(answers);
     for (const r of rows) {
@@ -80,8 +80,8 @@ describe("answers", () => {
         if (v && v.trim().length > 4) expect(text.includes(v), `value of ${r.orderNumber}`).toBe(false);
       }
     }
-    expect((answers[1] as { count: number }).count).toBeGreaterThan(0);
-    expect(answers[2]).toMatchObject({ found: true, preflight: { checks: expect.any(Array) } });
+    expect((answers[2] as { count: number }).count).toBeGreaterThan(0);
+    expect(answers[3]).toMatchObject({ found: true, preflight: { checks: expect.any(Array) } });
   });
 
   it("an unknown order is simply not found", async () => {

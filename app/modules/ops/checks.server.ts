@@ -7,7 +7,7 @@
  */
 import { and, desc, eq, gte, inArray, isNull, notInArray, or } from "drizzle-orm";
 import { z } from "zod";
-import { issues, orders, packagingMaterials, shipments } from "~/db/schema";
+import { issues, orders, packagingMaterials, products, shipments } from "~/db/schema";
 import { loadAutoConfigState } from "~/modules/autoconfig/engine.server";
 import { loadSavedReview } from "~/modules/carrier-review/review-state.server";
 import { loadCustomsFees } from "~/modules/customs/customs-fees.server";
@@ -23,6 +23,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const opsInputSchema = z.discriminatedUnion("check", [
   z.object({ check: z.literal("status") }).strict(),
+  z.object({ check: z.literal("cabinet") }).strict(),
   z.object({ check: z.literal("candidates"), days: z.number().int().min(1).max(90).default(30), limit: z.number().int().min(1).max(50).default(20) }).strict(),
   z.object({ check: z.literal("order"), order: z.string().trim().min(1).max(30), quote: z.boolean().default(false) }).strict(),
 ]);
@@ -32,6 +33,8 @@ export async function runOpsCheck(ctx: RequestContext, input: OpsInput): Promise
   switch (input.check) {
     case "status":
       return status(ctx);
+    case "cabinet":
+      return cabinet(ctx);
     case "candidates":
       return candidates(ctx, input);
     case "order":
@@ -82,7 +85,24 @@ async function status(ctx: RequestContext) {
       templatePackages: packaging.packages.length,
     },
     boxes,
-    customsFees: fees ? Object.fromEntries(Object.entries(fees.countries).map(([c, e]) => [c, e.status])) : null,
+    customsFees: fees ? Object.fromEntries(Object.entries(fees.countries).map(([c, e]) => [c, e])) : null,
+  };
+}
+
+/** З чим товари вже їхали у прийнятих накладних кабінету (збережена звірка). Приховані поля відправника — лише висновок. */
+async function cabinet(ctx: RequestContext) {
+  const last = (await loadSavedReview(ctx))?.last;
+  if (!last) return { found: false };
+  const { shipments: read, countries, settings, products: goods, parcels } = last.review;
+  const titles = await ctx.db.select({ id: products.id, title: products.title }).from(products);
+  return {
+    found: true,
+    checkedAt: last.checkedAt,
+    shipments: read,
+    countries,
+    settings: settings.map(({ key, ours, theirs, verdict, sensitive, otherPayer }) => ({ key, verdict, otherPayer, ...(sensitive ? {} : { ours, theirs }) })),
+    products: { ...goods, byProduct: (goods.byProduct ?? []).map(({ productId, ...v }) => ({ title: titles.find((t) => t.id === productId)?.title ?? null, ...v })) },
+    parcels,
   };
 }
 
