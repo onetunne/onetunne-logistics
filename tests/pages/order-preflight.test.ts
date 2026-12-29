@@ -135,7 +135,7 @@ describe("panel: who pays customs and the notices (uk / en)", () => {
 
   function preflight(payer: Payer | null, notices: PreflightNotice[] = [], failed = false): WaybillPreflight {
     return {
-      carrier: { code: "nova_post", displayName: "Nova Post", mode: "live", canCreate: true, canValidate: true },
+      carrier: { code: "nova_post", displayName: "Nova Post", mode: "live", canCreate: true, canValidate: true, canQuote: false },
       checks: [{ key: "status", ok: !failed, params: { status: "awaiting_review" } }],
       carrierProblems: [],
       notices,

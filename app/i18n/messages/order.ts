@@ -234,6 +234,16 @@ const messages: MessageModule = {
       "Накладна буде з умовами з ваших налаштувань, але Nova Post ще не підтвердила, що для цієї країни мито може платити відправник, тому платника мита в ній не вказуємо. Уточніть у менеджера Nova Post, перш ніж щось обіцяти покупцеві.",
     "order.preflight.notice.contractMissing":
       "Не вказано номер договору Nova Post. Без нього доставку буде оформлено з оплатою готівкою, а не за договором. Поле — у «Налаштування → Nova Poshta та перевізники».",
+    "order.quote.button": "Розрахувати вартість доставки",
+    "order.quote.help": "Запит до перевізника лише про ціну. Накладна не створюється.",
+    "order.quote.done": "Вартість за розрахунком {carrier} — {quotes}.",
+    "order.quote.note": "Це попередній розрахунок для цієї посилки. Накладну не створено.",
+    "order.quote.duties": "мито й податки ≈ {amount}",
+    "order.quote.date": "орієнтовна доставка {date}",
+    "order.quote.failed": "{carrier} не розрахував вартість: {message}",
+    "order.quote.failedNoReason": "Не вдалося розрахувати вартість {carrier}. Накладну не створено. Спробуйте ще раз.",
+    "order.quote.empty": "{carrier} не повернув вартості для цієї посилки й тарифу з налаштувань.",
+    "order.quote.unavailable": "Перевізник не підтримує розрахунок вартості.",
     "order.waybill.create.test": "Створити тестову накладну",
     "order.waybill.create.live": "Створити накладну",
     "order.waybill.create.testHelp":
@@ -563,6 +573,16 @@ const messages: MessageModule = {
       "The waybill will follow your delivery terms, but Nova Post has not confirmed yet that the sender can pay customs for this country, so it will not name a customs payer. Ask your Nova Post manager before you promise anything to the customer.",
     "order.preflight.notice.contractMissing":
       "The Nova Post contract number is missing. Without it, delivery will be paid in cash and not under the contract. The field is in Settings → Nova Poshta & carriers.",
+    "order.quote.button": "Calculate delivery cost",
+    "order.quote.help": "Asks the carrier for a price only. No waybill is created.",
+    "order.quote.done": "Cost calculated by {carrier}: {quotes}.",
+    "order.quote.note": "This is a preliminary calculation for this parcel. No waybill was created.",
+    "order.quote.duties": "duties and taxes ≈ {amount}",
+    "order.quote.date": "estimated delivery {date}",
+    "order.quote.failed": "{carrier} did not calculate the cost: {message}",
+    "order.quote.failedNoReason": "The {carrier} cost could not be calculated. No waybill was created. Try again.",
+    "order.quote.empty": "{carrier} returned no cost for this parcel and the tariff from the settings.",
+    "order.quote.unavailable": "The carrier does not support cost calculation.",
     "order.waybill.create.test": "Create test waybill",
     "order.waybill.create.live": "Create waybill",
     "order.waybill.create.testHelp":

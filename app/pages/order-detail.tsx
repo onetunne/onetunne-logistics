@@ -25,6 +25,7 @@ import { documentStatusOf } from "~/integrations/carriers/document-status";
 import { isOrderFulfilledInShopify, isShipped, type OrderStatus } from "~/domain/order-status";
 import { can as actorCan, requirePermission } from "~/domain/permissions";
 import { hasKey, makeT, useLocale, useT, type TFunction } from "~/i18n";
+import type { Locale } from "~/i18n/types";
 import { localizeCode, localizeParams } from "~/i18n/localize";
 // Лише в loader (серверний код): у клієнтський бандл модуль зіставлення Nova Post не потрапляє.
 import { NOVA_POST_CODE } from "~/integrations/carriers/nova-post/mapping";
@@ -74,7 +75,7 @@ import {
   type CreateWaybillResult,
 } from "~/modules/shipments/waybill.server";
 import { acceptExternalWaybills, openExternalWaybills, savedCabinet } from "~/modules/shipments/external-waybills.server";
-import { customsPayerSummary, preflightWaybill } from "~/modules/shipments/preflight.server";
+import { customsPayerSummary, preflightWaybill, quoteWaybill, type WaybillQuote } from "~/modules/shipments/preflight.server";
 import { payerText, WaybillPreflightPanel } from "~/components/waybill-preflight";
 import { isReissuable, reissueWaybill, type ReissueResult } from "~/modules/shipments/reissue.server";
 import { requestShopifyResync, shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
@@ -590,6 +591,29 @@ function waybillResult(r: CreateWaybillResult, t: TFunction): ActionResult {
   return { ok: true, message: `result.waybill.${r.kind}`, params, tone: WAYBILL_TONE[r.kind] };
 }
 
+/** «Розрахувати вартість»: суми перевізника як є, без перерахунку. */
+function quoteResult(r: WaybillQuote, t: TFunction, locale: Locale): ActionResult {
+  if (r.kind === "unavailable") return { ok: true, message: "order.quote.unavailable", tone: "warning" };
+  if (r.kind === "failed") {
+    return r.message
+      ? { ok: true, message: "order.quote.failed", params: { carrier: r.carrier, message: carrierProblemText(r.message, t) }, tone: "warning" }
+      : { ok: true, message: "order.quote.failedNoReason", params: { carrier: r.carrier }, tone: "warning" };
+  }
+  if (r.quotes.length === 0) return { ok: true, message: "order.quote.empty", params: { carrier: r.carrier }, tone: "warning" };
+  const quotes = r.quotes
+    .map((q) =>
+      [
+        `${q.serviceName}: ${formatMoney(q.price.amount, q.price.currency, locale)}`,
+        q.dutiesEstimate ? t("order.quote.duties", { amount: formatMoney(q.dutiesEstimate.amount, q.dutiesEstimate.currency, locale) }) : null,
+        q.estimatedDeliveryDate ? t("order.quote.date", { date: q.estimatedDeliveryDate }) : null,
+      ]
+        .filter(Boolean)
+        .join(", "),
+    )
+    .join("; ");
+  return { ok: true, message: "order.quote.done", params: { carrier: r.carrier, quotes }, extra: ["order.quote.note"], tone: "info" };
+}
+
 /** Результат «Переоформити накладну» → повідомлення. Якщо нову не створено — прямо кажемо, що стару СКАСОВАНО. */
 function reissueResult(r: ReissueResult, t: TFunction): ActionResult {
   if (r.kind === "concurrent") return { ok: true, message: "order.reissue.result.concurrent", tone: "info" };
@@ -786,6 +810,9 @@ export async function action({ request, params }: ActionFunctionArgs): Promise<A
           return err;
         }
       }
+
+      case "quoteWaybill":
+        return quoteResult(await quoteWaybill(ctx, orderId), t, ctx.locale);
 
       case "createWaybill":
         return waybillResult(await createWaybill(ctx, orderId, { source: "manual" }), t);
@@ -2756,6 +2783,21 @@ function NoWaybill({ data }: { data: Data }) {
       {fulfilledNotice}
       {setup}
       {data.preflight ? <WaybillPreflightPanel preflight={data.preflight} canOpenSettings={can("settings.view")} /> : null}
+      {data.preflight?.carrier?.canQuote ? (
+        <Form method="post">
+          <Hidden intent="quoteWaybill" />
+          <Stack gap={1}>
+            <div>
+              <Button type="submit" loading={busy("quoteWaybill")}>
+                {t("order.quote.button")}
+              </Button>
+            </div>
+            <Text variant="caption" tone="subdued">
+              {t("order.quote.help")}
+            </Text>
+          </Stack>
+        </Form>
+      ) : null}
       {next}
     </Stack>
   );

@@ -195,7 +195,7 @@ describe("what the carrier will reject — in plain words", () => {
 describe("the pre-check panel on the order page", () => {
   async function render(locale: "uk" | "en", messages: string[]): Promise<string> {
     const preflight: WaybillPreflight = {
-      carrier: { code: "nova_post", displayName: "Nova Post", mode: "live", canCreate: false, canValidate: true },
+      carrier: { code: "nova_post", displayName: "Nova Post", mode: "live", canCreate: false, canValidate: true, canQuote: false },
       checks: [{ key: "carrierRules", ok: false, params: { count: messages.length } }],
       carrierProblems: messages.map((message) => ({ field: null, message })),
       notices: [],

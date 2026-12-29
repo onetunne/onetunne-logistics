@@ -11,7 +11,9 @@ import { isOrderFulfilledInShopify } from "~/domain/order-status";
 import { requirePermission } from "~/domain/permissions";
 import type { CustomsPayerDecision, CustomsPayerReason } from "~/integrations/carriers/nova-post/customs-fees";
 import { EU_COUNTRY_CODES, NOVA_POST_CODE, NOVA_POST_DIVISION_NUMBER_PATTERN } from "~/integrations/carriers/nova-post/mapping";
-import type { CarrierErrorDetail, Money } from "~/integrations/carriers/types";
+import { CarrierError, type CarrierErrorDetail, type CarrierErrorKind, type Money, type RateQuote } from "~/integrations/carriers/types";
+import { logger } from "~/lib/logger.server";
+import { canFinance, requireFinance } from "~/modules/finance/core/access.server";
 import { loadCountryRules, loadLineItems, loadOrderRow, toValidationInput } from "~/modules/orders/repository.server";
 import { validationOptions } from "~/modules/orders/workflow.server";
 import { getSettings } from "~/modules/settings/settings.server";
@@ -121,7 +123,7 @@ export interface PreflightSummary {
 }
 
 export interface WaybillPreflight {
-  carrier: { code: string; displayName: string; mode: string; canCreate: boolean; canValidate: boolean } | null;
+  carrier: { code: string; displayName: string; mode: string; canCreate: boolean; canValidate: boolean; canQuote: boolean } | null;
   checks: PreflightCheck[];
   /** Помилки запиту за правилами перевізника (поле + текст англійською; мовою інтерфейсу — components/carrier-problem.ts). */
   carrierProblems: Array<{ field: string | null; message: string }>;
@@ -155,6 +157,8 @@ export async function preflightWaybill(ctx: ServiceContext, orderId: string): Pr
         mode: adapter.mode,
         canCreate: adapter.capabilities.createShipment,
         canValidate: typeof adapter.validateShipmentRequest === "function",
+        // Вартість за договором власника — лише власнику (як і всі суми витрат).
+        canQuote: adapter.mode === "live" && adapter.capabilities.rates && typeof adapter.quoteRates === "function" && canFinance(ctx.actor, "view"),
       }
     : null;
   checks.push({ key: "carrier", ok: carrier !== null, params: carrier ? { carrier: carrier.displayName } : {} });
@@ -229,4 +233,49 @@ export async function preflightWaybill(ctx: ServiceContext, orderId: string): Pr
       : null,
   };
   return { carrier, checks, carrierProblems, notices, summary, ready: checks.every((c) => c.ok) };
+}
+
+export type WaybillQuote =
+  | { kind: "quoted"; carrier: string; quotes: RateQuote[] }
+  | { kind: "unavailable" }
+  /** message — текст перевізника (мовою інтерфейсу — components/carrier-problem.ts). */
+  | { kind: "failed"; carrier: string; errorKind: CarrierErrorKind | "unexpected"; message: string };
+
+/**
+ * Можлива вартість ЦІЄЇ накладної від перевізника до її створення: посилка, митні позиції й платник мита — з того самого
+ * запиту, що й createWaybill. Лише розрахунок: накладна не створюється, у базу нічого не пишеться. Лише власник.
+ */
+export async function quoteWaybill(ctx: ServiceContext, orderId: string): Promise<WaybillQuote> {
+  requireFinance(ctx, "view");
+  requirePermission(ctx.actor, "waybills.create");
+  const adapter = ctx.carriers.getDefault();
+  if (!adapter || adapter.mode !== "live" || !adapter.capabilities.rates || !adapter.quoteRates) return { kind: "unavailable" };
+  const order = await loadOrderRow(ctx.db, orderId);
+  const items = await loadLineItems(ctx.db, orderId);
+  const settings = await getSettings(ctx.db);
+  const request = await dryRunShipmentRequest(ctx.db, order, items, settings, ctx.now(), { carrierCode: adapter.code, mode: ctx.mode });
+  try {
+    const quotes = await adapter.quoteRates({
+      origin: request.sender.address,
+      destination: request.recipient.address,
+      parcels: request.parcels,
+      declaredValue: request.declaredValue,
+      items: request.customsItems.map((i) => ({
+        hsCode: i.hsCode.trim() || null,
+        quantity: i.quantity,
+        unitValue: i.unitValue,
+        weightGrams: i.weightGrams,
+      })),
+      ...(request.customs
+        ? { incoterm: request.customs.incoterm, dutiesPayer: request.customs.dutiesPayer, exportReason: request.customs.exportReason }
+        : {}),
+    });
+    return { kind: "quoted", carrier: adapter.displayName, quotes };
+  } catch (e) {
+    const errorKind = e instanceof CarrierError ? e.kind : "unexpected";
+    // Текст відповіді може повторювати дані запиту — у журнал лише тип.
+    logger.warn("waybill_quote.failed", { carrier: adapter.code, errorKind });
+    const message = e instanceof CarrierError ? (e.details.map((d) => d.message).join("; ") || e.message).slice(0, 500) : "";
+    return { kind: "failed", carrier: adapter.displayName, errorKind, message };
+  }
 }

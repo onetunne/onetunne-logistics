@@ -21,7 +21,7 @@ import type { NovaPostCreateShipmentBody } from "~/integrations/carriers/nova-po
 import { validateOrderById } from "~/modules/orders/workflow.server";
 import { getSettings, loadSettings, updateSetting } from "~/modules/settings/settings.server";
 import { availableDocumentKinds, fetchCarrierDocument, loadOrderInvoice } from "~/modules/shipments/documents.server";
-import { preflightWaybill } from "~/modules/shipments/preflight.server";
+import { preflightWaybill, quoteWaybill } from "~/modules/shipments/preflight.server";
 import { cancelWaybill, createWaybill, findActiveShipment } from "~/modules/shipments/waybill.server";
 import type { ServiceContext } from "~/server/types";
 import { OWNER, STAFF, createTestEnv, type TestEnv } from "../helpers";
@@ -55,6 +55,15 @@ const fetchFake = vi.fn(async (url: string, init?: RequestInit) => {
   };
   calls.push(call);
   if (call.path === "/clients/authorization") return new Response(JSON.stringify({ jwt: "eyJa.eyJb.sig" }), { status: 200 });
+  if (call.method === "POST" && call.path === "/shipments/calculations") {
+    return new Response(
+      JSON.stringify({
+        scheduledDeliveryDate: "2026-12-24T00:00:00Z",
+        services: [{ deliveryTypeName: "standard", serviceName: "Parcel", cost: 910.5, currencyCode: "UAH", senderPayerFeesCustomsCost: 120 }],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }
   if (call.method === "POST" && call.path === "/shipments") {
     return new Response(
       JSON.stringify({ id: SHIPMENT_ID, number: WAYBILL, status: "ReadyToShip", cost: 512, createdAt: "2026-12-14T10:00:00Z", deletedAt: null }),
@@ -209,6 +218,35 @@ describe("Nova Post international waybill — full flow with a simulated API", (
     const restored = await preflightWaybill(ctx(), orderId);
     expect(restored?.ready).toBe(true);
     expect(restored?.summary?.customs?.euNoSku).toBe(0);
+  });
+
+  it("cost before creation: one calculation request with this very parcel, no waybill and no record, even with real waybills switched off", async () => {
+    const db = env.handle.db;
+    // Оголошена вартість передається у гривнях: курс — вигаданий.
+    const { values } = await loadSettings(db);
+    const set = await updateSetting(db, OWNER, "checkoutRates", { ...values.checkoutRates, fxRates: [{ currency: "EUR", rate: "50" }, { currency: "USD", rate: "42" }] });
+    expect(set.ok).toBe(true);
+    const off = novaPostCtx(env, false);
+    const p = await preflightWaybill(off(), orderId);
+    expect(p?.carrier).toMatchObject({ canCreate: false, canQuote: true });
+    expect(calls).toHaveLength(0);
+    const before = await db.select({ id: shipments.id }).from(shipments);
+
+    const r = await quoteWaybill(off(), orderId);
+    expect(r).toMatchObject({
+      kind: "quoted",
+      quotes: [{ serviceCode: "standard", price: { amount: "910.50", currency: "UAH" }, dutiesEstimate: { amount: "120.00", currency: "UAH" } }],
+    });
+    expect(apiCalls().map((c) => `${c.method} ${c.path}`)).toEqual(["POST /shipments/calculations"]);
+    const body = apiCalls()[0]!.body as { parcels: Array<Record<string, number>>; sender: Record<string, unknown>; invoice: Record<string, unknown> };
+    expect(body.sender.divisionId).toBe(DIVISION_ID);
+    expect(body.invoice.incoterm).toBe("DDP");
+    expect(body.parcels[0]).toMatchObject({ actualWeight: p!.summary!.actualWeightGrams, length: p!.summary!.dimensionsCm.length! * 10 });
+    expect(await db.select({ id: shipments.id }).from(shipments)).toHaveLength(before.length);
+
+    // Працівник суми за договором власника не бачить.
+    expect((await preflightWaybill(off(STAFF), orderId))?.carrier?.canQuote).toBe(false);
+    await expect(quoteWaybill(off(STAFF), orderId)).rejects.toThrow();
   });
 
   it("real waybills switched off (no NOVA_POST_SHIPMENTS_ENABLED): «Create waybill» is blocked without a request or a record", async () => {
