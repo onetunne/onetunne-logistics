@@ -15,8 +15,9 @@ import { loadLaunchReadiness } from "~/modules/launch-readiness/readiness.server
 import { loadLineItems, type LineItemWithVariant } from "~/modules/orders/repository.server";
 import { redactKnownValues, redactText } from "~/modules/privacy/redact";
 import { getSettings } from "~/modules/settings/settings.server";
-import { preflightWaybill, quoteWaybill } from "~/modules/shipments/preflight.server";
-import { ACTIVE_SHIPMENT_STATUSES } from "~/modules/shipments/waybill.server";
+import { substituteDataProblems } from "~/modules/shipments/real-data";
+import { preflightWaybill, quoteRequest, quoteWaybill } from "~/modules/shipments/preflight.server";
+import { ACTIVE_SHIPMENT_STATUSES, dryRunShipmentRequest } from "~/modules/shipments/waybill.server";
 import type { RequestContext } from "~/server/types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -26,6 +27,17 @@ export const opsInputSchema = z.discriminatedUnion("check", [
   z.object({ check: z.literal("cabinet") }).strict(),
   z.object({ check: z.literal("candidates"), days: z.number().int().min(1).max(90).default(30), limit: z.number().int().min(1).max(50).default(20) }).strict(),
   z.object({ check: z.literal("order"), order: z.string().trim().min(1).max(30), quote: z.boolean().default(false) }).strict(),
+  z
+    .object({
+      check: z.literal("whatIf"),
+      order: z.string().trim().min(1).max(30),
+      /** Припущення — лише в пам'яті цього запиту: ні товар, ні замовлення не змінюються. */
+      hsCode: z.string().regex(/^\d{8,10}$/),
+      description: z.string().trim().min(3).max(120),
+      manufacturer: z.boolean().default(false),
+      parcel: z.object({ weightGrams: z.number().int().min(10).max(30_000), sizeMm: z.tuple([z.number().int().positive(), z.number().int().positive(), z.number().int().positive()]) }).strict(),
+    })
+    .strict(),
 ]);
 export type OpsInput = z.infer<typeof opsInputSchema>;
 
@@ -39,6 +51,8 @@ export async function runOpsCheck(ctx: RequestContext, input: OpsInput): Promise
       return candidates(ctx, input);
     case "order":
       return orderCheck(ctx, input);
+    case "whatIf":
+      return whatIf(ctx, input);
   }
 }
 
@@ -152,15 +166,54 @@ async function candidates(ctx: RequestContext, input: Extract<OpsInput, { check:
   return { count: out.length, orders: out };
 }
 
-async function orderCheck(ctx: RequestContext, input: Extract<OpsInput, { check: "order" }>) {
-  const wanted = input.order.replace(/^#/, "");
+async function findOrder(ctx: RequestContext, number: string) {
+  const wanted = number.replace(/^#/, "");
   const [order] = await ctx.db.select().from(orders).where(inArray(orders.orderNumber, [wanted, `#${wanted}`])).limit(1);
-  if (!order) return { found: false };
+  return order ?? null;
+}
+
+/** Маскування текстів перевізника: значення саме цього замовлення + шаблони (телефон, email, …). */
+function masker(order: typeof orders.$inferSelect) {
   const personal = [
     order.email, order.contactPhone, order.shipPhone, order.shipFirstName, order.shipLastName, order.shipCompany,
     order.shipAddress1, order.shipAddress2, order.shipCity, order.shipPostalCode, order.note,
-  ].filter((v): v is string => Boolean(v && v.trim().length > 1));
-  const safe = (text: string) => redactText(redactKnownValues(text, personal).text);
+  ];
+  return (text: string) => redactText(redactKnownValues(text, personal).text);
+}
+
+/** Що скаже Nova Post, якби дані товару й посилка були такими: правила перевізника й ціна з митом. Нічого не записується. */
+async function whatIf(ctx: RequestContext, input: Extract<OpsInput, { check: "whatIf" }>) {
+  const order = await findOrder(ctx, input.order);
+  const adapter = ctx.carriers.getDefault();
+  if (!order || !adapter) return { found: false };
+  const settings = await getSettings(ctx.db);
+  const [lengthMm, widthMm, heightMm] = input.parcel.sizeMm;
+  const request = await dryRunShipmentRequest(
+    ctx.db,
+    { ...order, parcelWeightGrams: input.parcel.weightGrams, parcelLengthMm: lengthMm, parcelWidthMm: widthMm, parcelHeightMm: heightMm },
+    (await loadLineItems(ctx.db, order.id)).map((i) => ({ ...i, variant: i.variant && { ...i.variant, hsCode: input.hsCode, customsDescription: input.description } })),
+    { ...settings, customs: { ...settings.customs, manufacturerConfirmed: settings.customs.manufacturerConfirmed || input.manufacturer } },
+    ctx.now(),
+    { carrierCode: adapter.code, mode: ctx.mode },
+  );
+  const safe = masker(order);
+  const quote = await quoteRequest(adapter, request);
+  return {
+    found: true,
+    country: order.shipCountryCode,
+    parcels: request.parcels,
+    declaredValue: request.declaredValue,
+    customs: request.customs && { incoterm: request.customs.incoterm, dutiesPayer: request.customs.dutiesPayer },
+    substitutes: substituteDataProblems(request),
+    problems: ((await adapter.validateShipmentRequest?.(request)) ?? []).map((x) => ({ field: x.field, message: safe(x.message) })),
+    quote: quote.kind === "failed" ? { ...quote, message: safe(quote.message) } : quote,
+  };
+}
+
+async function orderCheck(ctx: RequestContext, input: Extract<OpsInput, { check: "order" }>) {
+  const order = await findOrder(ctx, input.order);
+  if (!order) return { found: false };
+  const safe = masker(order);
   const open = await ctx.db.select({ code: issues.code, field: issues.field, severity: issues.severity }).from(issues).where(and(eq(issues.orderId, order.id), eq(issues.status, "open")));
   const p = await preflightWaybill(ctx, order.id);
   const quote = input.quote ? await quoteWaybill(ctx, order.id) : null;

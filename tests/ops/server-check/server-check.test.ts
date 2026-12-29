@@ -74,6 +74,11 @@ describe("answers", () => {
     const rows = await env.handle.db.select().from(orders);
     const answers = [await run({ check: "status" }), await run({ check: "cabinet" }), await run({ check: "candidates", days: 90, limit: 50 })];
     for (const r of rows.slice(0, 12)) answers.push(await run({ check: "order", order: r.orderNumber, quote: true }));
+    for (const r of rows.slice(0, 6)) {
+      answers.push(await run({ check: "whatIf", order: r.orderNumber, hsCode: "8714999000", description: "Steel part", parcel: { weightGrams: 2500, sizeMm: [400, 240, 210] } }));
+    }
+    // «Що, якщо» нічого не записує.
+    expect(await env.handle.db.select().from(orders)).toEqual(rows);
     const text = JSON.stringify(answers);
     for (const r of rows) {
       for (const v of [r.email, r.contactPhone, r.shipPhone, r.shipLastName, r.shipAddress1, r.shipPostalCode, r.note]) {

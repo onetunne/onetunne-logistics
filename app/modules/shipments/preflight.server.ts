@@ -11,7 +11,7 @@ import { isOrderFulfilledInShopify } from "~/domain/order-status";
 import { requirePermission } from "~/domain/permissions";
 import type { CustomsPayerDecision, CustomsPayerReason } from "~/integrations/carriers/nova-post/customs-fees";
 import { EU_COUNTRY_CODES, NOVA_POST_CODE, NOVA_POST_DIVISION_NUMBER_PATTERN } from "~/integrations/carriers/nova-post/mapping";
-import { CarrierError, type CarrierErrorDetail, type CarrierErrorKind, type Money, type RateQuote } from "~/integrations/carriers/types";
+import { CarrierError, type CarrierAdapter, type CarrierErrorDetail, type CarrierErrorKind, type Money, type RateQuote } from "~/integrations/carriers/types";
 import { logger } from "~/lib/logger.server";
 import { canFinance, requireFinance } from "~/modules/finance/core/access.server";
 import { loadCountryRules, loadLineItems, loadOrderRow, toValidationInput } from "~/modules/orders/repository.server";
@@ -19,7 +19,7 @@ import { validationOptions } from "~/modules/orders/workflow.server";
 import { getSettings } from "~/modules/settings/settings.server";
 import { externalBlock, externalWaybillCheck, savedCabinet } from "~/modules/shipments/external-waybills.server";
 import { requiresRealData, substituteDataParams, substituteDataProblems } from "~/modules/shipments/real-data";
-import { dryRunShipmentRequest, findActiveShipment, missingShipperFields, withoutStaleParcel } from "~/modules/shipments/waybill.server";
+import { dryRunShipmentRequest, type BuiltShipmentRequest, findActiveShipment, missingShipperFields, withoutStaleParcel } from "~/modules/shipments/waybill.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
 import { validateOrder } from "~/modules/validation";
 import type { ServiceContext } from "~/server/types";
@@ -254,6 +254,12 @@ export async function quoteWaybill(ctx: ServiceContext, orderId: string): Promis
   const items = await loadLineItems(ctx.db, orderId);
   const settings = await getSettings(ctx.db);
   const request = await dryRunShipmentRequest(ctx.db, order, items, settings, ctx.now(), { carrierCode: adapter.code, mode: ctx.mode });
+  return quoteRequest(adapter, request);
+}
+
+/** Ціна вже побудованого запиту (нічого не створює й не записує). */
+export async function quoteRequest(adapter: CarrierAdapter, request: BuiltShipmentRequest): Promise<WaybillQuote> {
+  if (!adapter.quoteRates) return { kind: "unavailable" };
   try {
     const quotes = await adapter.quoteRates({
       origin: request.sender.address,
