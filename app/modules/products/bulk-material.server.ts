@@ -20,6 +20,7 @@ import { products, productVariants } from "~/db/schema";
 import { ForbiddenError, requirePermission } from "~/domain/permissions";
 import { writeVariantOverridesInTx } from "~/modules/orders/workflow.server";
 import type { ServiceContext } from "~/server/types";
+import { hsRuleVariantIds, loadHsRule } from "./hs-rule.server";
 import { customsOverridesInputSchema, effectiveVariant, readOverrides } from "./customs-overrides";
 import { variantListWhere } from "./repository.server";
 
@@ -54,6 +55,7 @@ export async function setMaterialForVariants(ctx: ServiceContext, input: BulkMat
   if (!material) return { ok: false, reason: "invalid_material" };
 
   const result = await ctx.db.transaction(async (tx) => {
+    const hsByRule = input.missing ? await hsRuleVariantIds(tx, await loadHsRule(tx)) : [];
     const rows = await tx
       .select({
         id: productVariants.id,
@@ -70,7 +72,7 @@ export async function setMaterialForVariants(ctx: ServiceContext, input: BulkMat
       })
       .from(productVariants)
       .innerJoin(products, eq(products.id, productVariants.productId))
-      .where(variantListWhere({ q, missing: input.missing }))
+      .where(variantListWhere({ q, missing: input.missing }, hsByRule))
       .orderBy(asc(productVariants.id))
       .limit(BULK_MATERIAL_MAX_VARIANTS + 1)
       .for("update", { of: productVariants });

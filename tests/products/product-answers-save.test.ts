@@ -16,10 +16,12 @@ import { loadProductAnswerGroups, saveProductAnswers } from "~/modules/products/
 import { applyWheelieBarMaterial } from "~/modules/products/wheelie-bar-material.server";
 import { goodOutcome } from "../carriers/nova-post-review-fixture";
 import { createTestEnv, OWNER, STAFF, type TestEnv } from "../helpers";
+import { disableHsRule } from "../helpers/hs-rule";
 
 let env: TestEnv;
 beforeAll(async () => {
   env = await createTestEnv({ seed: false });
+  await disableHsRule(env.handle.db); // запитання про HS-код WHEELIE BAR — коли правила за країною немає
 });
 afterAll(() => env.close());
 beforeEach(async () => {

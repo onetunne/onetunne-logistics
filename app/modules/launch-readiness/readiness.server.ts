@@ -13,7 +13,9 @@
  * (не номер договору, не ключі, не значення змінних середовища).
  */
 import { carrierFailure, REVIEW_OK_SHARE } from "~/modules/carrier-review/review-verdicts";
-import { and, count, desc, eq, gte, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, sql, type SQL, notInArray } from "drizzle-orm";
+import { hsBrokerCheckPending, hsRuleActive } from "~/modules/products/hs-rule";
+import { hsRuleVariantIds } from "~/modules/products/hs-rule.server";
 import {
   auditLog,
   countryRules,
@@ -86,6 +88,7 @@ export const READINESS_CHECKS = {
     terms: ["info"],
     manufacturer: ["ok", "todo", "info"],
     registrationAddress: ["ok", "todo", "info"],
+    hsBroker: ["ok", "later", "info"],
     countries: ["ok", "todo", "info"],
   },
   products: {
@@ -489,6 +492,9 @@ export async function loadLaunchReadiness(ctx: RequestContext, saved: SavedWaybi
     c.add("customs", "registrationAddress", "todo", { count: registrationOrders, days, countries }, "settings?tab=sender", ["risk"]);
   } else c.add("customs", "registrationAddress", "info", { days, countries }, "settings?tab=sender");
 
+  // HS-коди WHEELIE BAR за країною: до звірки з митним брокером накладні автоматично не створюються (hs-rule.server.ts).
+  c.add("customs", "hsBroker", !hsRuleActive(customs.wheelieBarHs) ? "info" : hsBrokerCheckPending(customs.wheelieBarHs) ? "later" : "ok", {}, "settings?tab=sender");
+
   // Без правила країни замовлення не проходить перевірку (COUNTRY_UNSUPPORTED) — правило додає людина. Вимкнена доставка
   // (COUNTRY_SHIPPING_DISABLED) — чиєсь свідоме рішення, а не недороблена справа.
   const withoutRule = orderCountries.filter((r) => !rules.has(r.code)).map((r) => r.code);
@@ -514,9 +520,11 @@ export async function loadLaunchReadiness(ctx: RequestContext, saved: SavedWaybi
   const override = (key: string) => sql`${productVariants.customsOverrides} ->> ${sql.raw(`'${key}'`)}`;
   const lacksText = (key: "hsCode" | "countryOfOrigin" | "customsDescription" | "material") =>
     sql`((${override(key)}) is null and coalesce(btrim(${productVariants[key]}), '') = '')`;
+  const hsByRule = await hsRuleVariantIds(db, customs.wheelieBarHs);
+  const lacksHs = hsByRule.length > 0 ? sql`(${lacksText("hsCode")} and ${notInArray(productVariants.id, hsByRule)})` : lacksText("hsCode");
   const lacksNumber = (key: "weightGrams" | "lengthMm" | "widthMm" | "heightMm") => sql`((${override(key)}) is null and ${productVariants[key]} is null)`;
   const lacks = {
-    hsCode: lacksText("hsCode"),
+    hsCode: lacksHs,
     countryOfOrigin: lacksText("countryOfOrigin"),
     customsDescription: lacksText("customsDescription"),
     material: lacksText("material"),

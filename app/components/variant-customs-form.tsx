@@ -57,6 +57,7 @@ export function VariantCustomsForm({
   isDemo,
   fieldErrors,
   issueErrors,
+  hsByCountry,
   open,
 }: {
   variant: VariantCustomsFormVariant;
@@ -65,6 +66,8 @@ export function VariantCustomsForm({
   fieldErrors?: Record<string, string>;
   /** Відкриті проблеми замовлення за полями (назви проблем). */
   issueErrors?: Partial<Record<OverrideField, string>>;
+  /** HS-код цього товару зараз дає правило за країною (hs-rule.ts). */
+  hsByCountry?: boolean;
   open?: boolean;
 }) {
   const t = useT();
@@ -124,12 +127,13 @@ export function VariantCustomsForm({
                   step={f.kind === "number" ? 1 : undefined}
                   maxLength={f.maxLength}
                   defaultValue={variant.overrides[f.name] ?? ""}
-                  placeholder={shopifyValue !== null && shopifyValue !== undefined ? String(shopifyValue) : undefined}
+                  placeholder={shopifyValue !== null && shopifyValue !== undefined && !(f.name === "hsCode" && hsByCountry) ? String(shopifyValue) : undefined}
                   helpText={
                     f.help || hint ? (
                       <>
                         {f.help ? <div>{t(f.help)}</div> : null}
-                        {hint ? <div>{hint}</div> : null}
+                        {f.name === "hsCode" && hsByCountry ? <div>{t("products.hsRule.formHelp")}</div> : null}
+                        {hint && !(f.name === "hsCode" && hsByCountry) ? <div>{hint}</div> : null}
                       </>
                     ) : undefined
                   }

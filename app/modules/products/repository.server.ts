@@ -3,9 +3,11 @@
  * Значення Shopify (колонки product_variants) і перевизначення застосунку (customs_overrides) повертаються окремо,
  * щоб інтерфейс міг показати і ефективне значення, і значення з Shopify.
  */
-import { and, asc, count, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, eq, ilike, inArray, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
 import { products, productVariants } from "~/db/schema";
+import type { WheelieBarHs } from "~/modules/settings/schema";
+import { hsRuleVariantIds, loadHsRule } from "./hs-rule.server";
 import {
   effectiveVariant,
   readOverrides,
@@ -39,6 +41,8 @@ export interface VariantListRow {
   /** Перевизначення застосунку (лише задані поля). */
   overrides: CustomsOverrides;
   overriddenFields: OverrideField[];
+  /** WHEELIE BAR без власного коду: HS-код залежить від країни одержувача (hs-rule.ts); null — правило не діє. */
+  hsRule: Pick<WheelieBarHs, "defaultCode" | "countries"> | null;
 }
 
 export const VARIANTS_PAGE_SIZE = 50;
@@ -59,9 +63,11 @@ function missingText(
   return sql`((${productVariants.customsOverrides} ->> ${sql.raw(`'${key}'`)}) is null and coalesce(btrim(${column}), '') = '')`;
 }
 
-export function missingCustomsCondition(): SQL {
+/** hsByRule — варіанти, яким HS-код дає правило за країною (hsRuleVariantIds): коду в них не бракує. */
+export function missingCustomsCondition(hsByRule: readonly string[]): SQL {
+  const noHs = missingText(productVariants.hsCode, "hsCode");
   return or(
-    missingText(productVariants.hsCode, "hsCode"),
+    hsByRule.length > 0 ? and(noHs, notInArray(productVariants.id, [...hsByRule])) : noHs,
     missingText(productVariants.countryOfOrigin, "countryOfOrigin"),
     missingText(productVariants.customsDescription, "customsDescription"),
     // Матеріал — обов'язковий для накладної справжнього перевізника (shipments/real-data.ts: customs_material_missing).
@@ -116,7 +122,7 @@ function toParts(v: VariantCustomsFields) {
  * (bulk-material.server.ts), щоб кількість, яку бачить власник, збігалася з кількістю, яку буде змінено.
  * Потрібне з'єднання з products (назва товару).
  */
-export function variantListWhere(filter: Pick<VariantListFilter, "q" | "missing">): SQL | undefined {
+export function variantListWhere(filter: Pick<VariantListFilter, "q" | "missing">, hsByRule: readonly string[]): SQL | undefined {
   const conditions: SQL[] = [];
   const q = filter.q?.trim();
   if (q) {
@@ -130,7 +136,7 @@ export function variantListWhere(filter: Pick<VariantListFilter, "q" | "missing"
       )!,
     );
   }
-  if (filter.missing) conditions.push(missingCustomsCondition());
+  if (filter.missing) conditions.push(missingCustomsCondition(hsByRule));
   return conditions.length > 0 ? and(...conditions) : undefined;
 }
 
@@ -140,7 +146,10 @@ export async function listVariants(
 ): Promise<{ rows: VariantListRow[]; total: number; page: number; pageSize: number; missingTotal: number }> {
   const pageSize = Math.min(Math.max(filter.pageSize ?? VARIANTS_PAGE_SIZE, 1), 100);
   const page = Math.max(filter.page ?? 1, 1);
-  const where = variantListWhere(filter);
+  const rule = await loadHsRule(db);
+  const hsByRule = await hsRuleVariantIds(db, rule);
+  const where = variantListWhere(filter, hsByRule);
+  const ruled = new Set(hsByRule);
 
   const [rows, [totalRow], [missingRow]] = await Promise.all([
     db
@@ -156,7 +165,7 @@ export async function listVariants(
       .from(productVariants)
       .innerJoin(products, eq(products.id, productVariants.productId))
       .where(where),
-    db.select({ n: count() }).from(productVariants).where(missingCustomsCondition()),
+    db.select({ n: count() }).from(productVariants).where(missingCustomsCondition(hsByRule)),
   ]);
 
   return {
@@ -168,6 +177,7 @@ export async function listVariants(
       imageUrl: r.variantImageUrl ?? r.productImageUrl ?? null,
       productStatus: r.productStatus,
       ...toParts(r),
+      hsRule: ruled.has(r.id) ? { defaultCode: rule.defaultCode, countries: rule.countries } : null,
     })),
     total: totalRow?.n ?? 0,
     page,

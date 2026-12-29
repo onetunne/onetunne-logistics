@@ -4,6 +4,9 @@ import {
   revokeNovaPostTariffs,
   runNovaPostConnectionCheck,
 } from "~/modules/rates/nova-post-setup.server";
+import { hsBrokerCheckPending, hsRuleActive, hsRuleFingerprint } from "~/modules/products/hs-rule";
+import { autoWaybillsWaitForBroker } from "~/modules/products/hs-rule.server";
+import { confirmHsRuleWithBroker, saveHsRule } from "~/modules/products/hs-rule-settings.server";
 import type { NovaPostConnectionCheck } from "~/integrations/carriers/nova-post/connection-check.server";
 import { isTariffConfirmed, WAREHOUSE_EXTERNAL_CHANGE_MODES, WAREHOUSE_SHOPIFY_PUSH_MODES } from "~/modules/settings/schema";
 import { Fragment, Suspense, useRef, useState, type ReactNode } from "react";
@@ -147,6 +150,8 @@ const INTENTS = [
   "saveSenderDivision",
   "clearSenderDivision",
   "saveCustoms",
+  "saveHsRule",
+  "confirmHsBroker",
   "savePackaging",
   "saveNovaPost",
   "saveCheckoutRates",
@@ -350,7 +355,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
       /** Назва компанії — та сама, що в накладних кабінету Nova Post (лише ознака для власника; назву не дублюємо). */
       companyMatchesWaybills: savedReview?.last?.review.legalSender?.name === values.shipper.companyName,
     },
-    customs: { value: values.customs, version: versions.customs },
+    customs: {
+      value: values.customs,
+      version: versions.customs,
+      hsBroker: !hsRuleActive(values.customs.wheelieBarHs) ? null : hsBrokerCheckPending(values.customs.wheelieBarHs) ? ("pending" as const) : ("confirmed" as const),
+      hsFingerprint: hsRuleFingerprint(values.customs.wheelieBarHs),
+    },
     packaging: { value: values.packaging, version: versions.packaging },
     novaPost: showNovaPost
       ? {
@@ -561,6 +571,7 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
       const version = expectedVersion(form);
       if (version === null) return { ok: false, error: "error.generic" };
       const input = { mode: formString(form, "mode"), globalPause: form.has("globalPause") };
+      if (input.mode === "auto" && (await autoWaybillsWaitForBroker(ctx.db, ctx.carriers.getDefault()))) return invalid({ mode: "settings.hsRule.autoBlocked" });
       return saved(await updateSetting(ctx.db, ctx.actor, "automation", await withStored(ctx, "automation", input), version));
     }
     case "saveShipper": {
@@ -599,6 +610,18 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
       const result = await clearSenderDivision(ctx, version);
       return result.ok ? { ok: true, message: "settings.division.cleared" } : invalid(result.fieldErrors);
     }
+    case "saveHsRule": {
+      const version = expectedVersion(form);
+      if (version === null) return { ok: false, error: "error.generic" };
+      const codes = form.getAll("hsCode").map(String);
+      const rows = form.getAll("hsCountry").map((country, i) => ({ country: String(country), hsCode: codes[i] ?? "" }));
+      return saveHsRule(ctx, { defaultCode: formString(form, "hsDefault"), rows }, version);
+    }
+    case "confirmHsBroker": {
+      const version = expectedVersion(form);
+      if (version === null) return { ok: false, error: "error.generic" };
+      return confirmHsRuleWithBroker(ctx, formString(form, "fingerprint"), version);
+    }
     case "saveCustoms": {
       requirePermission(ctx.actor, "settings.manage");
       const version = expectedVersion(form);
@@ -611,6 +634,7 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
           (k) =>
             k !== "recipientRegistrationAddressConfirmed" &&
             k !== "manufacturerConfirmed" &&
+            k !== "wheelieBarHs" &&
             !(DEPRECATED_CUSTOMS_FIELDS as readonly string[]).includes(k),
         ),
       );
@@ -1159,6 +1183,7 @@ export default function SettingsPage() {
             divisionPending={intentPending === "saveSenderDivision" || intentPending === "clearSenderDivision" ? intentPending : null}
           />
           <CustomsSection data={data} {...sectionProps("saveCustoms")} />
+          <HsRuleSection data={data} {...sectionProps("saveHsRule")} confirmResult={resultFor("confirmHsBroker")} confirming={pendingIntent === "confirmHsBroker"} />
         </>
       );
       break;
@@ -1632,6 +1657,59 @@ function CustomsSection({ data, result, pending, fieldError }: SectionProps) {
           <SaveRow canSave={editable} pending={pending} version={version} />
         </Stack>
       </Form>
+    </Card>
+  );
+}
+
+/** HS-код WHEELIE BAR за країною одержувача (products/hs-rule.ts) і позначка «брокер звірив». */
+function HsRuleSection({ data, result, pending, confirmResult, confirming }: SectionProps & { confirmResult: SettingsActionResult | undefined; confirming: boolean }) {
+  const t = useT();
+  const { value, version, hsBroker, hsFingerprint } = data.customs;
+  const rule = value.wheelieBarHs;
+  const editable = data.can.manage;
+  const rows = editable ? [...rule.countries, { country: "", hsCode: "" }] : rule.countries;
+  return (
+    <Card title={t("settings.hsRule.title")} description={t("settings.hsRule.description")}>
+      <Stack gap={4}>
+        <Form method="post" key={version}>
+          <Hidden intent="saveHsRule" version={version} />
+          <Stack gap={4}>
+            <ActionBanner data={result} />
+            {rows.map((row, i) => (
+              <FormLayout key={row.country || "new"} columns={2}>
+                <TextField label={t("settings.hsRule.country")} name="hsCountry" id={`hs-country-${i}`} defaultValue={row.country} maxLength={2} autoCapitalize="characters" autoComplete="off" disabled={!editable} helpText={row.country ? t("settings.hsRule.rowHelp") : undefined} />
+                <TextField label={t("settings.hsRule.code")} name="hsCode" id={`hs-code-${i}`} defaultValue={row.hsCode} maxLength={14} inputMode="numeric" autoComplete="off" disabled={!editable} />
+              </FormLayout>
+            ))}
+            <TextField label={t("settings.hsRule.default")} name="hsDefault" defaultValue={rule.defaultCode} maxLength={14} inputMode="numeric" autoComplete="off" disabled={!editable} helpText={t("settings.hsRule.codeHelp")} />
+            {editable ? (
+              <Stack direction="horizontal" gap={2}>
+                <Button type="submit" variant="primary" loading={pending}>
+                  {t("settings.hsRule.save")}
+                </Button>
+              </Stack>
+            ) : null}
+          </Stack>
+        </Form>
+        <ActionBanner data={confirmResult} />
+        {hsBroker === "confirmed" ? <Banner tone="success">{t("settings.hsRule.brokerOk")}</Banner> : null}
+        {hsBroker === "pending" ? (
+          <Banner tone="warning" title={t("settings.hsRule.brokerPending")}>
+            <Stack gap={3}>
+              <span>{t("settings.hsRule.brokerPendingBody")}</span>
+              {editable ? (
+                <Form method="post">
+                  <Hidden intent="confirmHsBroker" version={version} />
+                  <input type="hidden" name="fingerprint" value={hsFingerprint} />
+                  <Button type="submit" loading={confirming}>
+                    {t("settings.hsRule.confirm")}
+                  </Button>
+                </Form>
+              ) : null}
+            </Stack>
+          </Banner>
+        ) : null}
+      </Stack>
     </Card>
   );
 }

@@ -15,6 +15,8 @@ import { auditLog, products, productVariants } from "~/db/schema";
 import { ForbiddenError, requirePermission } from "~/domain/permissions";
 import { writeVariantOverridesInTx } from "~/modules/orders/workflow.server";
 import type { ServiceContext } from "~/server/types";
+import { withHsRule } from "./hs-rule";
+import { loadHsRule } from "./hs-rule.server";
 import { effectiveVariant, readOverrides, type VariantCustomsFields } from "./customs-overrides";
 import { applyPriceGuard, classifyWheelieBar, WHEELIE_BAR_MATERIAL, type WheelieBarAskReason, type WheelieBarVerdict } from "./wheelie-bar";
 
@@ -53,9 +55,11 @@ export async function classifyCatalog(db: DbOrTx): Promise<ClassifiedVariant[]> 
     .from(productVariants)
     .innerJoin(products, eq(products.id, productVariants.productId))
     .orderBy(asc(products.title), asc(productVariants.id));
+  const rule = await loadHsRule(db);
   const classified = applyPriceGuard(
     rows.map((r) => {
-      const eff = effectiveVariant(r.variant);
+      // HS-код WHEELIE BAR дає правило за країною: про нього не питаємо.
+      const eff = withHsRule(effectiveVariant(r.variant), { title: r.productTitle, handle: r.handle }, null, rule);
       return {
         id: r.variant.id,
         productId: r.variant.productId,

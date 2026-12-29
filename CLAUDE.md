@@ -501,6 +501,15 @@ tests/            unit + інтеграційні тести (PGlite)
   репозиторієм; новий ключ → рядок у `modules/ops/keys.ts`. Вимкнути — `OPS_ACCESS_DISABLED=true`.
 - Після кожного виправлення: розгорнути → дочекатися свого коміту в `/healthz` → повторити перевірку на справжніх даних.
 
+## HS-код WHEELIE BAR за країною (рішення власника, 2026-12-29)
+- Одне правило — `products/hs-rule.ts` (`withHsRule`), коди — налаштування `customs.wheelieBarHs` (змінює лише власник:
+  «Налаштування → Дані відправника»; файлом не переносяться). Пріоритет: код товару, вписаний у застосунку → правило за країною →
+  Shopify. Діє лише для товару, який `classifyWheelieBar` упевнено визнає WHEELIE BAR; інші товари — код НІКОЛИ не заповнюється.
+- Позиції замовлення читати лише через `loadLineItems` / `loadLineItemsByOrder` (`mapLineItems`): там код уже за країною. Новий
+  читач HS-коду повз них → `withHsRule` з країною одержувача; «бракує HS-коду» в SQL — з `hsRuleVariantIds`.
+- Автоматичне створення справжніх накладних чекає позначки власника «брокер підтвердив» (`autoWaybillsWaitForBroker`); зміна
+  кодів її скасовує. Позначку НІКОЛИ не ставить застосунок чи Claude. Тест — `tests/products/hs-rule.test.ts`.
+
 ## Нотатки для наступних етапів
 - Етап 2: Dev Dashboard → Custom Distribution, `shopify app config link`, мінімальні scopes (план у `shopify.app.toml`),
   запит Protected Customer Data, робочий ShopifyGateway (GraphQL Admin API), webhooks orders/*, імпорт старих замовлень,

@@ -116,6 +116,28 @@ export const testCarrierSchema = z.object({
   simulation: z.enum(TEST_CARRIER_SIMULATIONS),
 });
 
+const waybillHsCode = z.string().regex(/^\d{8,10}$/);
+
+/**
+ * HS-код WHEELIE BAR за країною одержувача (products/hs-rule.ts). Початкові коди — рішення власника 29.12.2026: США —
+ * 9503009900, решта країн — 8714999000. brokerConfirmed — відбиток кодів, які звірив митний брокер (порожньо — ще ні):
+ * без нього справжні накладні не створюються АВТОМАТИЧНО (вручну — можна).
+ */
+export const wheelieBarHsSchema = z.object({
+  defaultCode: z.union([z.literal(""), waybillHsCode]),
+  countries: z
+    .array(z.object({ country: z.string().regex(/^[A-Z]{2}$/), hsCode: waybillHsCode }))
+    .max(60)
+    .refine((list) => new Set(list.map((c) => c.country)).size === list.length, "duplicate"),
+  brokerConfirmed: z.string().max(1200).default(""),
+});
+export type WheelieBarHs = z.infer<typeof wheelieBarHsSchema>;
+export const DEFAULT_WHEELIE_BAR_HS: WheelieBarHs = {
+  defaultCode: "8714999000",
+  countries: [{ country: "US", hsCode: "9503009900" }],
+  brokerConfirmed: "",
+};
+
 /** Митні дані за замовчуванням для комерційного інвойсу. */
 export const customsSchema = z.object({
   incoterm: z.enum(INCOTERMS),
@@ -137,6 +159,7 @@ export const customsSchema = z.object({
    * накладні до ЄС не створюються (дані не вигадуються).
    */
   manufacturerConfirmed: z.boolean().default(false),
+  wheelieBarHs: wheelieBarHsSchema.default(DEFAULT_WHEELIE_BAR_HS),
   /**
    * ЗАСТАРІЛІ (з 2026-12-19 не використовуються): опис і матеріал «за замовчуванням». За рішенням власника в накладну
    * йдуть лише дані товару; товар без митного опису — проблема замовлення. Поля лишено лише для сумісності старих файлів
@@ -562,7 +585,7 @@ export const DEFAULT_SETTINGS: AllSettings = {
     ],
   },
   testCarrier: { simulation: "none" },
-  customs: { incoterm: "DAP", exportReason: "sale", invoiceType: "commercial", recipientRegistrationAddress: "none", recipientRegistrationAddressConfirmed: false, manufacturerConfirmed: false, defaultDescription: "", defaultDescriptionLocal: "", defaultMaterial: "", defaultMaterialLocal: "" },
+  customs: { incoterm: "DAP", exportReason: "sale", invoiceType: "commercial", recipientRegistrationAddress: "none", recipientRegistrationAddressConfirmed: false, manufacturerConfirmed: false, wheelieBarHs: DEFAULT_WHEELIE_BAR_HS, defaultDescription: "", defaultDescriptionLocal: "", defaultMaterial: "", defaultMaterialLocal: "" },
   novaPost: { payerType: "Sender", payerContractNumber: "", deliveryType: "", tariffCurrency: "UAH", tariffConfirmation: null },
   checkoutRates: { enabled: false, markupPercent: 0, markupFixed: "0.00", rounding: "none", fxRates: [], serviceName: "" },
   tracking: { enabled: true, intervalMinutes: 60, pushToShopify: true, notifyCustomer: false, trackingUrlTemplate: "" },

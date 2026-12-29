@@ -1,3 +1,5 @@
+import { hsRuleApplies, withHsRule, type HsCodeSource } from "~/modules/products/hs-rule";
+import { loadHsRule } from "~/modules/products/hs-rule.server";
 import { effectiveVariant, type OverrideField } from "~/modules/products/customs-overrides";
 import { and, asc, count, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
@@ -27,8 +29,8 @@ export type ShipmentEventRow = typeof shipmentEvents.$inferSelect;
 export type OrderChangeRow = typeof orderChanges.$inferSelect;
 
 export interface LineItemWithVariant extends LineItemRow {
-  /** Ефективні значення варіанта: митні дані/вага/габарити, змінені в застосунку, мають пріоритет над Shopify. */
-  variant: (VariantRow & { productTitle: string; productImageUrl: string | null; overriddenFields: OverrideField[] }) | null;
+  /** Ефективні значення варіанта: митні дані/вага/габарити, змінені в застосунку, мають пріоритет над Shopify; HS-код WHEELIE BAR — за країною. */
+  variant: (VariantRow & { productTitle: string; productImageUrl: string | null; overriddenFields: OverrideField[]; hsCodeSource: HsCodeSource }) | null;
 }
 
 export interface OrderAggregate {
@@ -70,18 +72,33 @@ export const SHIPPING_COLUMN: Record<keyof AddressInput, keyof OrderRow> = {
 
 export async function loadLineItems(db: DbOrTx, orderId: string): Promise<LineItemWithVariant[]> {
   const rows = await db
-    .select({ item: orderLineItems, variant: productVariants, product: products })
+    .select({ item: orderLineItems, variant: productVariants, product: products, country: orders.shipCountryCode })
     .from(orderLineItems)
+    .innerJoin(orders, eq(orders.id, orderLineItems.orderId))
     .leftJoin(productVariants, eq(orderLineItems.variantId, productVariants.id))
     .leftJoin(products, eq(productVariants.productId, products.id))
     .where(eq(orderLineItems.orderId, orderId))
     .orderBy(asc(orderLineItems.position));
-  return rows.map(({ item, variant, product }) => ({
-    ...item,
-    variant: variant
-      ? { ...effectiveVariant(variant), productTitle: product?.title ?? item.title, productImageUrl: product?.imageUrl ?? null }
-      : null,
+  return mapLineItems(db, rows);
+}
+
+/**
+ * Рядок позиції → ефективні дані товару, зокрема HS-код за країною одержувача (products/hs-rule.ts). Спільне для
+ * loadLineItems і масового читання (bulk-operations): код накладної й перевірки не може розійтися.
+ */
+export async function mapLineItems(
+  db: DbOrTx,
+  rows: readonly { item: LineItemRow; variant: VariantRow | null; product: typeof products.$inferSelect | null; country: string | null }[],
+): Promise<LineItemWithVariant[]> {
+  const mapped = rows.map(({ item, variant, product, country }) => ({
+    item,
+    country,
+    product: { title: product?.title ?? item.title, handle: product?.handle },
+    variant: variant && { ...effectiveVariant(variant), productTitle: product?.title ?? item.title, productImageUrl: product?.imageUrl ?? null },
   }));
+  // Налаштування читаються, лише коли правило справді потрібне.
+  const rule = mapped.some((r) => r.variant && hsRuleApplies(r.variant, r.product)) ? await loadHsRule(db) : { defaultCode: "", countries: [], brokerConfirmed: "" };
+  return mapped.map(({ item, variant, product, country }) => ({ ...item, variant: variant && withHsRule(variant, product, country, rule) }));
 }
 
 /**

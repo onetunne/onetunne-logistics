@@ -380,6 +380,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             productTitle: i.variant.productTitle,
             weightGrams: i.variant.weightGrams,
             hsCode: i.variant.hsCode,
+            hsByCountry: i.variant.hsCodeSource === "country_rule",
             countryOfOrigin: i.variant.countryOfOrigin?.trim().toUpperCase() || null,
             originName: i.variant.countryOfOrigin ? countryName(i.variant.countryOfOrigin.trim(), ctx.locale) : null,
             customsDescription: i.variant.customsDescription,
@@ -1694,7 +1695,18 @@ function ItemsCard({ data, fieldErrors }: { data: Data; fieldErrors: FieldErrors
                   {
                     key: "hs",
                     label: t("field.variant.hsCode"),
-                    value: v.hsCode ? withMark("hsCode", <InlineCode>{v.hsCode}</InlineCode>) : <Missing critical />,
+                    value: v.hsByCountry ? (
+                      <Stack as="span" gap={1}>
+                        <InlineCode>{v.hsCode}</InlineCode>
+                        <Text as="span" variant="caption" tone="subdued">
+                          {t("products.hsRule.note")}
+                        </Text>
+                      </Stack>
+                    ) : v.hsCode ? (
+                      withMark("hsCode", <InlineCode>{v.hsCode}</InlineCode>)
+                    ) : (
+                      <Missing critical />
+                    ),
                   },
                   {
                     key: "origin",
@@ -1786,6 +1798,7 @@ function CustomsEditor({
       isDemo={isDemo}
       fieldErrors={fieldErrors}
       issueErrors={issueErrors}
+      hsByCountry={variant.hsByCountry}
       open={openIssues.some((i) => i.field?.startsWith(prefix))}
     />
   );

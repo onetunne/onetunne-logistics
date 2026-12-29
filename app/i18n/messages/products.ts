@@ -58,6 +58,9 @@ const messages: MessageModule = {
       "Зміни зберігаються в застосунку, мають пріоритет над Shopify і не перезаписуються синхронізацією. Порожнє поле — значення з Shopify. Після збереження замовлення з цим товаром, які ще не мають накладної, буде перевірено повторно.",
     "products.form.help.demo":
       "Порожнє поле — демо-значення товару (у робочій версії — значення з Shopify). Після збереження замовлення з цим товаром, які ще не мають накладної, буде перевірено повторно.",
+    "products.hsRule.all": "інші країни",
+    "products.hsRule.note": "Код вибирається за країною одержувача.",
+    "products.hsRule.formHelp": "Порожньо — код вибирається за країною одержувача (Налаштування → Дані відправника). Вписаний тут код діятиме для ВСІХ країн.",
     "products.form.hsHelp":
       "Nova Post приймає лише 8–10 цифр (код УКТ ЗЕД); 6-значний код із Shopify Nova Post відхилить. Крапки й пробіли дозволено.",
     "products.form.originHelp": "Дволітерний код ISO, напр. UA",
@@ -137,6 +140,9 @@ const messages: MessageModule = {
       "Changes are stored in the app, take priority over Shopify and are not overwritten by sync. An empty field means the Shopify value. After saving, orders with this product that have no waybill yet are re-checked.",
     "products.form.help.demo":
       "An empty field means the product's demo value (in production — the Shopify value). After saving, orders with this product that have no waybill yet are re-checked.",
+    "products.hsRule.all": "other countries",
+    "products.hsRule.note": "The code is picked by the recipient's country.",
+    "products.hsRule.formHelp": "Empty — the code is picked by the recipient's country (Settings → Sender details). A code entered here applies to ALL countries.",
     "products.form.hsHelp":
       "Nova Post accepts only 8–10 digits (UKT ZED code); Nova Post rejects a 6-digit code from Shopify. Dots and spaces are allowed.",
     "products.form.originHelp": "Two-letter ISO code, e.g. UA",

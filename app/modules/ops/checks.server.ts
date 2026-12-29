@@ -153,6 +153,7 @@ const itemView = (i: LineItemWithVariant) => ({
   quantity: i.quantity,
   known: i.variant !== null,
   hsCode: i.variant?.hsCode ?? null,
+  hsCodeSource: i.variant?.hsCodeSource ?? null,
   countryOfOrigin: i.variant?.countryOfOrigin ?? null,
   customsDescription: i.variant?.customsDescription ?? null,
   material: i.variant?.material ?? null,

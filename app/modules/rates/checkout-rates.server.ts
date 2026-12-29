@@ -14,12 +14,13 @@
  * адреса передається лише перевізнику для розрахунку і НІКОЛИ не потрапляє в журнал.
  */
 import { createHash } from "node:crypto";
-import { inArray } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import type { DbOrTx } from "~/db/client.server";
-import { productVariants } from "~/db/schema";
+import { productVariants, products } from "~/db/schema";
 import { resolveCustomsPayer } from "~/modules/customs/customs-fees.server";
-import { readOverrides } from "~/modules/products/customs-overrides";
+import { effectiveVariant } from "~/modules/products/customs-overrides";
+import { withHsRule } from "~/modules/products/hs-rule";
 import { checkoutReadiness } from "./nova-post-setup.server";
 import { requirePermission } from "~/domain/permissions";
 import { NOVA_POST_CODE } from "~/integrations/carriers/nova-post/mapping";
@@ -599,19 +600,19 @@ export async function computeCheckoutRates(deps: CheckoutRatesDeps, request: Sho
     const dbVariants = gids.length
       ? await deps.db
           .select({
-            gid: productVariants.shopifyVariantId,
-            weightGrams: productVariants.weightGrams,
-            hsCode: productVariants.hsCode,
-            customsOverrides: productVariants.customsOverrides,
+            variant: productVariants,
+            productTitle: products.title,
+            handle: products.handle,
           })
           .from(productVariants)
+          .innerJoin(products, eq(products.id, productVariants.productId))
           .where(inArray(productVariants.shopifyVariantId, gids))
       : [];
-    // Вага/HS-код, змінені в застосунку, мають пріоритет над даними Shopify.
+    // Вага/HS-код, змінені в застосунку, мають пріоритет над даними Shopify; HS-код WHEELIE BAR — за країною, як у накладній.
     const byGid = new Map(
       dbVariants.map((v) => {
-        const o = readOverrides(v.customsOverrides);
-        return [v.gid!, { ...v, weightGrams: o.weightGrams ?? v.weightGrams, hsCode: o.hsCode ?? v.hsCode, weightOverridden: o.weightGrams !== undefined }];
+        const e = withHsRule(effectiveVariant(v.variant), { title: v.productTitle, handle: v.handle }, country, settings.customs.wheelieBarHs);
+        return [v.variant.shopifyVariantId!, { weightGrams: e.weightGrams, hsCode: e.hsCode, weightOverridden: e.overriddenFields.includes("weightGrams") }];
       }),
     );
 

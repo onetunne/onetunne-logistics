@@ -1,3 +1,4 @@
+import { disableHsRule } from "../helpers/hs-rule";
 import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 import { createElement as h } from "react";
 import { renderToString } from "react-dom/server";
@@ -428,7 +429,7 @@ describe("launch readiness (demo database)", () => {
         .select({ n: count() })
         .from(productVariants)
         .innerJoin(products, eq(products.id, productVariants.productId))
-        .where(and(missingCustomsCondition(), sql`coalesce(${products.status}, 'ACTIVE') = 'ACTIVE'`, isNull(productVariants.removedAt)));
+        .where(and(missingCustomsCondition([]), sql`coalesce(${products.status}, 'ACTIVE') = 'ACTIVE'`, isNull(productVariants.removedAt)));
       return Number(row!.n);
     };
     let r = await loadChecked(requestCtx(env));
@@ -509,6 +510,7 @@ describe("launch readiness (demo database)", () => {
 
   it("material of steel WHEELIE BARs that the app will fill in itself is not a question for the owner", async () => {
     const db = env.handle.db;
+    await disableHsRule(db);
     const full = { hsCode: "6109100000", countryOfOrigin: "UA", customsDescription: "Test part", material: "Cotton", weightGrams: 3000, customsOverrides: {} };
     await db.update(productVariants).set(full);
     const [bar] = await db.insert(products).values({ title: "WHEELIE BAR Test", status: "ACTIVE" }).returning();

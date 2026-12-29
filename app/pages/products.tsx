@@ -347,7 +347,21 @@ function VariantItem({
     {
       key: "hs",
       label: t("field.variant.hsCode"),
-      value: e.hsCode
+      value: row.hsRule ? (
+        <Stack as="span" gap={1}>
+          {row.hsRule.countries.map((c) => (
+            <span key={c.country}>
+              <InlineCode>{c.hsCode}</InlineCode> — {countryName(c.country, locale)}
+            </span>
+          ))}
+          <span>
+            <InlineCode>{row.hsRule.defaultCode}</InlineCode> — {t("products.hsRule.all")}
+          </span>
+          <Text as="span" variant="caption" tone="subdued">
+            {t("products.hsRule.note")}
+          </Text>
+        </Stack>
+      ) : e.hsCode
         ? value(
             ["hsCode"],
             <InlineCode>{e.hsCode}</InlineCode>,
@@ -455,6 +469,7 @@ function VariantItem({
           variant={{ id: row.id, overrides: row.overrides, shopify: row.shopify }}
           isDemo={isDemo}
           fieldErrors={result && !result.ok ? result.fieldErrors : undefined}
+          hsByCountry={row.hsRule !== null}
         />
       ) : null}
     </Stack>

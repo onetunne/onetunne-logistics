@@ -46,7 +46,7 @@ export type TransferKey = (typeof TRANSFER_KEYS)[number];
 /** Поля, які файл не змінює (підтвердження власника робиться лише кнопкою на сторінці). */
 const PROTECTED_FIELDS: Partial<Record<TransferKey, readonly string[]>> = {
   novaPost: ["tariffConfirmation"],
-  customs: ["recipientRegistrationAddressConfirmed", "manufacturerConfirmed"],
+  customs: ["recipientRegistrationAddressConfirmed", "manufacturerConfirmed", "wheelieBarHs"],
   warehouse: ["shopifyPush", "externalShopifyChanges"],
 };
 

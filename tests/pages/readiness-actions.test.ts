@@ -143,7 +143,7 @@ beforeAll(async () => {
   for (const saved of [
     await updateSetting(db, OWNER, "shipper", { ...values.shipper, ...sender }, versions.shipper),
     await updateSetting(db, OWNER, "novaPost", { ...values.novaPost, payerType: "Sender", payerContractNumber: CONTRACT }, versions.novaPost),
-    await updateSetting(db, OWNER, "customs", { ...values.customs, incoterm: "DDP", exportReason: "sale" }, versions.customs),
+    await updateSetting(db, OWNER, "customs", { ...values.customs, incoterm: "DDP", exportReason: "sale", wheelieBarHs: { defaultCode: "", countries: [], brokerConfirmed: "" } }, versions.customs),
   ]) {
     expect(saved.ok).toBe(true);
   }

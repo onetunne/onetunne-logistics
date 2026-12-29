@@ -24,10 +24,9 @@ import { isOrderFulfilledInShopify, type OrderStatus } from "~/domain/order-stat
 import { requirePermission } from "~/domain/permissions";
 import { normalizeOrderNumber, type BulkFilter } from "~/modules/commands/catalog";
 import type { BulkPageKind } from "~/modules/commands/types";
-import { loadCountryRules, toValidationInput, type LineItemWithVariant, type OrderRow, type ShipmentRow } from "~/modules/orders/repository.server";
+import { loadCountryRules, mapLineItems, toValidationInput, type LineItemWithVariant, type OrderRow, type ShipmentRow } from "~/modules/orders/repository.server";
 import { VALIDATABLE_STATUSES, validationOptions } from "~/modules/orders/workflow.server";
 import { PACKING_QUEUE_STATUSES } from "~/modules/packing/constants";
-import { effectiveVariant } from "~/modules/products/customs-overrides";
 import { getSettings } from "~/modules/settings/settings.server";
 import { externalBlock, externalWaybillChecks, savedCabinet, type ExternalWaybillCheck } from "~/modules/shipments/external-waybills.server";
 import { missingShipperFields } from "~/modules/shipments/waybill.server";
@@ -155,20 +154,14 @@ export async function loadLineItemsByOrder(db: DbOrTx, orderIds: readonly string
   const out = new Map<string, LineItemWithVariant[]>(orderIds.map((id) => [id, []]));
   for (const part of chunks([...new Set(orderIds)])) {
     const rows = await db
-      .select({ item: orderLineItems, variant: productVariants, product: products })
+      .select({ item: orderLineItems, variant: productVariants, product: products, country: orders.shipCountryCode })
       .from(orderLineItems)
+      .innerJoin(orders, eq(orders.id, orderLineItems.orderId))
       .leftJoin(productVariants, eq(orderLineItems.variantId, productVariants.id))
       .leftJoin(products, eq(productVariants.productId, products.id))
       .where(inArray(orderLineItems.orderId, part))
       .orderBy(asc(orderLineItems.orderId), asc(orderLineItems.position), asc(orderLineItems.id));
-    for (const { item, variant, product } of rows) {
-      out.get(item.orderId)?.push({
-        ...item,
-        variant: variant
-          ? { ...effectiveVariant(variant), productTitle: product?.title ?? item.title, productImageUrl: product?.imageUrl ?? null }
-          : null,
-      });
-    }
+    for (const item of await mapLineItems(db, rows)) out.get(item.orderId)?.push(item);
   }
   return out;
 }

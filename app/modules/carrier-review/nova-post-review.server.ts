@@ -15,6 +15,8 @@ import { ForbiddenError, requirePermission, type Actor } from "~/domain/permissi
 import { logger } from "~/lib/logger.server";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { enqueueFinanceOrderSync } from "~/modules/finance-sync/schedule.server";
+import { withHsRule } from "~/modules/products/hs-rule";
+import { loadHsRule } from "~/modules/products/hs-rule.server";
 import { effectiveVariant } from "~/modules/products/customs-overrides";
 import { isOrganizationSender, type AllSettings } from "~/modules/settings/schema";
 import { loadSettings, updateSetting } from "~/modules/settings/settings.server";
@@ -165,6 +167,7 @@ async function loadReviewVariants(db: ServiceContext["db"]): Promise<ReviewVaria
       shopifyProductId: products.shopifyProductId,
       productId: products.id,
       productTitle: products.title,
+      handle: products.handle,
       variantTitle: productVariants.title,
       hsCode: productVariants.hsCode,
       countryOfOrigin: productVariants.countryOfOrigin,
@@ -181,8 +184,9 @@ async function loadReviewVariants(db: ServiceContext["db"]): Promise<ReviewVaria
     .innerJoin(products, eq(products.id, productVariants.productId))
     .where(and(sql`coalesce(${products.status}, 'ACTIVE') = 'ACTIVE'`, isNull(productVariants.removedAt)))
     .orderBy(products.title, productVariants.title, productVariants.id);
+  const rule = await loadHsRule(db);
   return rows.map((r) => {
-    const e = effectiveVariant(r);
+    const e = withHsRule(effectiveVariant({ ...r, title: r.variantTitle }), { title: r.productTitle, handle: r.handle }, null, rule);
     return {
       id: r.id,
       gid: r.gid,

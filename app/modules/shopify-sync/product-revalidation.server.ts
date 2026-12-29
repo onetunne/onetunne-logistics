@@ -17,6 +17,8 @@ import { logger } from "~/lib/logger.server";
 import { enqueueJob } from "~/modules/jobs/queue.server";
 import { VALIDATABLE_STATUSES, revalidateOrdersAfterVariantEdit } from "~/modules/orders/workflow.server";
 import { effectiveVariant, OVERRIDE_FIELDS, type VariantCustomsFields } from "~/modules/products/customs-overrides";
+import { withHsRule } from "~/modules/products/hs-rule";
+import { loadHsRule } from "~/modules/products/hs-rule.server";
 import { validateProducts } from "~/modules/validation/products";
 import type { ServiceContext } from "~/server/types";
 import { JOB } from "./jobs";
@@ -58,12 +60,13 @@ async function openOrderIds(db: DbOrTx, productGid: string, after: string | null
  */
 async function hasOutdatedProblem(db: DbOrTx, productGid: string): Promise<boolean> {
   const rows = await db
-    .select({ variant: productVariants })
+    .select({ variant: productVariants, title: products.title, handle: products.handle })
     .from(productVariants)
     .innerJoin(products, eq(products.id, productVariants.productId))
     .where(eq(products.shopifyProductId, productGid));
   if (rows.length === 0) return false;
-  const variants = rows.map((r) => effectiveVariant(r.variant));
+  const rule = await loadHsRule(db);
+  const variants = rows.map((r) => withHsRule(effectiveVariant(r.variant), r, null, rule));
   const actual = validateProducts(
     variants.map((v) => ({ lineItemId: v.id, title: v.title, quantity: 1, unitPrice: "1", variant: { ...v, variantId: v.id } })),
   );
