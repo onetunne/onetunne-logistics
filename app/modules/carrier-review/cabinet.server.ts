@@ -69,7 +69,7 @@ export type CabinetRead =
 
 type PageResult = { ok: true; page: ListedShipmentsPage } | { ok: false; status: number | null; error: string };
 
-async function readPage(client: NovaPostClient, page: number, limit: number): Promise<PageResult> {
+export async function readPage(client: NovaPostClient, page: number, limit: number): Promise<PageResult> {
   try {
     // Find Shipments List: `limit` — «Max number of items to return on page.», `page` — «Number of page to return.»
     const res = await client.request<unknown>("GET", "/shipments", undefined, { query: { limit: String(limit), page: String(page) } });

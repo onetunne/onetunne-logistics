@@ -9,6 +9,7 @@ import { and, desc, eq, gte, inArray, isNull, notInArray, or } from "drizzle-orm
 import { z } from "zod";
 import { issues, orders, packagingMaterials, products, shipments } from "~/db/schema";
 import { loadAutoConfigState } from "~/modules/autoconfig/engine.server";
+import { cabinetClient, readPage } from "~/modules/carrier-review/cabinet.server";
 import { loadSavedReview } from "~/modules/carrier-review/review-state.server";
 import { loadCustomsFees } from "~/modules/customs/customs-fees.server";
 import { loadLaunchReadiness } from "~/modules/launch-readiness/readiness.server";
@@ -25,6 +26,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const opsInputSchema = z.discriminatedUnion("check", [
   z.object({ check: z.literal("status") }).strict(),
   z.object({ check: z.literal("cabinet") }).strict(),
+  z.object({ check: z.literal("cabinetPages"), pages: z.array(z.number().int().min(1).max(200)).min(1).max(8), limit: z.number().int().min(10).max(100).default(100) }).strict(),
   z.object({ check: z.literal("candidates"), days: z.number().int().min(1).max(90).default(30), limit: z.number().int().min(1).max(50).default(20) }).strict(),
   z.object({ check: z.literal("order"), order: z.string().trim().min(1).max(30), quote: z.boolean().default(false) }).strict(),
   z
@@ -47,6 +49,8 @@ export async function runOpsCheck(ctx: RequestContext, input: OpsInput): Promise
       return status(ctx);
     case "cabinet":
       return cabinet(ctx);
+    case "cabinetPages":
+      return cabinetPages(ctx, input);
     case "candidates":
       return candidates(ctx, input);
     case "order":
@@ -118,6 +122,28 @@ async function cabinet(ctx: RequestContext) {
     products: { ...goods, byProduct: (goods.byProduct ?? []).map(({ productId, ...v }) => ({ title: titles.find((t) => t.id === productId)?.title ?? null, ...v })) },
     parcels,
   };
+}
+
+/** Сторінки списку накладних кабінету наживо (лише GET): кількості, дати й повтори між сторінками — без самих накладних. */
+async function cabinetPages(ctx: RequestContext, input: Extract<OpsInput, { check: "cabinetPages" }>) {
+  const client = cabinetClient(ctx);
+  if (!client) return { found: false };
+  const seen = new Map<string, number>();
+  const out = [];
+  for (const [index, page] of input.pages.entries()) {
+    const read = await readPage(client, page, input.limit);
+    if (!read.ok) {
+      out.push({ page, status: read.status });
+      continue;
+    }
+    const keys = read.page.items.map((i) => i.id ?? i.number ?? "");
+    const repeatedFrom = [...new Set(keys.flatMap((k) => (seen.has(k) ? [input.pages[seen.get(k)!]!] : [])))];
+    const repeated = keys.filter((k) => seen.has(k)).length;
+    keys.forEach((k) => seen.has(k) || seen.set(k, index));
+    const at = read.page.items.map((i) => i.createdAt);
+    out.push({ page, total: read.page.total, lastPage: read.page.lastPage, items: keys.length, first: at[0], last: at.at(-1), sorted: at.slice().sort().join() === at.join() ? "asc" : at.slice().sort().reverse().join() === at.join() ? "desc" : "no", repeated, repeatedFrom });
+  }
+  return { found: true, pages: out };
 }
 
 const itemView = (i: LineItemWithVariant) => ({
