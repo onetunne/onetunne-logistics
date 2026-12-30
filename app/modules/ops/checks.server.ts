@@ -20,7 +20,7 @@ import { substituteDataProblems } from "~/modules/shipments/real-data";
 import { preflightWaybill, quoteRequest, quoteWaybill } from "~/modules/shipments/preflight.server";
 import { ACTIVE_SHIPMENT_STATUSES, dryRunShipmentRequest } from "~/modules/shipments/waybill.server";
 import type { RequestContext } from "~/server/types";
-import { packagingCatalog, packagingParcels } from "./packaging-check.server";
+import { packagingCatalog, packagingParcels, productFieldValues } from "./packaging-check.server";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -30,6 +30,7 @@ export const opsInputSchema = z.discriminatedUnion("check", [
   z.object({ check: z.literal("cabinetPages"), pages: z.array(z.number().int().min(1).max(200)).min(1).max(8), limit: z.number().int().min(10).max(100).default(100) }).strict(),
   z.object({ check: z.literal("candidates"), days: z.number().int().min(1).max(90).default(30), limit: z.number().int().min(1).max(50).default(20) }).strict(),
   z.object({ check: z.literal("packaging"), days: z.number().int().min(1).max(365).default(90) }).strict(),
+  z.object({ check: z.literal("productFields") }).strict(),
   z.object({ check: z.literal("parcels"), pages: z.number().int().min(1).max(8).default(5) }).strict(),
   z.object({ check: z.literal("order"), order: z.string().trim().min(1).max(30), quote: z.boolean().default(false) }).strict(),
   z
@@ -60,6 +61,8 @@ export async function runOpsCheck(ctx: RequestContext, input: OpsInput): Promise
       return packagingCatalog(ctx, input);
     case "parcels":
       return packagingParcels(ctx, input);
+    case "productFields":
+      return productFieldValues(ctx);
     case "order":
       return orderCheck(ctx, input);
     case "whatIf":
@@ -244,6 +247,10 @@ async function whatIf(ctx: RequestContext, input: Extract<OpsInput, { check: "wh
   };
 }
 
+/** «High Street 12A» → «w w m»: ні назв, ні номерів. */
+export const addressShape = (line: string | null) =>
+  line?.replace(/[\p{L}\p{N}'’]+/gu, (t) => (/^\d+$/.test(t) ? "9" : /\d/.test(t) ? "m" : "w")) ?? null;
+
 async function orderCheck(ctx: RequestContext, input: Extract<OpsInput, { check: "order" }>) {
   const order = await findOrder(ctx, input.order);
   if (!order) return { found: false };
@@ -260,6 +267,8 @@ async function orderCheck(ctx: RequestContext, input: Extract<OpsInput, { check:
     fulfillment: order.fulfillmentStatus,
     total: { amount: order.total, currency: order.currency },
     issues: open,
+    // Форма адреси без самої адреси: 9 — число, w — слово, m — разом літери й цифри.
+    addressShape: [order.shipAddress1, order.shipAddress2].map(addressShape),
     items: (await loadLineItems(ctx.db, order.id)).map(itemView),
     preflight: p && {
       ready: p.ready,

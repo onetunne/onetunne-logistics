@@ -14,6 +14,7 @@ import { logger } from "~/lib/logger.server";
 import {
   dimensionsMappingFrom,
   loadShopifyProductFields,
+  readCustomsFieldValues,
   scanShopifyProductFields,
   type ShopifyProductField,
 } from "~/modules/shopify-sync/product-fields.server";
@@ -207,6 +208,15 @@ describe("scanShopifyProductFields", () => {
     expect(r.fields.filter((f) => f.namespace === "theme")).toHaveLength(320);
     const count = (op: string) => calls.filter((c) => c === op).length;
     expect([count("OtProductFieldDefinitions"), count("OtActiveProductMetafields"), count("OtMoreMetafields"), count("OtActiveVariantMetafields"), count("OtVariantCountryHsCodes")]).toEqual([3, 2, 2, 3, 2]);
+  });
+
+  it("reads the HS code and material values on request, only of fields that look like them", async () => {
+    const shop = { products: [[mf("trm.uktzed", "8714999000"), mf("custom.care", "Dry cloth")], [mf("custom.care", "x")], [mf("custom.material", "Steel")]], productDefinitions: [def("trm.uktzed", "Код УКТ ЗЕД")] };
+    const { fields } = await scan(shop);
+    expect(await readCustomsFieldValues(fakeShop(shop).admin, fields)).toEqual([
+      { productId: "gid://shopify/Product/0", values: { "trm.uktzed": "8714999000" } },
+      { productId: "gid://shopify/Product/2", values: { "custom.material": "Steel" } },
+    ]);
   });
 
   it("a list Shopify cuts without a cursor → the summary says it is incomplete, nothing is counted twice", async () => {

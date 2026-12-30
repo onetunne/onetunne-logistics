@@ -311,6 +311,22 @@ export async function scanShopifyProductFields(db: Db, admin: AdminGraphql, now:
   return result;
 }
 
+/** Значення полів, схожих на HS-код чи матеріал, активних товарів (id товару Shopify → поле → значення). Лише читання; не зберігається. */
+export async function readCustomsFieldValues(admin: AdminGraphql, fields: readonly ShopifyProductField[]): Promise<Array<{ productId: string; values: Record<string, string> }>> {
+  const wanted = new Set(fields.filter((f) => f.owner === "product" && (f.looksLike === "hs" || f.looksLike === "material")).map((f) => `${f.namespace}.${f.key}`));
+  const found: Array<{ productId: string; values: Record<string, string> }> = [];
+  if (wanted.size === 0) return found;
+  await eachNode(
+    async (after) =>
+      (await admin<GqlMetafieldOwnersPage>(ACTIVE_PRODUCT_METAFIELDS_QUERY, { first: METAFIELD_PRODUCTS_PAGE_SIZE, metafields: PRODUCT_METAFIELDS_FIRST, after })).owners,
+    (node) => {
+      const own = node.metafields.nodes.filter((m) => wanted.has(`${m.namespace}.${m.key}`) && m.value.trim());
+      if (own.length) found.push({ productId: node.id, values: Object.fromEntries(own.map((m) => [`${m.namespace}.${m.key}`, m.value.trim()])) });
+    },
+  );
+  return found;
+}
+
 const slot = async (db: Db): Promise<AppStateSlot> => ({ key: "state.shopify_product_fields", format: 1, shop: await boundShop(db) });
 
 /** Останній збережений огляд прив'язаного магазину або null. */

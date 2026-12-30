@@ -13,7 +13,9 @@ import { loadLineItemsByOrder } from "~/modules/bulk-operations/candidates.serve
 import { parcelGoods, parcelGoodsWeightGrams } from "~/modules/packaging/parcel";
 import { effectiveVariant } from "~/modules/products/customs-overrides";
 import { getSetting } from "~/modules/settings/settings.server";
-import { loadShopifyProductFields } from "~/modules/shopify-sync/product-fields.server";
+import { loadShopifyProductFields, readCustomsFieldValues } from "~/modules/shopify-sync/product-fields.server";
+import { adminClientFor } from "~/integrations/shopify/admin-client.server";
+import { boundShop } from "~/modules/shopify-sync/store-binding.server";
 import type { RequestContext } from "~/server/types";
 
 const DAY_MS = 86_400_000;
@@ -71,6 +73,15 @@ export async function packagingCatalog(ctx: RequestContext, input: { days: numbe
     orders: baskets.size,
     combos: [...combos].sort((a, b) => b[1] - a[1]).map(([goodsList, n]) => ({ n, goods: goodsList })),
   };
+}
+
+/** HS-коди й матеріал, які магазин уже вписав у поля товарів Shopify (лише читання Admin API). */
+export async function productFieldValues(ctx: RequestContext) {
+  const [fields, shop] = [await loadShopifyProductFields(ctx.db), await boundShop(ctx.db)];
+  if (!fields || !shop) return { found: false };
+  const goods = await ctx.db.select({ gid: products.shopifyProductId, title: products.title }).from(products);
+  const rows = await readCustomsFieldValues(await adminClientFor(shop), fields.fields);
+  return { found: true, products: rows.map((r) => ({ title: goods.find((g) => g.gid === r.productId)?.title ?? null, values: r.values })) };
 }
 
 const units = (s: ListedShipment) => s.items.map((i) => `${i.amount ?? "?"}× ${i.nameEng ?? i.name ?? "?"}`);
