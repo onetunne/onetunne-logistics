@@ -4,13 +4,14 @@
  */
 import { and, inArray, isNotNull, eq } from "drizzle-orm";
 import type { ActionResult } from "~/components/action-banner";
-import { orderLineItems, orders } from "~/db/schema";
+import { orderLineItems, orders, productVariants, products } from "~/db/schema";
 import { ForbiddenError, requirePermission } from "~/domain/permissions";
-import { VALIDATABLE_STATUSES, revalidateOrdersAfterVariantEdit } from "~/modules/orders/workflow.server";
+import { VALIDATABLE_STATUSES, revalidateOrdersAfterVariantEdit, writeVariantOverridesInTx } from "~/modules/orders/workflow.server";
 import { wheelieBarHsSchema, type WheelieBarHs } from "~/modules/settings/schema";
 import { getSetting, updateSetting } from "~/modules/settings/settings.server";
 import type { ServiceContext } from "~/server/types";
-import { hsRuleFingerprint } from "./hs-rule";
+import { effectiveVariant, readOverrides } from "./customs-overrides";
+import { hsRuleApplies, hsRuleFingerprint } from "./hs-rule";
 import { hsRuleVariantIds } from "./hs-rule.server";
 
 function assertOwner(ctx: ServiceContext): void {
@@ -44,6 +45,37 @@ export async function saveHsRule(
 }
 
 /** Уже перевірені відкриті замовлення з WHEELIE BAR перевіряються з новими кодами (накладні не створюються). */
+/**
+ * Рішення власника 30.12.2026 — код за країною для ВСІХ WHEELIE BAR. Один із двох кодів правила, раніше вписаний у варіант,
+ * перебивав би правило (посилка до США пішла б із кодом «для решти»), тож прибирається. Інший код людини лишається.
+ */
+export async function clearRuleCodesFromVariants(ctx: ServiceContext, rule: WheelieBarHs): Promise<number> {
+  requirePermission(ctx.actor, "settings.manage");
+  const codes = new Set([rule.defaultCode, ...rule.countries.map((c) => c.hsCode)]);
+  const rows = await ctx.db
+    .select({ id: productVariants.id, title: products.title, handle: products.handle })
+    .from(productVariants)
+    .innerJoin(products, eq(products.id, productVariants.productId))
+    .orderBy(productVariants.id);
+  const affected = new Set<string>();
+  let cleared = 0;
+  for (const product of rows) {
+    const orderIds = await ctx.db.transaction(async (tx) => {
+      const [row] = await tx.select().from(productVariants).where(eq(productVariants.id, product.id)).for("no key update");
+      if (!row) return null;
+      const { hsCode, ...rest } = readOverrides(row.customsOverrides);
+      if (!hsCode || !codes.has(hsCode)) return null;
+      if (!hsRuleApplies(effectiveVariant({ ...row, customsOverrides: rest }), product)) return null;
+      return writeVariantOverridesInTx(tx, ctx, row.id, rest, { fields: ["hsCode"], via: "owner_answer" });
+    });
+    if (!orderIds) continue;
+    cleared += 1;
+    for (const id of orderIds) affected.add(id);
+  }
+  if (affected.size > 0) await revalidateOrdersAfterVariantEdit(ctx, [...affected]);
+  return cleared;
+}
+
 export async function revalidateHsOrders(ctx: ServiceContext, rules: readonly WheelieBarHs[]): Promise<void> {
   const variants = new Set<string>();
   for (const rule of rules) for (const id of await hsRuleVariantIds(ctx.db, rule)) variants.add(id);

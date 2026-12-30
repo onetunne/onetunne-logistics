@@ -36,6 +36,12 @@ describe("owner's answers", () => {
       const [v] = await env.handle.db.insert(productVariants).values({ productId: p!.id, title: "Black", price: "20.00", currency: "EUR", weightGrams: grams, countryOfOrigin: "UA" }).returning();
       ids[t] = v!.id;
     }
+    // Коди, вписані в окремі варіанти: два коди правила прибираються лише з WHEELIE BAR, інший код людини лишається.
+    for (const [key, title, hsCode] of [["bar", "WHEELIE BAR | G2", "9503009900"], ["own", "WHEELIE BAR | G2", "8711900000"], ["grips", "GRIPS | G2", "8714999000"]] as const) {
+      const [p] = await env.handle.db.insert(products).values({ title, status: "ACTIVE" }).returning();
+      const [v] = await env.handle.db.insert(productVariants).values({ productId: p!.id, title: key, price: "20.00", currency: "EUR", weightGrams: 1800, customsOverrides: { hsCode, material: "steel" } }).returning();
+      ids[key] = v!.id;
+    }
     await setCustoms({ wheelieBarHs: REVERSED });
   });
   afterAll(() => env.close());
@@ -45,7 +51,7 @@ describe("owner's answers", () => {
   });
 
   it("saves the manufacturer, the codes, three boxes and the product data; the registered address stays unanswered", async () => {
-    expect(await run()).toEqual({ state: "applied", params: { filled: 5, variants: 3 } });
+    expect(await run()).toEqual({ state: "applied", params: { filled: 5, variants: 4 } });
     expect(await customs()).toMatchObject({ manufacturerConfirmed: true, wheelieBarHs: DEFAULT_WHEELIE_BAR_HS, recipientRegistrationAddress: "none", recipientRegistrationAddressConfirmed: false });
     const boxes = await env.handle.db.select().from(packagingMaterials).where(like(packagingMaterials.code, "box-mystery-%"));
     expect(Object.fromEntries(boxes.map((b) => [b.code, [b.innerLengthMm, b.innerWidthMm, b.innerHeightMm]]))).toEqual({
@@ -55,6 +61,9 @@ describe("owner's answers", () => {
     expect(await variant("Plus")).toMatchObject({ weightGrams: 800, hsCode: "8714999000", material: "steel, plastic, rubber, fabric" });
     expect(await variant("Premium")).toMatchObject({ weightGrams: 2300, hsCode: null, material: "steel, plastic, rubber, fabric" });
     expect(await variant("Gold")).toMatchObject({ weightGrams: 400, hsCode: null, material: null });
+    expect(await variant("bar")).toMatchObject({ hsCode: null, material: "steel" });
+    expect(await variant("own")).toMatchObject({ hsCode: "8711900000" });
+    expect(await variant("grips")).toMatchObject({ hsCode: "8714999000" });
     expect(await run()).toEqual({ state: "done" });
   });
 
@@ -80,10 +89,12 @@ describe("owner's answers", () => {
     const { values, versions } = await loadSettings(db);
     await saveWarehouseSettings(env.ctx(OWNER), { boxRules: { ...values.warehouse.boxRules, mysteryPlus: "" } }, versions.warehouse);
     await db.update(productVariants).set({ customsOverrides: { weightGrams: 900 } }).where(eq(productVariants.id, ids.Plus!));
+    await db.update(productVariants).set({ customsOverrides: { hsCode: "9503009900" } }).where(eq(productVariants.id, ids.bar!));
     expect(await run()).toEqual({ state: "done" });
     expect(await customs()).toMatchObject({ manufacturerConfirmed: false, wheelieBarHs: REVERSED });
     expect((await loadSettings(db)).values.warehouse.boxRules).toMatchObject({ mysteryPlus: "", mysteryBasic: "box-mystery-basic" });
     expect(await variant("Plus")).toMatchObject({ weightGrams: 900, material: null });
+    expect(await variant("bar")).toMatchObject({ hsCode: "9503009900" });
     const audit = await db.select().from(auditLog).where(and(eq(auditLog.entityId, ids.Plus!), eq(auditLog.action, "product.customs_updated")));
     expect(audit).toHaveLength(1);
   });

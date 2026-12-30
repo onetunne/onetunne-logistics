@@ -4,7 +4,7 @@
  *
  * 1. «Ми самостійно виробляємо нашу продукцію» → customs.manufacturerConfirmed.
  * 2. HS-коди WHEELIE BAR: США — 8714999000, решта — 9503009900. Замінюються лише попередні коди (навпаки); інші, вписані
- *    людиною, лишаються.
+ *    людиною, лишаються. Ті самі два коди, вписані в окремий варіант, прибираються — інакше вони перебивали б правило.
  * 3. Mystery Box Basic / Plus / Premium: коробки, правила пакування й дані товарів (products/mystery-box.ts).
  *
  * Адреси реєстрації покупця тут немає: на неї власник ще не відповів.
@@ -15,7 +15,7 @@ import { loadBoxCandidates } from "~/modules/packaging/parcel.server";
 import { MYSTERY_TIERS, MYSTERY_BOXES } from "~/modules/products/mystery-box";
 import { applyMysteryBoxData } from "~/modules/products/mystery-box.server";
 import { hsRuleFingerprint } from "~/modules/products/hs-rule";
-import { revalidateHsOrders } from "~/modules/products/hs-rule-settings.server";
+import { clearRuleCodesFromVariants, revalidateHsOrders } from "~/modules/products/hs-rule-settings.server";
 import { MYSTERY_RULE_KEY } from "~/modules/packaging/box-rules";
 import { DEFAULT_WHEELIE_BAR_HS } from "~/modules/settings/schema";
 import { loadSettings, updateSetting } from "~/modules/settings/settings.server";
@@ -46,6 +46,12 @@ export const ownerAnswersRule: AutoRule = async ({ svc, memory }) => {
     if (swapHs) await revalidateHsOrders(svc, [values.customs.wheelieBarHs, customs.wheelieBarHs]);
   }
   memory.add("manufacturer", "hs");
+  let cleared = 0;
+  if (!memory.has("hsVariants")) {
+    // Лише за кодами, які назвав власник: інші коди в налаштуваннях — уже чиєсь пізніше рішення.
+    if (hsRuleFingerprint(customs.wheelieBarHs) === hsRuleFingerprint(DEFAULT_WHEELIE_BAR_HS)) cleared = await clearRuleCodesFromVariants(svc, customs.wheelieBarHs);
+    memory.add("hsVariants");
+  }
 
   const boxRules = { ...values.warehouse.boxRules };
   const newRules: string[] = [];
@@ -74,6 +80,6 @@ export const ownerAnswersRule: AutoRule = async ({ svc, memory }) => {
   }
   memory.add(...newRules);
 
-  const { filled: variants } = await applyMysteryBoxData(svc);
+  const variants = cleared + (await applyMysteryBoxData(svc)).filled;
   return filled + variants > 0 ? { state: "applied", params: { filled, variants } } : { state: "done" };
 };
