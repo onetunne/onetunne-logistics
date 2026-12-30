@@ -120,8 +120,7 @@ const waybillHsCode = z.string().regex(/^\d{8,10}$/);
 
 /**
  * HS-код WHEELIE BAR за країною одержувача (products/hs-rule.ts). Початкові коди — рішення власника 29.12.2026: США —
- * 9503009900, решта країн — 8714999000. brokerConfirmed — відбиток кодів, які звірив митний брокер (порожньо — ще ні):
- * без нього справжні накладні не створюються АВТОМАТИЧНО (вручну — можна).
+ * 9503009900, решта країн — 8714999000. Власник підтвердив їх 30.12.2026.
  */
 export const wheelieBarHsSchema = z.object({
   defaultCode: z.union([z.literal(""), waybillHsCode]),
@@ -129,13 +128,11 @@ export const wheelieBarHsSchema = z.object({
     .array(z.object({ country: z.string().regex(/^[A-Z]{2}$/), hsCode: waybillHsCode }))
     .max(60)
     .refine((list) => new Set(list.map((c) => c.country)).size === list.length, "duplicate"),
-  brokerConfirmed: z.string().max(1200).default(""),
 });
 export type WheelieBarHs = z.infer<typeof wheelieBarHsSchema>;
 export const DEFAULT_WHEELIE_BAR_HS: WheelieBarHs = {
   defaultCode: "8714999000",
   countries: [{ country: "US", hsCode: "9503009900" }],
-  brokerConfirmed: "",
 };
 
 /** Митні дані за замовчуванням для комерційного інвойсу. */

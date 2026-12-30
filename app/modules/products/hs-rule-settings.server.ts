@@ -1,6 +1,6 @@
 /**
- * Зміна правила «HS-код WHEELIE BAR за країною» і позначка «брокер звірив». Лише власник-людина: за код відповідає
- * відправник. Історія й аудит — updateSetting. Зміна кодів скасовує позначку сама (відбиток не збігається).
+ * Зміна правила «HS-код WHEELIE BAR за країною». Лише власник-людина: за код відповідає відправник. Історія й аудит —
+ * updateSetting.
  */
 import { and, inArray, isNotNull, eq } from "drizzle-orm";
 import type { ActionResult } from "~/components/action-banner";
@@ -10,7 +10,7 @@ import { VALIDATABLE_STATUSES, revalidateOrdersAfterVariantEdit } from "~/module
 import { wheelieBarHsSchema, type WheelieBarHs } from "~/modules/settings/schema";
 import { getSetting, updateSetting } from "~/modules/settings/settings.server";
 import type { ServiceContext } from "~/server/types";
-import { hsRuleActive, hsRuleFingerprint } from "./hs-rule";
+import { hsRuleFingerprint } from "./hs-rule";
 import { hsRuleVariantIds } from "./hs-rule.server";
 
 function assertOwner(ctx: ServiceContext): void {
@@ -54,15 +54,4 @@ async function revalidateOrders(ctx: ServiceContext, rules: readonly WheelieBarH
     .innerJoin(orders, eq(orderLineItems.orderId, orders.id))
     .where(and(inArray(orderLineItems.variantId, [...variants]), inArray(orders.status, [...VALIDATABLE_STATUSES]), isNotNull(orders.lastValidatedAt)));
   await revalidateOrdersAfterVariantEdit(ctx, rows.map((r) => r.id));
-}
-
-/** fingerprint — коди, які власник бачив на сторінці: підтвердити змінені тим часом коди не можна. */
-export async function confirmHsRuleWithBroker(ctx: ServiceContext, fingerprint: string, version: number): Promise<ActionResult> {
-  assertOwner(ctx);
-  const current = await getSetting(ctx.db, "customs");
-  const actual = hsRuleFingerprint(current.wheelieBarHs);
-  if (!hsRuleActive(current.wheelieBarHs) || fingerprint !== actual) return { ok: false, error: "settings.hsRule.changed" };
-  if (current.wheelieBarHs.brokerConfirmed === actual) return { ok: true, message: "settings.hsRule.confirmed", tone: "info" };
-  const saved = await updateSetting(ctx.db, ctx.actor, "customs", { ...current, wheelieBarHs: { ...current.wheelieBarHs, brokerConfirmed: actual } }, version);
-  return saved.ok ? { ok: true, message: "settings.hsRule.confirmed" } : { ok: false, error: "error.validation", fieldErrors: saved.fieldErrors };
 }

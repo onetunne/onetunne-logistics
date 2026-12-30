@@ -97,7 +97,7 @@ export async function mapLineItems(
     variant: variant && { ...effectiveVariant(variant), productTitle: product?.title ?? item.title, productImageUrl: product?.imageUrl ?? null },
   }));
   // Налаштування читаються, лише коли правило справді потрібне.
-  const rule = mapped.some((r) => r.variant && hsRuleApplies(r.variant, r.product)) ? await loadHsRule(db) : { defaultCode: "", countries: [], brokerConfirmed: "" };
+  const rule = mapped.some((r) => r.variant && hsRuleApplies(r.variant, r.product)) ? await loadHsRule(db) : { defaultCode: "", countries: [] };
   return mapped.map(({ item, variant, product, country }) => ({ ...item, variant: variant && withHsRule(variant, product, country, rule) }));
 }
 

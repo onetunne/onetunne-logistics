@@ -14,7 +14,6 @@
  */
 import { carrierFailure, REVIEW_OK_SHARE } from "~/modules/carrier-review/review-verdicts";
 import { and, count, desc, eq, gte, inArray, isNotNull, isNull, sql, type SQL, notInArray } from "drizzle-orm";
-import { hsBrokerCheckPending, hsRuleActive } from "~/modules/products/hs-rule";
 import { hsRuleVariantIds } from "~/modules/products/hs-rule.server";
 import {
   auditLog,
@@ -88,7 +87,6 @@ export const READINESS_CHECKS = {
     terms: ["info"],
     manufacturer: ["ok", "todo", "info"],
     registrationAddress: ["ok", "todo", "info"],
-    hsBroker: ["ok", "later", "info"],
     countries: ["ok", "todo", "info"],
   },
   products: {
@@ -493,7 +491,6 @@ export async function loadLaunchReadiness(ctx: RequestContext, saved: SavedWaybi
   } else c.add("customs", "registrationAddress", "info", { days, countries }, "settings?tab=sender");
 
   // HS-коди WHEELIE BAR за країною: до звірки з митним брокером накладні автоматично не створюються (hs-rule.server.ts).
-  c.add("customs", "hsBroker", !hsRuleActive(customs.wheelieBarHs) ? "info" : hsBrokerCheckPending(customs.wheelieBarHs) ? "later" : "ok", {}, "settings?tab=sender");
 
   // Без правила країни замовлення не проходить перевірку (COUNTRY_UNSUPPORTED) — правило додає людина. Вимкнена доставка
   // (COUNTRY_SHIPPING_DISABLED) — чиєсь свідоме рішення, а не недороблена справа.

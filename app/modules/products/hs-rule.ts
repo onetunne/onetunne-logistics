@@ -21,12 +21,9 @@ export function hsRuleCode(rule: WheelieBarHs, country: string | null | undefine
   return rule.countries.find((c) => c.country === code)?.hsCode ?? (rule.defaultCode || null);
 }
 
-/** Відбиток кодів: підтвердження брокера діє лише для тих кодів, які він бачив. */
+/** Відбиток кодів: чи змінилися вони після збереження. */
 export const hsRuleFingerprint = (rule: WheelieBarHs): string =>
   [...rule.countries.map((c) => `${c.country}:${c.hsCode}`).sort(), `*:${rule.defaultCode}`].join("|");
-
-/** Коди ще не звірені з митним брокером (або змінені після звірки). */
-export const hsBrokerCheckPending = (rule: WheelieBarHs): boolean => hsRuleActive(rule) && rule.brokerConfirmed !== hsRuleFingerprint(rule);
 
 export interface HsRuleProduct {
   title: string | null | undefined;

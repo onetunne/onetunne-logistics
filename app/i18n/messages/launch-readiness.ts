@@ -151,11 +151,6 @@ const messages: MessageModule = {
     "readiness.customs.registrationAddress.note.risk":
       "Ризик: якщо покупець зареєстрований за іншою адресою, митниця може затримати посилку. Сумніваєтеся — спершу спитайте менеджера Nova Post.",
     "readiness.customs.registrationAddress.info": "Поки не важливо: замовлень до цих країн за {days} дн. не було ({countries}).",
-    "readiness.customs.hsBroker.title": "Звірка HS-кодів WHEELIE BAR з митним брокером",
-    "readiness.customs.hsBroker.ok": "Ви позначили, що брокер звірив коди. Якщо змінити код, звірка знадобиться знову.",
-    "readiness.customs.hsBroker.later":
-      "Перед увімкненням автоматичного створення накладних звірте коди з митним брокером Nova Post і поставте позначку в «Налаштування → Дані відправника». Вручну накладні можна створювати й раніше.",
-    "readiness.customs.hsBroker.info": "Коди за країною не задано: код береться з товару.",
     "readiness.customs.countries.title": "Країни ваших замовлень",
     "readiness.customs.countries.ok":
       "За {days} дн. — {count, plural, one {# країна} few {# країни} many {# країн} other {# країни}}: {countries}. Правила є для всіх.",
@@ -365,11 +360,6 @@ const messages: MessageModule = {
     "readiness.customs.registrationAddress.note.risk":
       "Risk: if the buyer is registered at another address, customs may delay the parcel. If in doubt, ask your Nova Post manager first.",
     "readiness.customs.registrationAddress.info": "Not important yet: there were no orders to these countries in {days} days ({countries}).",
-    "readiness.customs.hsBroker.title": "Check of WHEELIE BAR HS codes with a customs broker",
-    "readiness.customs.hsBroker.ok": "You marked the codes as checked by the broker. Changing a code requires a new check.",
-    "readiness.customs.hsBroker.later":
-      "Before turning on automatic waybill creation, check the codes with the Nova Post customs broker and tick them off in “Settings → Sender details”. You can create waybills by hand before that.",
-    "readiness.customs.hsBroker.info": "No codes by country are set: the code is taken from the product.",
     "readiness.customs.countries.title": "Countries of your orders",
     "readiness.customs.countries.ok": "{count, plural, one {# country} other {# countries}} in {days} days: {countries}. All of them have rules.",
     "readiness.customs.countries.todo": "No rule for: {blocked}. Such orders go to “Problems” until you add the country on the “Country rules” page.",

@@ -12,9 +12,8 @@ import { buildCommercialInvoice, toCustomsItems } from "~/modules/customs/invoic
 import { loadLineItemsByOrder } from "~/modules/bulk-operations/candidates.server";
 import { loadLineItems, loadOrderRow } from "~/modules/orders/repository.server";
 import { updateVariantCustomsData, validateOrderById } from "~/modules/orders/workflow.server";
-import { hsBrokerCheckPending, hsRuleCode, hsRuleFingerprint, withHsRule } from "~/modules/products/hs-rule";
-import { confirmHsRuleWithBroker, saveHsRule } from "~/modules/products/hs-rule-settings.server";
-import { autoWaybillsWaitForBroker } from "~/modules/products/hs-rule.server";
+import { hsRuleCode, withHsRule } from "~/modules/products/hs-rule";
+import { saveHsRule } from "~/modules/products/hs-rule-settings.server";
 import { listVariants } from "~/modules/products/repository.server";
 import { customsSchema, DEFAULT_SETTINGS, DEFAULT_WHEELIE_BAR_HS as RULE } from "~/modules/settings/schema";
 import { loadSettings, updateSetting } from "~/modules/settings/settings.server";
@@ -42,15 +41,10 @@ describe("the rule (pure)", () => {
     }
     expect(withHsRule(variant, bar, "CA", { ...RULE, defaultCode: "" })).toMatchObject({ hsCode: null });
   });
-  it("settings saved before the rule existed get the owner's codes; the broker's mark covers exactly those codes", () => {
+  it("settings saved before the rule existed get the owner's codes", () => {
     const { wheelieBarHs: _drop, ...old } = DEFAULT_SETTINGS.customs;
     const parsed = customsSchema.parse(old).wheelieBarHs;
-    expect(parsed).toEqual({ defaultCode: REST, countries: [{ country: "US", hsCode: US }], brokerConfirmed: "" });
-    expect(hsBrokerCheckPending(parsed)).toBe(true);
-    const ok = { ...parsed, brokerConfirmed: hsRuleFingerprint(parsed) };
-    expect(hsBrokerCheckPending(ok)).toBe(false);
-    expect(hsBrokerCheckPending({ ...ok, defaultCode: "8714109000" })).toBe(true);
-    expect(hsBrokerCheckPending({ defaultCode: "", countries: [], brokerConfirmed: "" })).toBe(false);
+    expect(parsed).toEqual({ defaultCode: REST, countries: [{ country: "US", hsCode: US }] });
   });
 });
 
@@ -126,7 +120,6 @@ describe("orders, settings and automatic waybills", () => {
     expect(await rule()).toEqual(before);
     for (const actor of [STAFF, SYSTEM_ACTOR]) {
       await expect(saveHsRule(env.ctx(actor), { defaultCode: REST, rows: [] }, await version())).rejects.toBeInstanceOf(ForbiddenError);
-      await expect(confirmHsRuleWithBroker(env.ctx(actor), hsRuleFingerprint(before), await version())).rejects.toBeInstanceOf(ForbiddenError);
     }
     // Без коду «для решти» код канадського замовлення зникає — воно одразу перевіряється й потрапляє в «Проблеми».
     expect(await saveHsRule(env.ctx(OWNER), { defaultCode: "", rows: [{ country: "us", hsCode: "9503 00 99 00" }] }, await version())).toMatchObject({ ok: true });
@@ -137,7 +130,7 @@ describe("orders, settings and automatic waybills", () => {
     expect((await db().select().from(auditLog).where(eq(auditLog.actorId, OWNER.id))).length).toBeGreaterThan(0);
   });
 
-  it("automation creates no real waybill until the owner marks the codes as checked by the broker; a new code resets the mark", async () => {
+  it("automatic creation is not held back by the codes: the owner confirmed them (30.12.2026)", async () => {
     const calls: string[] = [];
     const live = {
       code: "live_hs", displayName: "Live", mode: "live",
@@ -149,18 +142,7 @@ describe("orders, settings and automatic waybills", () => {
     const { values, versions } = await loadSettings(db());
     await updateSetting(db(), OWNER, "automation", { ...values.automation, mode: "auto", globalPause: false }, versions.automation);
 
-    expect(await autoWaybillsWaitForBroker(db(), live)).toBe(true);
-    expect(await autoWaybillsWaitForBroker(db(), { mode: "test" })).toBe(false);
-    expect(await processPaidOrder(ctx, order.US)).toMatchObject({ validated: true, waybill: null });
-    expect(await createWaybill(ctx, order.US, { source: "automation" })).toMatchObject({ kind: "blocked", reason: "automation_paused" });
-    expect(await db().select().from(shipments).where(eq(shipments.orderId, order.US))).toEqual([]);
-    expect(calls).toEqual([]);
-
-    const seen = hsRuleFingerprint(await rule());
-    expect(await confirmHsRuleWithBroker(env.ctx(OWNER), "stale", await version())).toMatchObject({ ok: false });
-    expect(await confirmHsRuleWithBroker(env.ctx(OWNER), seen, await version())).toMatchObject({ ok: true });
-    expect(await autoWaybillsWaitForBroker(db(), live)).toBe(false);
-    await saveHsRule(env.ctx(OWNER), { defaultCode: "8714109000", rows: [{ country: "US", hsCode: US }] }, await version());
-    expect(await autoWaybillsWaitForBroker(db(), live)).toBe(true);
+    const result = await createWaybill(ctx, order.US, { source: "automation" });
+    expect(result).not.toMatchObject({ reason: "automation_paused" });
   });
 });

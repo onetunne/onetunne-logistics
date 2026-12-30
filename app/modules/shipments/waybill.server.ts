@@ -53,7 +53,6 @@ import { isParcelWeightOwnerVerified, planParcelBox } from "~/modules/packaging/
 import { closePackingOnOrderCancel, openCancelledAfterPackingIssue } from "~/modules/packing/lifecycle.server";
 import { advancePackingAfterWaybill } from "~/modules/packing/picking-lifecycle.server";
 import { enqueueOrderResync, shopifyLinesPending, type ResyncQueueResult } from "~/modules/shopify-sync/pending-lines.server";
-import { autoWaybillsWaitForBroker } from "~/modules/products/hs-rule.server";
 import { recordCarrierEstimate } from "~/modules/shipping-costs/estimates.server";
 import {
   assertNotAnotherOrdersWaybill,
@@ -579,7 +578,7 @@ export async function createWaybill(
     if (external) return { kind: "result", result: { kind: "blocked", ...external } };
     if (source === "automation") {
       const decision = await automationDecision(tx, order);
-      if (!decision.run || decision.mode !== "auto" || (await autoWaybillsWaitForBroker(tx, carrier))) {
+      if (!decision.run || decision.mode !== "auto") {
         return { kind: "result", result: { kind: "blocked", reason: "automation_paused" } };
       }
     }
@@ -1218,8 +1217,6 @@ export async function processPaidOrder(ctx: ServiceContext, orderId: string) {
   const summary = await ctx.db.transaction((tx: Tx) => validateOrderInTx(tx, ctx, orderId, "automation"));
   // Тестове замовлення Shopify (Order.test) — лише перевірка даних: справжню (платну) накладну автоматично не створюємо.
   if (decision.mode !== "auto" || summary.blocking || order.shopifyTest) return { validated: true, waybill: null, summary } as const;
-  // Коди HS ще не звірені з митним брокером — справжню накладну створює лише людина.
-  if (await autoWaybillsWaitForBroker(ctx.db, ctx.carriers.getDefault())) return { validated: true, waybill: null, summary } as const;
   const waybill = await createWaybill(ctx, orderId, { source: "automation" });
   return { validated: true, waybill, summary } as const;
 }

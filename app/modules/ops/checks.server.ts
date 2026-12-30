@@ -20,6 +20,7 @@ import { substituteDataProblems } from "~/modules/shipments/real-data";
 import { preflightWaybill, quoteRequest, quoteWaybill } from "~/modules/shipments/preflight.server";
 import { ACTIVE_SHIPMENT_STATUSES, dryRunShipmentRequest } from "~/modules/shipments/waybill.server";
 import type { RequestContext } from "~/server/types";
+import { packagingCatalog, packagingParcels } from "./packaging-check.server";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -28,6 +29,8 @@ export const opsInputSchema = z.discriminatedUnion("check", [
   z.object({ check: z.literal("cabinet") }).strict(),
   z.object({ check: z.literal("cabinetPages"), pages: z.array(z.number().int().min(1).max(200)).min(1).max(8), limit: z.number().int().min(10).max(100).default(100) }).strict(),
   z.object({ check: z.literal("candidates"), days: z.number().int().min(1).max(90).default(30), limit: z.number().int().min(1).max(50).default(20) }).strict(),
+  z.object({ check: z.literal("packaging"), days: z.number().int().min(1).max(365).default(90) }).strict(),
+  z.object({ check: z.literal("parcels"), pages: z.number().int().min(1).max(8).default(5) }).strict(),
   z.object({ check: z.literal("order"), order: z.string().trim().min(1).max(30), quote: z.boolean().default(false) }).strict(),
   z
     .object({
@@ -53,6 +56,10 @@ export async function runOpsCheck(ctx: RequestContext, input: OpsInput): Promise
       return cabinetPages(ctx, input);
     case "candidates":
       return candidates(ctx, input);
+    case "packaging":
+      return packagingCatalog(ctx, input);
+    case "parcels":
+      return packagingParcels(ctx, input);
     case "order":
       return orderCheck(ctx, input);
     case "whatIf":
