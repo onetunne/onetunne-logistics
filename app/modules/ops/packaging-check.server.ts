@@ -60,7 +60,7 @@ export async function packagingCatalog(ctx: RequestContext, input: { days: numbe
       variants: variants
         .filter((v) => v.productId === p.id && v.removedAt === null)
         .map((v) => ({ v, e: effectiveVariant(v) }))
-        .map(({ v, e }) => ({ title: v.title, sku: v.sku, shopifyGrams: v.weightGrams, grams: e.weightGrams, sizeMm: [e.lengthMm, e.widthMm, e.heightMm], hs: e.hsCode, material: e.material, description: e.customsDescription })),
+        .map(({ v, e }) => ({ title: v.title, sku: v.sku, shopifyGrams: v.weightGrams, grams: e.weightGrams, sizeMm: [e.lengthMm, e.widthMm, e.heightMm], hs: e.hsCode, hsManual: e.overriddenFields.includes("hsCode"), material: e.material, description: e.customsDescription })),
     })),
     boxes: boxes.map((b) => ({ code: b.code, name: b.name, kind: b.kind, active: b.active, innerMm: [b.innerLengthMm, b.innerWidthMm, b.innerHeightMm], maxGrams: b.maxWeightGrams, tareGrams: b.tareWeightGrams })),
     templates: templates.map((t) => ({

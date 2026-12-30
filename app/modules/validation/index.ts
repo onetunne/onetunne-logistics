@@ -146,6 +146,12 @@ export function computeAutoFixes(
     if (current === null || current === "") continue;
     const result = normalizePhone(current, country, alternateCountries(options));
     if (result.status === "valid" && result.ruleId !== null) apply(field, result.e164, result.ruleId);
+    if (result.status === "ambiguous") {
+      // Той самий номер, який покупець в іншому полі записав із кодом країни, — уже не здогад.
+      const other = state(field === "shipping.phone" ? "contactPhone" : "shipping.phone").original?.trim() ?? "";
+      const known = /^(?:\+|00)/.test(other) ? normalizePhone(other, country) : null;
+      if (known?.status === "valid" && result.candidates.includes(known.e164)) apply(field, known.e164, "phone.national_to_international");
+    }
   }
 
   // 4. Поштовий індекс: лише для відомої країни і лише якщо результат відповідає її формату.

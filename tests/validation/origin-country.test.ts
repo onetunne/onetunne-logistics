@@ -43,6 +43,12 @@ describe("local numbers that are also valid in the origin country (UA)", () => {
     expect(v.issues.map((i) => i.code)).toContain("PHONE_AMBIGUOUS");
   });
 
+  it("the same number written with its country code in the other phone field settles it", () => {
+    const phoneFix = (contactPhone: string) =>
+      validateOrder({ ...order("067 123 45 67"), contactPhone }, rules, { originCountry: "UA" }).autoFixes.find((f) => f.field === "shipping.phone")?.to;
+    expect(["+33 6 71 23 45 67", "+380671234567", "00380671234567", "+33612345678", "067 123 45 67"].map(phoneFix)).toEqual(["+33671234567", "+380671234567", "+380671234567", undefined, undefined]);
+  });
+
   it("stay unambiguous when only one country reading is valid", () => {
     const r = normalizePhone("0151 23456789", "DE", ["UA"]);
     expect(r).toMatchObject({ status: "valid", e164: "+4915123456789" });
