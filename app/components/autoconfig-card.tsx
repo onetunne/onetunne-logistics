@@ -33,6 +33,7 @@ const positive = (params: AutoParams, key: string) => typeof params[key] === "nu
 /** Додаткові речення правила: лише коли є про що сказати (нулі не показуються). */
 const NOTES: Partial<Record<AutoRuleId, readonly { key: string; when: (params: AutoParams) => boolean }[]>> = {
   wheelieBarMaterial: [
+    { key: "described", when: (p) => positive(p, "described") },
     { key: "ask", when: (p) => positive(p, "ask") },
     { key: "others", when: (p) => positive(p, "others") },
   ],

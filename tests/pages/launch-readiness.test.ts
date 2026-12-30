@@ -51,6 +51,7 @@ import {
 import { loadProductAnswerGroups } from "~/modules/products/product-answers.server";
 import { missingCustomsCondition } from "~/modules/products/repository.server";
 import { writeAppState, type AppStateKey } from "~/modules/settings/app-state.server";
+import type { BoxRules } from "~/modules/settings/schema";
 import { loadSettings, updateSetting } from "~/modules/settings/settings.server";
 import { bindShopIfFirst } from "~/modules/shopify-sync/store-binding.server";
 import { webhookConfigKey, WEBHOOK_SUBSCRIPTIONS } from "~/modules/shopify-sync/webhook-subscriptions.server";
@@ -382,7 +383,13 @@ describe("launch readiness (demo database)", () => {
       .where(inArray(packagingMaterials.kind, [...BOX_KINDS]));
     expect(boxes.length).toBeGreaterThan(1);
     const backup = boxes.map((b) => ({ id: b.id, tare: b.tareWeightGrams, l: b.innerLengthMm, w: b.innerWidthMm, h: b.innerHeightMm, active: b.active }));
+    const setRules = async (rules: Partial<BoxRules>) => {
+      const { values, versions } = await loadSettings(db);
+      const r = await updateSetting(db, OWNER, "warehouse", { ...values.warehouse, boxRules: { ...values.warehouse.boxRules, ...rules } }, versions.warehouse);
+      expect(r.ok).toBe(true);
+    };
     try {
+      await setRules({ bar: boxes[0]!.code });
       for (const b of boxes) {
         await db
           .update(packagingMaterials)
@@ -393,9 +400,13 @@ describe("launch readiness (demo database)", () => {
       // Розмірів немає в однієї коробки: решти досить, застосунок лише не пропонує її сам.
       await db.update(packagingMaterials).set({ innerLengthMm: null }).where(eq(packagingMaterials.id, boxes[1]!.id));
       expect(find(await loadChecked(requestCtx(env)), "packaging.boxes")).toMatchObject({ state: "optional", params: { reason: "size", total: boxes.length, complete: boxes.length - 1 } });
-      // Вага тари: посилку зважують, тож накладна створюється й без неї.
-      await db.update(packagingMaterials).set({ tareWeightGrams: null }).where(eq(packagingMaterials.id, boxes[0]!.id));
-      expect(find(await loadChecked(requestCtx(env)), "packaging.boxes")).toMatchObject({ state: "optional", params: { reason: "tare", noTare: 1 } });
+      // Правила «яка коробка для якого замовлення»: без основного — обирати вручну; Mystery Box — лише коли він продається.
+      await setRules({ bar: "" });
+      expect(find(await loadChecked(requestCtx(env)), "packaging.boxes")).toMatchObject({ state: "optional", params: { reason: "rule" } });
+      await setRules({ bar: boxes[0]!.code });
+      const [mystery] = await db.insert(products).values({ title: "ONE TUNNE — Winter Mystery Box Plus", status: "ACTIVE" }).returning();
+      expect(find(await loadChecked(requestCtx(env)), "packaging.boxes")).toMatchObject({ state: "optional", params: { reason: "mystery" } });
+      await db.delete(products).where(eq(products.id, mystery!.id));
       // Жодної коробки з розмірами — у накладну нема чого записати.
       await db.update(packagingMaterials).set({ innerHeightMm: null }).where(inArray(packagingMaterials.id, boxes.map((b) => b.id)));
       expect(find(await loadChecked(requestCtx(env)), "packaging.boxes")).toMatchObject({ state: "todo", params: { complete: 0 } });

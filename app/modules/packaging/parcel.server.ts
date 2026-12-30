@@ -14,7 +14,8 @@ import { inventoryBalances, orderChanges, packagingMaterials, stockItems, type P
 import { getDefaultWarehouse } from "~/modules/inventory/warehouse.server";
 import { loadLineItems, type OrderRow } from "~/modules/orders/repository.server";
 import { getSetting } from "~/modules/settings/settings.server";
-import { BOX_KINDS, boxInnerDims, selectBox, type Box, type BoxSelectionItem, type SelectBoxOptions, type SelectBoxResult } from "./box-selection";
+import { isReliableSelection, selectOrderBox } from "./box-rules";
+import { BOX_KINDS, boxInnerDims, type Box, type BoxSelectionItem, type SelectBoxOptions, type SelectBoxResult } from "./box-selection";
 import { parcelGoods, parcelGoodsWeightGrams, parcelWeightCheck, type ParcelBoxChoice, type ParcelBoxPlan, type ParcelWeightCheck } from "./parcel";
 
 export type LineItems = Awaited<ReturnType<typeof loadLineItems>>;
@@ -62,7 +63,7 @@ export function toBoxSelectionItems(items: LineItems): BoxSelectionItem[] {
 
 export type OrderBoxSelection = SelectBoxResult<BoxCandidate>;
 
-/** Автоматичний підбір коробки для замовлення (див. box-selection.ts). items — уже завантажені позиції (необов'язково). */
+/** Коробка для замовлення: правило власника (box-rules.ts) → автоматичний підбір (box-selection.ts). items — уже завантажені позиції (необов'язково). */
 export async function selectBoxForOrder(
   db: DbOrTx,
   orderId: string,
@@ -71,8 +72,8 @@ export async function selectBoxForOrder(
   const items = opts.items ?? (await loadLineItems(db, orderId));
   const boxes = await loadBoxCandidates(db);
   // Заповнення коробки — налаштування власника (Склад → «Заповнення коробки», %), якщо не передано явно.
-  const fillFactor = opts.fillFactor ?? (await getSetting(db, "warehouse")).boxFillPercent / 100;
-  return selectBox(toBoxSelectionItems(items), boxes, { fillFactor, preferInStock: opts.preferInStock });
+  const { boxFillPercent, boxRules } = await getSetting(db, "warehouse");
+  return selectOrderBox(items, boxes, boxRules, { fillFactor: opts.fillFactor ?? boxFillPercent / 100, preferInStock: opts.preferInStock });
 }
 
 function toChoice(
@@ -97,7 +98,8 @@ function toChoice(
  *    використано) → manual_box: завжди (від коробки — тара, код, id; габарити — її внутрішні, ручні габарити посилки
  *    або, якщо немає ні тих, ні інших, — типової упаковки: chooseParcelPackage). Іншу коробку не підставляємо;
  * 2. ручні габарити посилки (усі три) без вибраної коробки → підбір не потрібен (box = null, тара — типової упаковки);
- * 3. автоматичний підбір → auto_box лише при reason = "fits" (усі товари мають габарити й вагу перевірено);
+ * 3. автоматичний підбір → auto_box лише при reason = "rule" (правило власника для складу замовлення, box-rules.ts) або
+ *    "fits" (усі товари мають габарити й вагу перевірено);
  *    неточний підбір (лише за вагою / частина без габаритів) або невдалий → null (типова упаковка), причина — у autoReason.
  */
 export async function planParcelBox(
@@ -114,7 +116,7 @@ export async function planParcelBox(
   }
   if (manualDims) return { box: null, autoReason: null };
   const selection = await selectBoxForOrder(db, order.id, { items });
-  if (selection.box && selection.reason === "fits") {
+  if (selection.box && isReliableSelection(selection.reason)) {
     return { box: toChoice("auto_box", selection.box), autoReason: selection.reason };
   }
   return { box: null, autoReason: selection.reason };

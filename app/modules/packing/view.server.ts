@@ -16,11 +16,13 @@ import { isOrderFulfilledInShopify, isShipped, type OrderStatus } from "~/domain
 import { can, requirePermission } from "~/domain/permissions";
 import { effectiveLineQuantity } from "~/modules/inventory/quantities";
 import { loadLineItems, loadOrderRow } from "~/modules/orders/repository.server";
-import { boxInnerDims, selectBox, type SelectBoxFlags, type SelectBoxReason } from "~/modules/packaging/box-selection";
+import { selectOrderBox } from "~/modules/packaging/box-rules";
+import { boxInnerDims, type SelectBoxFlags, type SelectBoxReason, type SelectBoxResult } from "~/modules/packaging/box-selection";
 import { consumedMaterialsFor, materialsPlanKey, planPackingMaterials, type PackingMaterialLine } from "~/modules/packaging/consumption.server";
 import { manualWeightIgnoredOf, parcelGoodsWeightGrams, type ParcelWeightCheck } from "~/modules/packaging/parcel";
-import { loadBoxCandidates, loadParcelWeightCheck, toBoxSelectionItems, type BoxCandidate, type LineItems } from "~/modules/packaging/parcel.server";
+import { loadBoxCandidates, loadParcelWeightCheck, type BoxCandidate, type LineItems } from "~/modules/packaging/parcel.server";
 import { isReissuable } from "~/modules/shipments/reissue.server";
+import { NO_BOX_RULES, type BoxRules } from "~/modules/settings/schema";
 import { getSettings } from "~/modules/settings/settings.server";
 import { availableDocumentKinds } from "~/modules/shipments/documents.server";
 import { findActiveShipment } from "~/modules/shipments/waybill.server";
@@ -237,10 +239,10 @@ export function packingSuggestion(
   items: LineItems,
   candidates: readonly BoxCandidate[],
   waybill: { parcel: ParcelMeasure; boxMaterialId: string | null } | null,
+  rules: BoxRules = NO_BOX_RULES,
 ): PackingSuggestion {
-  const goods = toBoxSelectionItems(items);
-  const selection = selectBox(goods, candidates);
-  const pick = (r: ReturnType<typeof selectBox<BoxCandidate>>, source: PackingSuggestion["source"], differs: boolean): PackingSuggestion => ({
+  const selection = selectOrderBox(items, candidates, rules);
+  const pick = (r: SelectBoxResult<BoxCandidate>, source: PackingSuggestion["source"], differs: boolean): PackingSuggestion => ({
     boxId: r.box?.id ?? null,
     code: r.box?.code ?? null,
     name: r.box?.name ?? null,
@@ -255,7 +257,7 @@ export function packingSuggestion(
     return { boxId: fromWaybill.id, code: fromWaybill.code, name: fromWaybill.name, reason: selection.reason, flags: selection.flags, source: "waybill", differsFromWaybill: false };
   }
   if (!selection.box || dimsConsistentWithWaybill(waybill.parcel, boxInnerDims(selection.box))) return pick(selection, "selection", false);
-  const within = selectBox(goods, candidates.filter((c) => dimsConsistentWithWaybill(waybill.parcel, boxInnerDims(c))));
+  const within = selectOrderBox(items, candidates.filter((c) => dimsConsistentWithWaybill(waybill.parcel, boxInnerDims(c))), rules);
   if (within.box) return pick(within, "waybill_fit", false);
   return pick(selection, "selection", true);
 }
@@ -341,6 +343,7 @@ export async function loadPackingScreen(ctx: Pick<ServiceContext, "db" | "carrie
     createdWaybill
       ? { parcel: waybillParcel(createdWaybill), boxMaterialId: typeof snapshot?.parcelBoxMaterialId === "string" ? snapshot.parcelBoxMaterialId.toLowerCase() : null }
       : null,
+    settings.warehouse.boxRules,
   );
 
   // Розрахункова вага: товари (ті самі позиції, що й у накладній) + тара коробки (або типової упаковки).

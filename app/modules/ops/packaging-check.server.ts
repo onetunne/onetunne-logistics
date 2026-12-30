@@ -12,6 +12,8 @@ import { matchWaybillsToOrders, waybillRef } from "~/modules/carrier-review/wayb
 import { loadLineItemsByOrder } from "~/modules/bulk-operations/candidates.server";
 import { parcelGoods, parcelGoodsWeightGrams } from "~/modules/packaging/parcel";
 import { effectiveVariant } from "~/modules/products/customs-overrides";
+import { getSetting } from "~/modules/settings/settings.server";
+import { loadShopifyProductFields } from "~/modules/shopify-sync/product-fields.server";
 import type { RequestContext } from "~/server/types";
 
 const DAY_MS = 86_400_000;
@@ -19,6 +21,7 @@ const DAY_MS = 86_400_000;
 /** Каталог, коробки, шаблони й склад замовлень за період. */
 export async function packagingCatalog(ctx: RequestContext, input: { days: number }) {
   const since = new Date(ctx.now().getTime() - input.days * DAY_MS);
+  const fields = await loadShopifyProductFields(ctx.db);
   const [goods, variants, inCollections, boxes, templates, lines, byProduct, byCollection, sold] = [
     await ctx.db.select().from(products).orderBy(asc(products.title)),
     await ctx.db.select().from(productVariants),
@@ -43,6 +46,9 @@ export async function packagingCatalog(ctx: RequestContext, input: { days: numbe
     combos.set(key, (combos.get(key) ?? 0) + 1);
   }
   return {
+    boxRules: (await getSetting(ctx.db, "warehouse")).boxRules,
+    // Поля товарів, які магазин заповнює в Shopify: лише назви й кількості.
+    shopifyFields: fields?.fields.map((f) => ({ ...f })) ?? null,
     products: goods.map((p) => ({
       title: p.title,
       handle: p.handle,

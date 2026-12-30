@@ -98,7 +98,8 @@ describe("substituteDataProblems (pure)", () => {
     // Зважена посилка вже містить справжню вагу упаковки — шаблонні лише габарити.
     expect(substituteDataProblems({ ...real, parcelSource: "default_package", parcelTareSource: "template", parcelWeightSource: "manual" })).toEqual(["parcel_template"]);
     expect(substituteDataProblems({ ...real, parcelSource: "manual_box_default_dims" })).toEqual(["parcel_box_without_dimensions"]);
-    expect(substituteDataProblems({ ...real, parcelTareSource: "box_unknown" })).toEqual(["parcel_tare_unknown"]);
+    // Вага товару в Shopify — вага запакованого товару: незаповнена вага коробки накладну не блокує.
+    expect(substituteDataProblems({ ...real, parcelTareSource: "box_unknown" })).toEqual([]);
     expect(substituteDataProblems({ ...real, parcelSource: "manual", parcelTareSource: "template", parcelWeightSource: "manual" })).toEqual([]);
     const item = real.customsItems[0]!;
     expect(substituteDataProblems({ ...real, customsItems: [{ ...item, description: "  " }] })).toEqual(["customs_description_missing"]);

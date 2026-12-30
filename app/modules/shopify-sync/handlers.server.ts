@@ -4,6 +4,7 @@ import { adminClientFor, type AdminGraphql } from "~/integrations/shopify/admin-
 import { SHOP_CURRENCY_QUERY } from "~/integrations/shopify/graphql";
 import type { JobHandlers } from "~/modules/jobs/worker.server";
 import type { ServiceContext } from "~/server/types";
+import { applyWheelieBarDescriptions } from "~/modules/products/wheelie-bar-description.server";
 import { applyWheelieBarMaterial } from "~/modules/products/wheelie-bar-material.server";
 import { runTrackingPollJob } from "~/modules/tracking/tracking.server";
 import { createInventorySyncHandlers } from "~/modules/inventory-sync/handlers.server";
@@ -82,13 +83,15 @@ async function autoOpenNewVariants(db: Db, admin: AdminGraphql, productGid: stri
 }
 
 /**
- * Матеріал «Steel» нових WHEELIE BAR (правило власника — products/wheelie-bar-material.server.ts). Збій не зриває
+ * Матеріал «Steel» і митний опис нових WHEELIE BAR (правило власника — products/wheelie-bar-material.server.ts). Збій не зриває
  * синхронізацію: наступна синхронізація товару або щоденне автоматичне заповнення спробує знову.
  */
 async function fillWheelieBarMaterial(ctx: ServiceContext) {
   try {
     const { filled } = await applyWheelieBarMaterial(ctx);
     if (filled > 0) logger.info("products.material_filled", { filled });
+    const described = await applyWheelieBarDescriptions(ctx);
+    if (described.filled > 0) logger.info("products.description_filled", described);
   } catch (e) {
     logger.warn("products.material_fill_failed", { error: e });
   }

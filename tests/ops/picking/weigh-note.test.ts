@@ -123,12 +123,13 @@ describe("when the parcel weight is needed", () => {
     expect(await answers()).toEqual([true, true]);
     await choose(known);
     expect(await answers()).toEqual([false, false]);
+    // Вага порожньої коробки не вказана: діє вага запакованого товару з Shopify.
     await choose(unknown);
-    expect(await answers()).toEqual([true, true]);
+    expect(await answers()).toEqual([false, false]);
     // Пакування вже почали — діють його коробка й вага (їх і передасть у накладну «Запаковано»).
     const withPacking = async (packing: Partial<PackingRow>) =>
       parcelWeightNeeded(db, await loadOrderRow(db, id), { parcelWeightGrams: null, parcelLengthMm: null, parcelWidthMm: null, parcelHeightMm: null, ...packing } as PackingRow, await loadLineItems(db, id));
-    expect([await withPacking({ boxMaterialId: known }), await withPacking({ boxMaterialId: unknown })]).toEqual([false, true]);
+    expect([await withPacking({ boxMaterialId: known }), await withPacking({ boxMaterialId: unknown }), await withPacking({ boxMaterialId: null })]).toEqual([false, false, true]);
     expect(await withPacking({ boxMaterialId: unknown, parcelWeightGrams: 900 })).toBe(false);
     await choose(unknown, 900);
     expect(await answers()).toEqual([false, false]);
@@ -157,7 +158,7 @@ describe("when the parcel weight is needed", () => {
 });
 
 describe("packing page", () => {
-  it("box without its own weight: the hint, the note before and after «Packed»; the note goes away when the weight is saved", async () => {
+  it("box without its own weight: only the hint; no box at all: the note before and after «Packed»; the note goes away when the weight is saved", async () => {
     const db = env.handle.db;
     const id = await env.orderId("#1007");
     await db.update(orders).set({ source: "shopify" }).where(eq(orders.id, id));
@@ -174,6 +175,12 @@ describe("packing page", () => {
       expect(html.includes(text(locale, "packing.parcel.goodsOnlyHint", { weight: `${grams} ${unit}` })), locale).toBe(true);
       expect(html.includes(text(locale, "packing.parcel.estimateHint", { weight: `${grams} ${unit}` })), locale).toBe(false);
       expect(html.includes('name="weightPrefill" value=""'), locale).toBe(true);
+      expect(html.includes(text(locale, "packing.picking.pack.weightNeeded")), locale).toBe(false);
+    }
+    expect((await loadPackingSummary(db, id)).picking.pack).toMatchObject({ weightNeeded: false });
+    await parcel(id, null, null);
+    for (const locale of ["uk", "en"] as const) {
+      const html = await render(id, locale);
       expect(html.includes(text(locale, "packing.picking.pack.weightNeeded")), locale).toBe(true);
       expect(html.includes(text(locale, "packing.parcel.weightNeeded")), locale).toBe(false); // ще не запаковано
     }
@@ -189,11 +196,11 @@ describe("packing page", () => {
 
     // Вагу запакованої посилки дозаписали тією самою формою — примітки немає, накладна отримає цю вагу.
     const screen = await load(id);
-    expect(await post(id, { intent: "parcel", version: String(screen.packing!.version), boxMaterialId: unknown, weightGrams: "415", lengthMm: "", widthMm: "", heightMm: "" })).toMatchObject({
+    expect(await post(id, { intent: "parcel", version: String(screen.packing!.version), boxMaterialId: "", weightGrams: "415", lengthMm: "", widthMm: "", heightMm: "" })).toMatchObject({
       ok: true,
       message: "packing.parcel.saved",
     });
-    expect(await loadOrderRow(db, id)).toMatchObject({ parcelWeightGrams: 415, parcelBoxMaterialId: unknown });
+    expect(await loadOrderRow(db, id)).toMatchObject({ parcelWeightGrams: 415, parcelBoxMaterialId: null });
     expect((await load(id)).picking.weightNeeded).toBe(false);
     expect((await render(id, "uk")).includes(text("uk", "packing.parcel.weightNeeded"))).toBe(false);
   });

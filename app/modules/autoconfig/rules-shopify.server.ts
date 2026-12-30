@@ -5,6 +5,7 @@
 import { ShopifyApiError } from "~/integrations/shopify/admin-client.server";
 import { ensureDefaultWarehouse } from "~/modules/inventory/warehouse.server";
 import { ensureWarehouseLocation } from "~/modules/inventory-sync/location.server";
+import { applyWheelieBarDescriptions } from "~/modules/products/wheelie-bar-description.server";
 import { applyWheelieBarMaterial } from "~/modules/products/wheelie-bar-material.server";
 import { dimensionsMappingConfigured } from "~/modules/settings/schema";
 import { loadSettings } from "~/modules/settings/settings.server";
@@ -14,11 +15,12 @@ import { saveWarehouseSettings } from "~/modules/warehouse/settings.server";
 import type { AutoRule } from "./engine.server";
 import { clearedByPerson } from "./rules-settings.server";
 
-/** Матеріал сталевих WHEELIE BAR (доручення власника 28.12.2026); усе сумнівне лишається власнику. */
+/** Матеріал і митний опис сталевих WHEELIE BAR (доручення власника 28.12 і 30.12.2026); усе сумнівне лишається власнику. */
 export const wheelieBarMaterialRule: AutoRule = async ({ svc }) => {
   const r = await applyWheelieBarMaterial(svc);
-  const params = { filled: r.filled, already: r.alreadySet, ask: r.ask.length, others: r.others.length };
-  if (r.filled > 0) return { state: "applied", params };
+  const { filled: described } = await applyWheelieBarDescriptions(svc);
+  const params = { filled: r.filled, already: r.alreadySet, ask: r.ask.length, others: r.others.length, described };
+  if (r.filled > 0 || described > 0) return { state: "applied", params };
   // Каталог ще не завантажено — спробувати згодом.
   return r.alreadySet === 0 && r.ask.length === 0 && r.others.length === 0 ? { state: "waiting", params } : { state: "done", params };
 };

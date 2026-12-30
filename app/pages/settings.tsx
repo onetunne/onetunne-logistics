@@ -53,6 +53,7 @@ import {
   type SettingsKey,
   type SettingsValue,
 } from "~/modules/settings/schema";
+import { BOX_RULE_KEYS } from "~/modules/packaging/box-rules";
 import { loadSettings, updateSetting, type UpdateSettingResult } from "~/modules/settings/settings.server";
 import { monitoringSettingsView, saveMonitoringForm } from "~/modules/monitoring/settings-form.server";
 import { MonitoringSettings } from "~/components/monitoring-settings";
@@ -826,6 +827,7 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
         // Поле додано пізніше: без нього у формі (сторінку відкрито до оновлення) зберігається поточне значення.
         ...(form.has("boxFillPercent") ? { boxFillPercent: integerNumber(formString(form, "boxFillPercent")) } : {}),
         ...presentFields(form, ["shopifyPush", "externalShopifyChanges"]),
+        ...(form.has("boxRules.bar") ? { boxRules: Object.fromEntries(BOX_RULE_KEYS.map((k) => [k, formString(form, `boxRules.${k}`)])) } : {}),
         allowNegativeOnHand: form.has("allowNegativeOnHand"),
       };
       const { result, alerts } = await saveWarehouseSettings(ctx, input, version);
@@ -2746,6 +2748,11 @@ function WarehouseSection({ data, result, pending, fieldError }: SectionProps) {
   const t = useT();
   const { value, version } = data.warehouse;
   const editable = data.can.manage;
+  // Коробка правила, якої вже немає серед активних, лишається у списку: інакше збереження мовчки очистило б правило.
+  const ruleBoxes = (code: string) => {
+    const usable = data.boxes.filter((b) => b.lengthMm && b.widthMm && b.heightMm);
+    return code && !usable.some((b) => b.code === code) ? [{ code, name: code }, ...usable] : usable;
+  };
   // Демо: Shopify не підключено — передача й зміни з Shopify не діють (рухи складу — «Не надсилалося», movementOptionsFor).
   // Поля лишаються редагованими для перегляду; збережене значення й робочий текст не змінюються.
   const demo = data.mode === "demo";
@@ -2796,6 +2803,21 @@ function WarehouseSection({ data, result, pending, fieldError }: SectionProps) {
             {number("targetCoverDays", 1, 730, t("settings.warehouse.unitDays"))}
             {number("batchRounding", 1, 10000, t("settings.warehouse.unitPieces"))}
             {number("boxFillPercent", 50, 100, "%")}
+            {BOX_RULE_KEYS.map((k) => (
+              <Select
+                key={k}
+                label={t(`settings.warehouse.boxRules.${k}`)}
+                name={`boxRules.${k}`}
+                defaultValue={value.boxRules[k]}
+                options={[
+                  { value: "", label: t("settings.warehouse.boxRules.none") },
+                  ...ruleBoxes(value.boxRules[k]).map((b) => ({ value: b.code, label: b.name })),
+                ]}
+                helpText={t(`settings.warehouse.boxRules.${k}Help`)}
+                error={fieldError(`boxRules.${k}`)}
+                disabled={!editable}
+              />
+            ))}
             <Select
               label={t("settings.warehouse.shopifyPush")}
               name="shopifyPush"

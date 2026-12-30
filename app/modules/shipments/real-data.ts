@@ -5,7 +5,9 @@
  *   автоматичний підбір не дав точного результату (не в усіх товарів є габарити);
  * - parcel_box_without_dimensions — вибрана коробка без внутрішніх габаритів і без виміряних габаритів посилки
  *   (габарити були б шаблонні);
- * - parcel_tare_unknown — вагу посилки розраховано (не зважено), а вага коробки (тара) невідома або шаблонна;
+ * - parcel_tare_unknown — вагу посилки розраховано (не зважено), а тара — шаблонна (коробку не вибрано). Вибрана коробка без
+ *   заданої ваги НЕ блокує: вага товару в Shopify — вага запакованого товару (InventoryItemMeasurement: «when packaged»), і
+ *   саме її власник декларував у накладних, які Nova Post прийняла (рішення власника 30.12.2026);
  * - customs_description_missing — у митній позиції немає власного опису товару англійською;
  * - customs_material_missing — у митній позиції немає матеріалу товару (без нього Nova Post підставляє власне значення
  *   за замовчуванням — за підказкою застосунку, яким власник користувався, «cotton»; рішення власника 2026-12-19);
@@ -50,8 +52,8 @@ export function substituteDataProblems(req: RealDataInput): SubstituteDataCode[]
   const found = new Set<SubstituteDataCode>();
   if (req.parcelSource === "default_package") found.add("parcel_template");
   if (req.parcelSource === "manual_box_default_dims") found.add("parcel_box_without_dimensions");
-  // Зважена посилка вже містить справжню вагу упаковки; розрахункова — лише з відомою вагою вибраної коробки.
-  if (req.parcelWeightSource === "computed" && req.parcelTareSource !== "box") found.add("parcel_tare_unknown");
+  // Зважена посилка й товари з Shopify вже містять вагу упаковки; шаблонну тару не додаємо.
+  if (req.parcelWeightSource === "computed" && req.parcelTareSource === "template") found.add("parcel_tare_unknown");
   if (req.customsItems.some((i) => !i.description?.trim())) found.add("customs_description_missing");
   // Матеріал англійською (materialEng = material); без нього перевізник підставив би власний — не дані власника.
   if (req.customsItems.some((i) => !i.material?.trim())) found.add("customs_material_missing");

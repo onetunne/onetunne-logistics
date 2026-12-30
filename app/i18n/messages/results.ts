@@ -23,7 +23,7 @@ const messages: MessageModule = {
     "waybill.substitute.parcel_box_without_dimensions":
       "у вибраної коробки немає габаритів (вкажіть їх у «Склад → Пакувальні матеріали» або введіть габарити посилки)",
     "waybill.substitute.parcel_tare_unknown":
-      "невідома вага упаковки (зважте посилку або вкажіть вагу коробки в «Склад → Пакувальні матеріали»)",
+      "вага упаковки була б шаблонна (виберіть коробку або зважте посилку)",
     "waybill.substitute.customs_description_missing": "у товару немає митного опису англійською (Shopify або «Інше → Товари»)",
     "waybill.substitute.customs_material_missing":
       "у товару не вказано матеріал (Shopify або «Інше → Товари»); без нього Nova Post підставила б власне значення",
@@ -113,7 +113,7 @@ const messages: MessageModule = {
     "waybill.substitute.parcel_box_without_dimensions":
       "the selected box has no dimensions (set them in “Warehouse → Packaging materials” or enter the parcel dimensions)",
     "waybill.substitute.parcel_tare_unknown":
-      "the packaging weight is unknown (weigh the parcel or set the box weight in “Warehouse → Packaging materials”)",
+      "the packaging weight would be a template value (select a box or weigh the parcel)",
     "waybill.substitute.customs_description_missing": "a product has no English customs description (Shopify or “More → Products”)",
     "waybill.substitute.customs_material_missing":
       "a product has no material (Shopify or “More → Products”); without it Nova Post would substitute its own value",

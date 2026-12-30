@@ -614,7 +614,7 @@ function OrderCheckCard({ filters, check }: { filters: Filters; check: Data["che
                       <Text as="span" weight="semibold">
                         {check.box ? `${check.box.name} (${check.box.code})` : t("packaging.check.noBox")}
                       </Text>
-                      <Text as="span" variant="body-sm" tone={check.box && check.boxReason === "fits" ? "subdued" : "warning"}>
+                      <Text as="span" variant="body-sm" tone={check.box && (check.boxReason === "fits" || check.boxReason === "rule") ? "subdued" : "warning"}>
                         {t(`packaging.boxReason.${check.boxReason}`)}
                       </Text>
                       {check.boxFlags.outOfStock ? (

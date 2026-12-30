@@ -14,6 +14,7 @@
  */
 import { carrierFailure, REVIEW_OK_SHARE } from "~/modules/carrier-review/review-verdicts";
 import { and, count, desc, eq, gte, inArray, isNotNull, isNull, sql, type SQL, notInArray } from "drizzle-orm";
+import { isMysteryBox } from "~/modules/packaging/box-rules";
 import { hsRuleVariantIds } from "~/modules/products/hs-rule.server";
 import {
   auditLog,
@@ -125,7 +126,7 @@ export const READINESS_REASONS = {
   "customs.countries.info": ["none", "disabled"],
   "products.customs.info": ["none", "auto"],
   "products.hsLength.todo": ["length", "ten"],
-  "packaging.boxes.optional": ["tare", "size"],
+  "packaging.boxes.optional": ["rule", "mystery", "size"],
   "warehouse.inventory.optional": ["closed", "partial"],
   "telegram.bot.todo": ["disabled", "no_token", "not_connected"],
   "operations.backup.optional": ["never", "stale"],
@@ -332,6 +333,12 @@ async function checkShopify(ctx: RequestContext, c: Collector, pushToShopify: bo
  * (сторінка читає її один раз і передає далі); без неї (головна) кількість ваших справ та сама — від звірки залежать лише
  * «чекаємо» / «готово» й пояснення.
  */
+/** Чи продається зараз Mystery Box (для нього потрібна своя коробка — packaging/box-rules.ts). */
+async function sellsMysteryBox(db: RequestContext["db"]): Promise<boolean> {
+  const rows = await db.select({ title: products.title }).from(products).where(sql`coalesce(${products.status}, 'ACTIVE') = 'ACTIVE' and ${products.title} ilike '%mystery%'`);
+  return rows.some((r) => isMysteryBox(r.title));
+}
+
 export async function loadLaunchReadiness(ctx: RequestContext, saved: SavedWaybillReview | null = null): Promise<LaunchReadiness> {
   const db = ctx.db;
   const now = ctx.now();
@@ -595,13 +602,13 @@ export async function loadLaunchReadiness(ctx: RequestContext, saved: SavedWaybi
       complete: counted(
         sql`${packagingMaterials.innerLengthMm} is not null and ${packagingMaterials.innerWidthMm} is not null and ${packagingMaterials.innerHeightMm} is not null`,
       ),
-      noTare: counted(sql`${packagingMaterials.tareWeightGrams} is null`),
     })
     .from(packagingMaterials)
     .where(and(eq(packagingMaterials.active, true), inArray(packagingMaterials.kind, [...BOX_KINDS])));
-  const box = { total: num(boxes?.total), complete: num(boxes?.complete), noTare: num(boxes?.noTare) };
+  const box = { total: num(boxes?.total), complete: num(boxes?.complete) };
   if (box.complete === 0) c.add("packaging", "boxes", "todo", box, "warehouse/materials");
-  else if (box.noTare > 0) c.add("packaging", "boxes", "optional", { ...box, reason: "tare" }, "warehouse/materials");
+  else if (!values.warehouse.boxRules.bar) c.add("packaging", "boxes", "optional", { ...box, reason: "rule" }, "settings?tab=packaging");
+  else if (!values.warehouse.boxRules.mystery && (await sellsMysteryBox(db))) c.add("packaging", "boxes", "optional", { ...box, reason: "mystery" }, "settings?tab=packaging");
   else if (box.complete < box.total) c.add("packaging", "boxes", "optional", { ...box, reason: "size" }, "warehouse/materials");
   else c.add("packaging", "boxes", "ok", box, "warehouse/materials");
 

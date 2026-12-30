@@ -361,7 +361,25 @@ export function dimensionsMappingConfigured(m: ShopifyDimensionsMapping | null |
   return Boolean(m && m.namespace && m.lengthKey && m.widthKey && m.heightKey);
 }
 
+/** Код коробки (packaging_materials.code) або порожньо — правила немає. */
+const boxCode = z.string().trim().regex(/^([a-z0-9][a-z0-9_-]{0,39})?$/).default("");
+
+/** Яка коробка для якого замовлення (packaging/box-rules.ts). */
+export const boxRulesSchema = z.object({
+  /** 1 WHEELIE BAR, також із дрібними аксесуарами. */
+  bar: boxCode,
+  /** 2–3 WHEELIE BAR, також разом із Mystery Box. */
+  bars: boxCode,
+  /** Один Mystery Box. */
+  mystery: boxCode,
+  /** Один демпфер. */
+  damper: boxCode,
+});
+export type BoxRules = z.infer<typeof boxRulesSchema>;
+export const NO_BOX_RULES: BoxRules = { bar: "", bars: "", mystery: "", damper: "" };
+
 export const warehouseSchema = z.object({
+  boxRules: boxRulesSchema.default(NO_BOX_RULES),
   /**
    * Відсоток заповнення коробки для автоматичного підбору: сумарний об'єм товарів ≤ цього відсотка внутрішнього
    * об'єму коробки (решта — наповнювач і нещільне укладання).
@@ -587,6 +605,7 @@ export const DEFAULT_SETTINGS: AllSettings = {
   checkoutRates: { enabled: false, markupPercent: 0, markupFixed: "0.00", rounding: "none", fxRates: [], serviceName: "" },
   tracking: { enabled: true, intervalMinutes: 60, pushToShopify: true, notifyCustomer: false, trackingUrlTemplate: "" },
   warehouse: {
+    boxRules: { ...NO_BOX_RULES },
     boxFillPercent: 85,
     lowStockThreshold: 5,
     productionLeadDays: 30,

@@ -47,6 +47,7 @@ import { redact } from "~/lib/logger.server";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { loadLineItems, loadOrderRow, toValidationInput, type LineItemWithVariant, type OrderRow, type ShipmentRow } from "~/modules/orders/repository.server";
 import { validateOrderInTx } from "~/modules/orders/workflow.server";
+import { isReliableSelection } from "~/modules/packaging/box-rules";
 import { BOX_KINDS } from "~/modules/packaging/box-selection";
 import { consumeMaterialsForPacking, materialsPlanKey, planPackingMaterials, type ConsumeMaterialsResult } from "~/modules/packaging/consumption.server";
 import { manualWeightUse, minPlausibleManualWeight, parcelGoodsWeightGrams, type ParcelWeightCheck } from "~/modules/packaging/parcel";
@@ -166,8 +167,8 @@ export async function loadBox(db: DbOrTx, materialId: string): Promise<typeof pa
 
 /**
  * Коробка за замовчуванням для нового пакування — узгоджена з накладною (як planParcelBox): вибрана вручну для
- * замовлення → коробка, з якою створено накладну (знімок запиту) → автоматичний підбір ЛИШЕ з reason = "fits"
- * (усі товари мають габарити) → без коробки. Неточний підбір (лише за вагою / частина товарів без габаритів —
+ * замовлення → коробка, з якою створено накладну (знімок запиту) → автоматичний підбір ЛИШЕ з reason = "rule"
+ * (правило власника) або "fits" (усі товари мають габарити) → без коробки. Неточний підбір (лише за вагою / частина товарів без габаритів —
  * звичайний випадок для Shopify, де у варіантів немає габаритів) коробку не підставляє: накладну тоді створено
  * з типовою упаковкою, а підібрана за вагою коробка лише рекомендація на екрані пакування (★). Інакше її
  * габарити одразу давали б хибне «Посилка відрізняється від накладної» і списання коробки, якої ніхто не вибирав.
@@ -183,7 +184,7 @@ export async function defaultBoxFor(
     if (id && UUID_RE.test(id) && (await loadBox(tx, id))) return id.toLowerCase();
   }
   const selection = await selectBoxForOrder(tx, order.id);
-  return selection.box && selection.reason === "fits" ? selection.box.id : null;
+  return selection.box && isReliableSelection(selection.reason) ? selection.box.id : null;
 }
 
 /**
@@ -795,7 +796,7 @@ export async function saveOrderParcel(ctx: ServiceContext, orderId: string, inpu
 }
 
 /**
- * Посилку не зважено, а без її ваги накладну потім не створять: вага коробки, яку отримає накладна, невідома («лише справжні
+ * Посилку не зважено, а без її ваги накладну потім не створять: коробки для накладної ще немає («лише справжні
  * дані», shipments/real-data.ts) або єдиний товар не має ваги (validation/products.ts). Лише підказка під час пакування до
  * накладної — вирішує createWaybill. Демо-замовлення обслуговує тестовий перевізник: вага коробки йому не потрібна.
  */
@@ -819,7 +820,7 @@ export async function parcelWeightNeeded(db: DbOrTx, order: OrderRow, packing: P
     },
     items,
   );
-  return box === null || box.tareWeightGrams === null;
+  return box === null;
 }
 
 export type ConfirmParcelWeightResult =

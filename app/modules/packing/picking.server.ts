@@ -35,10 +35,11 @@ import { redact } from "~/lib/logger.server";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { effectiveLineQuantity } from "~/modules/inventory/quantities";
 import { loadLineItems, loadOrderRow, type LineItemWithVariant, type OrderRow, type ShipmentRow } from "~/modules/orders/repository.server";
-import { selectBox, type SelectBoxReason } from "~/modules/packaging/box-selection";
+import { selectOrderBox } from "~/modules/packaging/box-rules";
+import { type SelectBoxReason } from "~/modules/packaging/box-selection";
 import { consumeMaterialsForPacking, materialsPlanKey, planPackingMaterials, type PackingMaterialLine } from "~/modules/packaging/consumption.server";
 import { resolveKitMaterials } from "~/modules/packaging/kits.server";
-import { loadBoxCandidates, selectBoxForOrder, toBoxSelectionItems } from "~/modules/packaging/parcel.server";
+import { loadBoxCandidates, selectBoxForOrder } from "~/modules/packaging/parcel.server";
 import { getSetting } from "~/modules/settings/settings.server";
 import { ACTIVE_SHIPMENT_STATUSES, findActiveShipment } from "~/modules/shipments/waybill.server";
 import { shopifyLinesPending } from "~/modules/shopify-sync/pending-lines.server";
@@ -986,14 +987,14 @@ export async function listPickingQueue(
     : new Map<string, string>();
   const needSelection = rows.some((r) => !(r.boxMaterialId && named.has(r.boxMaterialId)) && !(r.order.parcelBoxMaterialId && named.has(r.order.parcelBoxMaterialId)));
   const candidates = needSelection ? await loadBoxCandidates(db) : [];
-  const fillFactor = needSelection ? (await getSetting(db, "warehouse")).boxFillPercent / 100 : 1;
+  const { boxFillPercent, boxRules } = await getSetting(db, "warehouse");
 
   const out: PickingQueueRow[] = [];
   for (const r of rows) {
     const items = await loadLineItems(db, r.order.id);
     const picking = pickingItems(items);
     let box = (r.boxMaterialId && named.get(r.boxMaterialId)) || (r.order.parcelBoxMaterialId && named.get(r.order.parcelBoxMaterialId)) || null;
-    if (!box && candidates.length > 0) box = selectBox(toBoxSelectionItems(items), candidates, { fillFactor }).box?.name ?? null;
+    if (!box && candidates.length > 0) box = selectOrderBox(items, candidates, boxRules, { fillFactor: boxFillPercent / 100 }).box?.name ?? null;
     const shipment = r.shipmentStatus ? { status: r.shipmentStatus, waybillNumber: r.shipmentWaybill, handedOverAt: r.shipmentHandedOverAt, trackingStatus: r.shipmentTracking } : null;
     const taken = r.packingStatus === "in_progress" && Boolean(r.startedBy);
     out.push({

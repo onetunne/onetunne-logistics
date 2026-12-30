@@ -48,11 +48,18 @@ const messages: MessageModule = {
       "Перевірено правил: {countries}. Замовлень, які чекали на правило країни й перевірені повторно: {orders}.",
     "autoconfig.rule.countryRules.done": "Правила країн актуальні.",
 
-    "autoconfig.rule.wheelieBarMaterial.title": "Матеріал WHEELIE BAR",
+    "autoconfig.rule.boxRules.title": "Коробка для замовлення",
+    "autoconfig.rule.boxRules.applied": "Коробки обрано за вашими прийнятими накладними Nova Post. Заповнено правил: {filled}.",
+    "autoconfig.rule.boxRules.done": "Для звичайних замовлень коробка обирається сама.",
+    "autoconfig.rule.boxRules.waiting": "Немає коробки 44×14×7 см, у якій їздив WHEELIE BAR, — оберіть коробки в налаштуваннях складу.",
+    "autoconfig.rule.boxRules.owner": "Ви очистили правило — коробку для WHEELIE BAR обирайте вручну.",
+
+    "autoconfig.rule.wheelieBarMaterial.title": "Матеріал і опис WHEELIE BAR",
     "autoconfig.rule.wheelieBarMaterial.applied":
       "«Steel» записано для {filled, plural, one {# варіанта} few {# варіантів} many {# варіантів} other {# варіантів}} WHEELIE BAR.",
     "autoconfig.rule.wheelieBarMaterial.done": "У всіх сталевих WHEELIE BAR матеріал уже вказано.",
     "autoconfig.rule.wheelieBarMaterial.waiting": "Товари із Shopify ще не завантажено.",
+    "autoconfig.rule.wheelieBarMaterial.note.described": "Митний опис (назва товару, як у ваших прийнятих накладних) записано для варіантів: {described}.",
     "autoconfig.rule.wheelieBarMaterial.note.ask": "Назва містить WHEELIE BAR, але це може бути аксесуар — вирішіть самі: {ask}.",
     "autoconfig.rule.wheelieBarMaterial.note.others": "Інших товарів без матеріалу: {others}.",
 
@@ -120,10 +127,17 @@ const messages: MessageModule = {
     "autoconfig.rule.countryRules.applied": "Rules checked: {countries}. Orders that were waiting for a country rule and were checked again: {orders}.",
     "autoconfig.rule.countryRules.done": "The country rules are up to date.",
 
-    "autoconfig.rule.wheelieBarMaterial.title": "WHEELIE BAR material",
+    "autoconfig.rule.boxRules.title": "Box for the order",
+    "autoconfig.rule.boxRules.applied": "Boxes chosen from your accepted Nova Post waybills. Rules filled in: {filled}.",
+    "autoconfig.rule.boxRules.done": "The box for ordinary orders is chosen automatically.",
+    "autoconfig.rule.boxRules.waiting": "There is no 44×14×7 cm box that carried the WHEELIE BAR — choose the boxes in the warehouse settings.",
+    "autoconfig.rule.boxRules.owner": "You cleared the rule — choose the box for the WHEELIE BAR by hand.",
+
+    "autoconfig.rule.wheelieBarMaterial.title": "WHEELIE BAR material and description",
     "autoconfig.rule.wheelieBarMaterial.applied": "“Steel” saved for {filled, plural, one {# WHEELIE BAR variant} other {# WHEELIE BAR variants}}.",
     "autoconfig.rule.wheelieBarMaterial.done": "All steel WHEELIE BARs already have a material.",
     "autoconfig.rule.wheelieBarMaterial.waiting": "Products from Shopify are not loaded yet.",
+    "autoconfig.rule.wheelieBarMaterial.note.described": "Customs description (the product name, as in your accepted waybills) saved for variants: {described}.",
     "autoconfig.rule.wheelieBarMaterial.note.ask": "The name contains WHEELIE BAR, but it may be an accessory — please decide: {ask}.",
     "autoconfig.rule.wheelieBarMaterial.note.others": "Other products without a material: {others}.",
 

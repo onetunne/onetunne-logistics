@@ -25,6 +25,7 @@ const PARAMS: Record<AutoRuleId, AutoParams> = {
   trackingLink: {},
   currencyRates: { date: "2026-12-29" },
   countryRules: { countries: 44, orders: 9 },
+  boxRules: { filled: 3 },
   wheelieBarMaterial: { filled: 21, ask: 3, others: 5 },
   novaPostCabinet: { products: 4, sender: 1, waybills: 98 },
   customsPayer: { senderPays: 36, recipientPays: 3, unknown: 2 },

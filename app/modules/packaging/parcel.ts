@@ -24,8 +24,8 @@
  * округленням до сантиметра вгору.
  *
  * Звідки тара (tareSource): "box" — вага коробки-матеріалу задана; "box_unknown" — коробку вибрано, але її вага не
- * задана (у розрахунку — 0 г); "template" — тара типової (шаблонної) упаковки з налаштувань. Справжній перевізник не
- * отримує ні шаблонних габаритів, ні шаблонної / невідомої тари (shipments/real-data.ts).
+ * задана (у розрахунку — 0 г: вага товару в Shopify — вага запакованого товару); "template" — тара типової (шаблонної) упаковки з налаштувань. Справжній перевізник не
+ * отримує ні шаблонних габаритів, ні шаблонної тари (shipments/real-data.ts).
  */
 import { effectiveLineQuantity } from "~/modules/inventory/quantities";
 import type { BoxSelectionItem, SelectBoxReason } from "./box-selection";
@@ -123,6 +123,18 @@ export function parcelWeightItems(items: readonly ParcelLine[]): Array<{ weightG
   return parcelGoods(items).map((g) => ({ weightGrams: positive(g.weightGrams) ? g.weightGrams : 0, quantity: g.quantity }));
 }
 
+/** Коробка з внутрішніми габаритами → упаковка для перевізника (мм → см, угору); без габаритів — undefined. */
+export function boxPackage(box: Pick<ParcelBoxChoice, "code" | "innerLengthMm" | "innerWidthMm" | "innerHeightMm" | "tareWeightGrams">): PackageSpec | undefined {
+  if (!positive(box.innerLengthMm) || !positive(box.innerWidthMm) || !positive(box.innerHeightMm)) return undefined;
+  return {
+    code: box.code,
+    lengthCm: mmToCm(box.innerLengthMm),
+    widthCm: mmToCm(box.innerWidthMm),
+    heightCm: mmToCm(box.innerHeightMm),
+    tareWeightGrams: box.tareWeightGrams ?? 0,
+  };
+}
+
 export function chooseParcelPackage(
   order: ParcelOrderFields,
   defaultPkg: PackageSpec,
@@ -153,15 +165,10 @@ export function chooseParcelPackage(
       tareSource: boxTareSource(manualBox.tareWeightGrams),
     };
   }
-  if (box && positive(box.innerLengthMm) && positive(box.innerWidthMm) && positive(box.innerHeightMm)) {
+  const boxPkg = box ? boxPackage(box) : undefined;
+  if (box && boxPkg) {
     return {
-      pkg: {
-        code: box.code,
-        lengthCm: mmToCm(box.innerLengthMm),
-        widthCm: mmToCm(box.innerWidthMm),
-        heightCm: mmToCm(box.innerHeightMm),
-        tareWeightGrams: box.tareWeightGrams ?? 0,
-      },
+      pkg: boxPkg,
       source: box.source,
       boxMaterialId: box.materialId,
       tareSource: boxTareSource(box.tareWeightGrams),

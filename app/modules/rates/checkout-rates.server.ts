@@ -19,6 +19,9 @@ import { z } from "zod";
 import type { DbOrTx } from "~/db/client.server";
 import { productVariants, products } from "~/db/schema";
 import { resolveCustomsPayer } from "~/modules/customs/customs-fees.server";
+import { isReliableSelection, selectOrderBox, type BoxRuleLine } from "~/modules/packaging/box-rules";
+import { boxPackage, type PackageSpec } from "~/modules/packaging/parcel";
+import { loadBoxCandidates } from "~/modules/packaging/parcel.server";
 import { effectiveVariant } from "~/modules/products/customs-overrides";
 import { withHsRule } from "~/modules/products/hs-rule";
 import { checkoutReadiness } from "./nova-post-setup.server";
@@ -318,6 +321,8 @@ interface PipelineInput {
   destination: CarrierAddress;
   items: PipelineItem[];
   declaredValue: Money;
+  /** Коробка, з якою поїде накладна (box-rules.ts); без неї — типова упаковка з налаштувань. */
+  box?: PackageSpec;
 }
 
 type QuoteOutcome =
@@ -334,9 +339,9 @@ export function ratesCarrier(registry: CarrierRegistry): CarrierAdapter | null {
   return carrier;
 }
 
-function buildParcel(settings: AllSettings, items: PipelineItem[]): ParcelSpec {
+function buildParcel(settings: AllSettings, items: PipelineItem[], box?: PackageSpec): ParcelSpec {
   const { packaging } = settings;
-  const pkg = packaging.packages.find((p) => p.code === packaging.defaultPackageCode) ?? packaging.packages[0];
+  const pkg = box ?? packaging.packages.find((p) => p.code === packaging.defaultPackageCode) ?? packaging.packages[0];
   if (!pkg) throw new RangeError("no packages configured");
   // RangeError — від'ємна/нецілочисельна/надто велика вага.
   const w = computeParcelWeights({
@@ -408,7 +413,7 @@ async function runQuote(
 
   let parcel: ParcelSpec;
   try {
-    parcel = buildParcel(settings, input.items);
+    parcel = buildParcel(settings, input.items, input.box);
   } catch (e) {
     if (e instanceof RangeError) return { kind: "invalid_weight", carrier };
     throw e;
@@ -612,13 +617,15 @@ export async function computeCheckoutRates(deps: CheckoutRatesDeps, request: Sho
     const byGid = new Map(
       dbVariants.map((v) => {
         const e = withHsRule(effectiveVariant(v.variant), { title: v.productTitle, handle: v.handle }, country, settings.customs.wheelieBarHs);
-        return [v.variant.shopifyVariantId!, { weightGrams: e.weightGrams, hsCode: e.hsCode, weightOverridden: e.overriddenFields.includes("weightGrams") }];
+        return [v.variant.shopifyVariantId!, { weightGrams: e.weightGrams, hsCode: e.hsCode, weightOverridden: e.overriddenFields.includes("weightGrams"), goods: { ...e, productTitle: v.productTitle } }];
       }),
     );
 
     let missingWeight = 0;
     let fromDb = 0;
     const items: PipelineItem[] = [];
+    const goods: BoxRuleLine[] = [];
+    let unknownGoods = false;
     for (const item of shippable) {
       const gid = variantGid(item.variant_id);
       const stored = gid ? byGid.get(gid) : undefined;
@@ -644,6 +651,8 @@ export async function computeCheckoutRates(deps: CheckoutRatesDeps, request: Sho
         unitValue: { amount: subunitsToDecimal(BigInt(item.price ?? 0), rate.currency), currency: rate.currency },
         hsCode: stored?.hsCode ?? null,
       });
+      if (stored) goods.push({ quantity: item.quantity, variant: { ...stored.goods, weightGrams: unitGrams } });
+      else unknownGoods = true;
     }
     log.weightFromDb = fromDb;
     if (missingWeight > 0) {
@@ -679,7 +688,10 @@ export async function computeCheckoutRates(deps: CheckoutRatesDeps, request: Sho
       address2: (rate.destination.address2 ?? "").trim() || null,
     };
 
-    const outcome = await runQuote(deps, settings, { destination, items, declaredValue }, { useCache: true });
+    // Та сама коробка, що й у накладній (planParcelBox); товар, якого немає в застосунку, правило не вгадує.
+    const selected = unknownGoods ? null : selectOrderBox(goods, await loadBoxCandidates(deps.db), settings.warehouse.boxRules, { fillFactor: settings.warehouse.boxFillPercent / 100 });
+    const box = selected?.box && isReliableSelection(selected.reason) ? boxPackage(selected.box) : undefined;
+    const outcome = await runQuote(deps, settings, { destination, items, declaredValue, box }, { useCache: true });
     if (outcome.kind !== "no_rates_carrier") log.carrier = outcome.carrier.code;
     switch (outcome.kind) {
       case "no_rates_carrier":

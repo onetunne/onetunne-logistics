@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DatabaseHandle } from "~/db/client.server";
-import { products, productVariants, settings, settingsHistory } from "~/db/schema";
+import { packagingMaterials, products, productVariants, settings, settingsHistory } from "~/db/schema";
 import { ForbiddenError } from "~/domain/permissions";
 import { createCarrierRegistry } from "~/integrations/carriers/registry";
 import {
@@ -616,6 +616,20 @@ describe("computeCheckoutRates", () => {
     expect(c.calls[0]!.items).toEqual([{ hsCode: "871410", quantity: 3, unitValue: { amount: "25.00", currency: "EUR" }, weightGrams: 300 }]);
     // 300 × 3 + 70 = 970 → 1000 (крок 100 г); об'ємна 1400
     expect(c.calls[0]!.parcels[0]!.actualWeightGrams).toBe(1000);
+  });
+
+  it("the box is the one the waybill will use (box rules); an unknown product → the default package", async () => {
+    await setCheckout(ENABLED);
+    const [bar] = await handle.db.insert(products).values({ shopifyProductId: "gid://shopify/Product/78", title: "WHEELIE BAR - G2PRO" }).returning({ id: products.id });
+    await handle.db.insert(productVariants).values({ productId: bar!.id, shopifyVariantId: "gid://shopify/ProductVariant/778", title: "Black", price: "25.00", currency: "EUR", weightGrams: 1500 });
+    await handle.db.insert(packagingMaterials).values({ code: "main", name: "Main", kind: "box", innerLengthMm: 440, innerWidthMm: 140, innerHeightMm: 70 });
+    const r = await updateSetting(handle.db, OWNER, "warehouse", { ...DEFAULT_SETTINGS.warehouse, boxRules: { bar: "main", bars: "", mystery: "", damper: "" } });
+    expect(r.ok).toBe(true);
+    const c = fakeCarrier(async () => [quote()]);
+    const item = { quantity: 1, grams: 1500, price: 2500, variant_id: 778 };
+    await computeCheckoutRates(deps(c.registry), request({}, [item]));
+    await computeCheckoutRates(deps(c.registry), request({}, [item, { ...item, variant_id: 999 }]));
+    expect(c.calls.map((x) => x.parcels[0])).toMatchObject([{ packageCode: "main", lengthCm: 44, widthCm: 14, heightCm: 7, actualWeightGrams: 1500 }, { packageCode: "mailer_m" }]);
   });
 
   it("an item with no weight anywhere → empty rates and a logged reason", async () => {

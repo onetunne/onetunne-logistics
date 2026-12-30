@@ -182,10 +182,10 @@ const messages: MessageModule = {
     "readiness.products.dimensions.optional": "Немає в {count} із {total} варіантів. Для таких замовлень коробку вибираєте під час пакування.",
 
     "readiness.packaging.boxes.title": "Коробки",
-    "readiness.packaging.boxes.ok": "Активних коробок: {total}, у всіх є розміри й вага.",
+    "readiness.packaging.boxes.ok": "Активних коробок: {total}, у всіх є розміри. Для звичайних замовлень коробка обирається сама.",
     "readiness.packaging.boxes.todo": "Немає жодної коробки з внутрішніми розмірами. Додайте хоча б одну: її розміри йдуть у накладну.",
-    "readiness.packaging.boxes.optional.tare":
-      "Коробок: {total}. Вагу порожньої коробки не вказано для {noTare}. Це не заважає: зважуйте запаковану посилку, і застосунок візьме її вагу.",
+    "readiness.packaging.boxes.optional.rule": "Не вказано, у якій коробці їде 1 WHEELIE BAR, — таку коробку доведеться обирати вручну в кожному замовленні.",
+    "readiness.packaging.boxes.optional.mystery": "Не вказано коробку для Mystery Box — її доведеться обирати вручну. Для інших звичайних замовлень коробка обирається сама.",
     "readiness.packaging.boxes.optional.size": "Внутрішні розміри є в {complete} із {total} коробок. Решту застосунок сам не пропонує.",
 
     "readiness.warehouse.inventory.title": "Облік складу",
@@ -388,10 +388,10 @@ const messages: MessageModule = {
     "readiness.products.dimensions.optional": "Missing in {count} of {total} variants. For such orders you choose the box while packing.",
 
     "readiness.packaging.boxes.title": "Boxes",
-    "readiness.packaging.boxes.ok": "Active boxes: {total}, all have dimensions and weight.",
+    "readiness.packaging.boxes.ok": "Active boxes: {total}, all have dimensions. The box for ordinary orders is chosen automatically.",
     "readiness.packaging.boxes.todo": "No box has inner dimensions. Add at least one: its dimensions go into the waybill.",
-    "readiness.packaging.boxes.optional.tare":
-      "Boxes: {total}. The weight of the empty box is not set for {noTare}. That is fine: weigh the packed parcel and the app will use its weight.",
+    "readiness.packaging.boxes.optional.rule": "The box for 1 WHEELIE BAR is not set, so it has to be chosen by hand in every order.",
+    "readiness.packaging.boxes.optional.mystery": "The box for the Mystery Box is not set, so it has to be chosen by hand. For other ordinary orders the box is chosen automatically.",
     "readiness.packaging.boxes.optional.size": "{complete} of {total} boxes have inner dimensions. The app does not suggest the others by itself.",
 
     "readiness.warehouse.inventory.title": "Stock tracking",
