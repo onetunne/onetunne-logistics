@@ -129,6 +129,7 @@ export async function packagingParcels(ctx: RequestContext, input: { pages: numb
         parcels: s.parcels.map((p) => ({ mm: [p.lengthMm, p.widthMm, p.heightMm].join("×"), grams: p.weightGrams })),
         itemGrams: s.items.reduce((sum, i) => sum + (i.actualWeight ?? 0), 0),
         items: units(s),
+        hsCodes: s.items.map((i) => i.hsCode),
         services: s.services.map((x) => x.name).filter((x) => x !== null),
         order: own
           ? { number: own.number, placedAt: own.placedAt, goods: lines.map((l) => `${l.quantity}× ${l.title}`), units: parcelGoods(lines).reduce((n, g) => n + g.quantity, 0), goodsGrams: parcelGoodsWeightGrams(lines) }
