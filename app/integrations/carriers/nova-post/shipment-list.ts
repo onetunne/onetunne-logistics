@@ -211,6 +211,14 @@ function readService(v: unknown): ListedService | null {
   return { type, name: str(s.service_name, 120), payerType: str(s.payer_type, 32), paymentStatus: str(s.payment_status, 40) };
 }
 
+/** Чи передано в накладній адресу реєстрації одержувача (вимога Nova Post для DE, SK, HU, FR): лише так/ні, без самої адреси. */
+export function registrationAddressGiven(raw: unknown): { country: string | null; given: boolean } | null {
+  const recipient = obj(obj(raw)?.recipient);
+  if (!recipient) return null;
+  const address = obj(recipient.registrationAddressRecipient);
+  return { country: country(recipient.countryCode), given: address !== null && Object.values(address).some((v) => str(v, 1) !== null) };
+}
+
 /** Одна накладна списку → лише дозволені поля. Не об'єкт → null. */
 export function readListedShipment(raw: unknown): ListedShipment | null {
   const s = obj(raw);

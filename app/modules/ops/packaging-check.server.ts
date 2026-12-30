@@ -5,7 +5,8 @@
  */
 import { asc, eq, gte, inArray } from "drizzle-orm";
 import { collections, kitTemplateCollections, kitTemplateLines, kitTemplateProducts, kitTemplates, orderLineItems, orders, packagingMaterials, productCollections, productVariants, products } from "~/db/schema";
-import { isInternationalFromUkraine, type ListedShipment } from "~/integrations/carriers/nova-post/shipment-list";
+import { PRODUCT_TEXTS_PAGE_SIZE, PRODUCT_TEXTS_QUERY, type GqlPage } from "~/integrations/shopify/product-fields-graphql";
+import { isInternationalFromUkraine, registrationAddressGiven, type ListedShipment } from "~/integrations/carriers/nova-post/shipment-list";
 import { cabinetClient, readPage } from "~/modules/carrier-review/cabinet.server";
 import { loadMatchContext } from "~/modules/carrier-review/waybill-match.server";
 import { matchWaybillsToOrders, waybillRef } from "~/modules/carrier-review/waybill-order-match";
@@ -80,8 +81,32 @@ export async function productFieldValues(ctx: RequestContext) {
   const [fields, shop] = [await loadShopifyProductFields(ctx.db), await boundShop(ctx.db)];
   if (!fields || !shop) return { found: false };
   const goods = await ctx.db.select({ gid: products.shopifyProductId, title: products.title }).from(products);
-  const rows = await readCustomsFieldValues(await adminClientFor(shop), fields.fields);
-  return { found: true, products: rows.map((r) => ({ title: goods.find((g) => g.gid === r.productId)?.title ?? null, values: r.values })) };
+  const admin = await adminClientFor(shop);
+  const rows = await readCustomsFieldValues(admin, fields.fields);
+  const texts: Array<{ title: string; status: string; text: string }> = [];
+  for (let after: string | null = null, page = 0; page < 10; page++) {
+    const { products: list }: { products: GqlPage<{ title: string; status: string; descriptionHtml: string }> } = await admin(PRODUCT_TEXTS_QUERY, { first: PRODUCT_TEXTS_PAGE_SIZE, after });
+    texts.push(...list.nodes.map((n) => ({ title: n.title, status: n.status, text: n.descriptionHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 3000) })));
+    if (!list.pageInfo.hasNextPage || !list.pageInfo.endCursor) break;
+    after = list.pageInfo.endCursor;
+  }
+  return { found: true, texts, products: rows.map((r) => ({ title: goods.find((g) => g.gid === r.productId)?.title ?? null, values: r.values })) };
+}
+
+/** У скількох накладних кабінету (за країнами) передано адресу реєстрації одержувача: лише кількості. */
+export async function registrationUse(ctx: RequestContext, input: { pages: number }) {
+  const client = cabinetClient(ctx);
+  if (!client) return { found: false };
+  const countries: Record<string, { given: number; absent: number }> = {};
+  for (let page = 1; page <= input.pages; page++) {
+    const res = await client.request<{ items?: unknown[] }>("GET", "/shipments", undefined, { query: { limit: "100", page: String(page) } });
+    if (res.status !== 200 || !Array.isArray(res.body?.items)) return { found: false, page, status: res.status };
+    for (const raw of res.body.items) {
+      const r = registrationAddressGiven(raw);
+      if (r?.country) (countries[r.country] ??= { given: 0, absent: 0 })[r.given ? "given" : "absent"] += 1;
+    }
+  }
+  return { found: true, countries };
 }
 
 const units = (s: ListedShipment) => s.items.map((i) => `${i.amount ?? "?"}× ${i.nameEng ?? i.name ?? "?"}`);
@@ -130,6 +155,7 @@ export async function packagingParcels(ctx: RequestContext, input: { pages: numb
         itemGrams: s.items.reduce((sum, i) => sum + (i.actualWeight ?? 0), 0),
         items: units(s),
         hsCodes: s.items.map((i) => i.hsCode),
+        materials: s.items.map((i) => i.materialEng),
         services: s.services.map((x) => x.name).filter((x) => x !== null),
         order: own
           ? { number: own.number, placedAt: own.placedAt, goods: lines.map((l) => `${l.quantity}× ${l.title}`), units: parcelGoods(lines).reduce((n, g) => n + g.quantity, 0), goodsGrams: parcelGoodsWeightGrams(lines) }

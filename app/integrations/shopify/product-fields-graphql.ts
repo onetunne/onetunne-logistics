@@ -60,6 +60,16 @@ export const ACTIVE_PRODUCT_METAFIELDS_QUERY = `#graphql
     }
   }`;
 
+export const PRODUCT_TEXTS_PAGE_SIZE = 50;
+/** Описи товарів (наповнення й матеріали) — лише для перевірки даних (/ops/check). */
+export const PRODUCT_TEXTS_QUERY = `#graphql
+  query OtProductTexts($first: Int!, $after: String) {
+    products(first: $first, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { title status descriptionHtml }
+    }
+  }`;
+
 export const ACTIVE_VARIANT_METAFIELDS_QUERY = `#graphql
   query OtActiveVariantMetafields($first: Int!, $after: String, $metafields: Int!) {
     owners: productVariants(first: $first, after: $after, query: "product_status:ACTIVE") {
