@@ -87,12 +87,7 @@ describe("what the carrier will reject — in plain words", () => {
         "Email: Nova Post does not accept an international waybill without it. Ask the customer for an email address and add it to the order.",
       ],
     ]);
-    expect(texts({ to: { address2: "12" } })).toEqual([
-      [
-        "Адреса (рядок 2): повторює номер будинку. Якщо це квартира, напишіть «Flat 5», якщо ні — очистьте рядок.",
-        "Address line 2: repeats the house number. If it is the flat, write “Flat 5”; if not, clear the line.",
-      ],
-    ]);
+    expect(texts({ to: { address2: "12" } })).toEqual([]);
     expect(texts({ to: { unit: "Flat 3", address2: "x".repeat(95) } })).toEqual([
       [
         "Адреса (рядок 2): разом із квартирою з першого рядка задовго (103, можна до 100 знаків). Скоротіть другий рядок.",

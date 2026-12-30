@@ -464,16 +464,14 @@ describe("POST /shipments validation (never truncates personal data)", () => {
     expect(note(null)).toBeUndefined();
   });
 
-  it("address line 2 = the building number: could be the flat, so a person decides — not dropped silently", () => {
+  it("address line 2 = the building number: could be the flat, so the courier gets it with a label — not dropped silently", () => {
     const req = sampleRequest();
     req.recipient = { ...req.recipient, address: { ...req.recipient.address, address2: " 5 " } };
-    const err = rejection(() => buildCreateShipmentBody(req, SETTINGS));
-    expect(err.details.map((d) => [d.carrierCode, d.field])).toEqual([["recipient.addressParts.note", "shipping.address2"]]);
-    expect(err.details[0]!.message).toContain('write it as "Flat 5"');
-    // Відправник без відділення — те саме в налаштуваннях відправника.
+    expect(buildCreateShipmentBody(req, SETTINGS).recipient.addressParts).toMatchObject({ building: "5", note: "Address line 2: 5" });
+    // Відправник без відділення — те саме.
     const sender = sampleRequest();
     sender.sender = { ...sender.sender, branchCode: null, address: { ...sender.sender.address, street: "Test street", building: "1", address2: "1" } };
-    expect(rejection(() => buildCreateShipmentBody(sender, SETTINGS)).details.map((d) => d.carrierCode)).toEqual(["sender.addressParts.note"]);
+    expect(buildCreateShipmentBody(sender, SETTINGS).sender.addressParts!.note).toBe("Address line 2: 1");
   });
 
   describe("the flat written in address line 1 (CarrierAddress.unit)", () => {

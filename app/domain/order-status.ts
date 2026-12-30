@@ -107,6 +107,12 @@ export function isFulfilledInShopify(fulfillmentStatus: string | null | undefine
   return fulfillmentStatus === "partially_fulfilled" && shippableFulfilled !== false;
 }
 
+/**
+ * Shopify: «The order has no items to be fulfilled» (FULFILLMENT_NOT_REQUIRED) — усі товари повернуто чи знято із замовлення.
+ * Накладна не потрібна, тож і зауважень до даних немає; статус застосунку не змінюється (товар у замовлення можуть повернути).
+ */
+export const nothingToShip = (order: { fulfillmentStatus: string | null }): boolean => order.fulfillmentStatus === "fulfillment_not_required";
+
 /** Те саме за рядком замовлення (orders.fulfillment_status + orders.shopify_shippable_fulfilled). */
 export function isOrderFulfilledInShopify(order: { fulfillmentStatus: string | null; shopifyShippableFulfilled: boolean | null }): boolean {
   return isFulfilledInShopify(order.fulfillmentStatus, order.shopifyShippableFulfilled);

@@ -22,6 +22,7 @@ async function render(locale: "uk" | "en", view: AutoConfigView, canManage = tru
 const AT = "2026-12-28T10:00:00.000Z";
 /** Параметри, які справді повертають правила (rules-*.server.ts). */
 const PARAMS: Record<AutoRuleId, AutoParams> = {
+  ownerAnswers: { filled: 5, variants: 65 },
   trackingLink: {},
   currencyRates: { date: "2026-12-29" },
   countryRules: { countries: 44, orders: 9 },

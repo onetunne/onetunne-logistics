@@ -427,13 +427,14 @@ describe("address lines", () => {
       { address1: "Musterstraße Whg 3" },
       { address1: "Haus 5, Musterstraße" },
       { address1: "Musterstraße Whg, № 12" },
-      // Число лише в другому рядку: номера будинку для перевізника немає.
       { address1: "Musterstraße", address2: "Wohnung 3" },
-      { address1: "Musterstraße", address2: "12" },
+      { address1: "Hinterhaus", address2: "12" },
     ]) {
       const r = run(over);
       expect({ over, issues: r.issues, blocking: r.blocking }).toEqual({ over, issues: [unclear], blocking: false });
     }
+    // Вулицю й номер розписано на два рядки — читаються разом.
+    expect(run({ address1: "Musterstraße", address2: "12" }).issues).toEqual([]);
     // Після виправлення попередження немає; квартира, поверх, назва будинку — не сумнів.
     for (const address1 of ["Musterstraße 12, Whg 3", "Musterstraße 12, 3. OG links", "Whg. 3, Musterstraße 12", "Musterstraße \u206012", "Am Haus, № 12"]) {
       expect({ address1, issues: run({ address1 }).issues }).toEqual({ address1, issues: [] });

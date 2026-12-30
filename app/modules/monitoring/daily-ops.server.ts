@@ -45,7 +45,7 @@ export async function buildDailyOpsReport(db: DbOrTx, day: string, now: Date): P
       select
         (select count(*) from ${orders} o where o.status in ${list(PRE_HANDOVER_ORDER_STATUSES)}
           and lower(o.financial_status) not in ('refunded', 'voided')
-          and not (coalesce(o.fulfillment_status, '') = 'fulfilled' or (coalesce(o.fulfillment_status, '') = 'partially_fulfilled' and coalesce(o.shopify_shippable_fulfilled, true)))
+          and not (coalesce(o.fulfillment_status, '') in ('fulfilled', 'fulfillment_not_required') or (coalesce(o.fulfillment_status, '') = 'partially_fulfilled' and coalesce(o.shopify_shippable_fulfilled, true)))
           and not exists (select 1 from ${shipments} s where s.order_id = o.id and s.status in ('creating', 'created', 'unknown'))) as no_waybill,
         (select count(*) from ${shipments} s join ${orders} o on o.id = s.order_id where s.status = 'created' and s.handed_over_at is null
           and o.status in ${list(PRE_HANDOVER_ORDER_STATUSES)}) as not_handed_over,

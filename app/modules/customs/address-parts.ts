@@ -533,3 +533,38 @@ export function splitStreetAndBuilding(address1: string | null | undefined, coun
   };
   return attempt(at) ?? (labelled < at ? attempt(labelled) : null) ?? (folded.startsWith("#") ? attempt(0) : null);
 }
+
+/** Лише номер будинку: «12», «12A», «12 b». */
+const BARE_NUMBER = /^\d{1,5}\s?\p{L}?$/u;
+const NUMBER_AND_GENERIC = new RegExp(`^\\d{1,5}\\s?\\p{L}?[\\s,]+(?:${GENERIC})\\.?$`, "iu");
+/** Квартира, корпус чи назва будинку — не вулиця: число поруч може бути номером квартири. */
+const NOT_A_STREET = new RegExp(`(?<!\\p{L})(?:${UNIT}|${FLOOR}|${BLOCK}|${PLACE}|c\\/o)(?!\\p{L})`, "iu");
+
+/**
+ * Рядок 1 → вулиця й номер; якщо його самого не досить, а покупець лише розніс їх по двох рядках («12» + «High Street»,
+ * «Storgade» + «12», «5 rue» + «du Moulin»), рядки читаються разом. usesLine2 — рядок 2 уже в адресі, у примітку він не
+ * потрібен. Усе інше (у другому рядку і слова, і числа; квартира; назва будинку) — як і раніше, null: вирішує людина.
+ */
+export function splitAddressLines(
+  address1: string | null | undefined,
+  address2: string | null | undefined,
+  countryCode?: string | null,
+): (StreetParts & { usesLine2: boolean }) | null {
+  const alone = splitStreetAndBuilding(address1, countryCode);
+  if (alone) return { ...alone, usesLine2: false };
+  const country = (countryCode ?? "").trim().toUpperCase();
+  const [one, two] = [clean(address1 ?? ""), clean(address2 ?? "")];
+  if (!one || !two) return null;
+  const numberFirst = NUMBER_FIRST.has(country);
+  const isStreet = (line: string) => !/\d/.test(line) && /\p{L}{3}/u.test(line) && !NOT_A_STREET.test(fold(line));
+  let joined: string;
+  let number: string;
+  if (BARE_NUMBER.test(one) && isStreet(two)) [number, joined] = [one, numberFirst ? `${one} ${two}` : `${two} ${one}`];
+  // «Oak House» + «12» у країнах «номер вулиця» — радше квартира: приймаємо лише справжню вулицю.
+  else if (BARE_NUMBER.test(two) && isStreet(one) && (!numberFirst || STREET_WORD.test(fold(one)))) [number, joined] = [two, numberFirst ? `${two} ${one}` : `${one} ${two}`];
+  else if (numberFirst && NUMBER_AND_GENERIC.test(fold(one)) && isStreet(two)) [number, joined] = [/^\d+\s?\p{L}?(?=[\s,])/u.exec(one)?.[0] ?? "", `${one} ${two}`];
+  else return null;
+  const parts = splitStreetAndBuilding(joined, countryCode);
+  const same = (v: string) => v.replace(/\s/g, "").toLowerCase();
+  return parts && !parts.unit && same(parts.building) === same(number) ? { ...parts, usesLine2: true } : null;
+}

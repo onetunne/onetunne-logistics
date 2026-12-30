@@ -119,8 +119,8 @@ export const testCarrierSchema = z.object({
 const waybillHsCode = z.string().regex(/^\d{8,10}$/);
 
 /**
- * HS-код WHEELIE BAR за країною одержувача (products/hs-rule.ts). Початкові коди — рішення власника 29.12.2026: США —
- * 9503009900, решта країн — 8714999000. Власник підтвердив їх 30.12.2026.
+ * HS-код WHEELIE BAR за країною одержувача (products/hs-rule.ts). Початкові коди — рішення власника 30.12.2026,
+ * за прийнятими накладними й полями Shopify: США — 8714999000, решта країн — 9503009900.
  */
 export const wheelieBarHsSchema = z.object({
   defaultCode: z.union([z.literal(""), waybillHsCode]),
@@ -131,8 +131,8 @@ export const wheelieBarHsSchema = z.object({
 });
 export type WheelieBarHs = z.infer<typeof wheelieBarHsSchema>;
 export const DEFAULT_WHEELIE_BAR_HS: WheelieBarHs = {
-  defaultCode: "8714999000",
-  countries: [{ country: "US", hsCode: "9503009900" }],
+  defaultCode: "9503009900",
+  countries: [{ country: "US", hsCode: "8714999000" }],
 };
 
 /** Митні дані за замовчуванням для комерційного інвойсу. */
@@ -370,13 +370,15 @@ export const boxRulesSchema = z.object({
   bar: boxCode,
   /** 2–3 WHEELIE BAR, також разом із Mystery Box. */
   bars: boxCode,
-  /** Один Mystery Box. */
-  mystery: boxCode,
+  /** Один Mystery Box: у кожного набору своя коробка. */
+  mysteryBasic: boxCode,
+  mysteryPlus: boxCode,
+  mysteryPremium: boxCode,
   /** Один демпфер. */
   damper: boxCode,
 });
 export type BoxRules = z.infer<typeof boxRulesSchema>;
-export const NO_BOX_RULES: BoxRules = { bar: "", bars: "", mystery: "", damper: "" };
+export const NO_BOX_RULES: BoxRules = { bar: "", bars: "", mysteryBasic: "", mysteryPlus: "", mysteryPremium: "", damper: "" };
 
 export const warehouseSchema = z.object({
   boxRules: boxRulesSchema.default(NO_BOX_RULES),

@@ -39,12 +39,12 @@ export async function saveHsRule(
   const before = [current.wheelieBarHs, parsed.data] as const;
   const saved = await updateSetting(ctx.db, ctx.actor, "customs", { ...current, wheelieBarHs: parsed.data }, version);
   if (!saved.ok) return { ok: false, error: "error.validation", fieldErrors: saved.fieldErrors };
-  if (hsRuleFingerprint(before[0]) !== hsRuleFingerprint(before[1])) await revalidateOrders(ctx, before);
+  if (hsRuleFingerprint(before[0]) !== hsRuleFingerprint(before[1])) await revalidateHsOrders(ctx, before);
   return { ok: true, message: "settings.hsRule.saved" };
 }
 
 /** Уже перевірені відкриті замовлення з WHEELIE BAR перевіряються з новими кодами (накладні не створюються). */
-async function revalidateOrders(ctx: ServiceContext, rules: readonly WheelieBarHs[]): Promise<void> {
+export async function revalidateHsOrders(ctx: ServiceContext, rules: readonly WheelieBarHs[]): Promise<void> {
   const variants = new Set<string>();
   for (const rule of rules) for (const id of await hsRuleVariantIds(ctx.db, rule)) variants.add(id);
   if (variants.size === 0) return;

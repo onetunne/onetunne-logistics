@@ -38,7 +38,7 @@ import { validateOrder } from "~/modules/validation";
 import { buildCommercialInvoice, toCustomsDeclaration, toCustomsItems } from "~/modules/customs/invoice";
 import { resolveCustomsPayer } from "~/modules/customs/customs-fees.server";
 import { effectiveLineQuantity } from "~/modules/inventory/quantities";
-import { splitStreetAndBuilding } from "~/modules/customs/address-parts";
+import { splitAddressLines } from "~/modules/customs/address-parts";
 import { syncOrderReservations } from "~/modules/inventory/reservations.server";
 import type { SelectBoxReason } from "~/modules/packaging/box-selection";
 import {
@@ -62,9 +62,10 @@ import {
 } from "~/modules/shipments/external-waybills.server";
 import { requiresRealData, substituteDataParams, substituteDataProblems } from "~/modules/shipments/real-data";
 
-function streetParts(address1: string | null | undefined, countryCode: string | null | undefined): Pick<CarrierAddress, "street" | "building" | "unit"> {
-  const parts = splitStreetAndBuilding(address1, countryCode);
-  return { street: parts?.street ?? null, building: parts?.building ?? null, unit: parts?.unit ?? null };
+/** address2 — лише те, чого ще немає у вулиці й номері (покупець міг розписати їх на два рядки). */
+function streetParts(address1: string | null, address2: string | null, countryCode: string | null): Pick<CarrierAddress, "address2" | "street" | "building" | "unit"> {
+  const parts = splitAddressLines(address1, address2, countryCode);
+  return { address2: parts?.usesLine2 ? null : address2, street: parts?.street ?? null, building: parts?.building ?? null, unit: parts?.unit ?? null };
 }
 import { largerMoney, type CustomsPayerDecision } from "~/integrations/carriers/nova-post/customs-fees";
 import { NOVA_POST_CODE } from "~/integrations/carriers/nova-post/mapping";
@@ -318,8 +319,7 @@ export function buildShipmentRequest(
         postalCode: s.postalCode || null,
         province: null,
         address1: s.address1,
-        address2: s.address2 || null,
-        ...streetParts(s.address1, s.countryCode),
+        ...streetParts(s.address1, s.address2 || null, s.countryCode),
       },
       // Відділення з довідника перевізника (id) має перевагу над текстовим полем (номер у форматі перевізника).
       branchId: s.senderDivision?.id ?? null,
@@ -339,8 +339,7 @@ export function buildShipmentRequest(
         postalCode: order.shipPostalCode,
         province: order.shipProvince,
         address1: order.shipAddress1 ?? "",
-        address2: order.shipAddress2,
-        ...streetParts(order.shipAddress1, order.shipCountryCode),
+        ...streetParts(order.shipAddress1, order.shipAddress2, order.shipCountryCode),
       },
       // Лише з явного рішення власника (налаштування «Митні документи»); інакше адаптер відмовить для DE/SK/HU/FR.
       registrationAddress:
@@ -351,8 +350,7 @@ export function buildShipmentRequest(
               postalCode: order.shipPostalCode,
               province: order.shipProvince,
               address1: order.shipAddress1 ?? "",
-              address2: order.shipAddress2,
-              ...streetParts(order.shipAddress1, order.shipCountryCode),
+              ...streetParts(order.shipAddress1, order.shipAddress2, order.shipCountryCode),
             }
           : null,
     },

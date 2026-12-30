@@ -144,6 +144,10 @@ export function boxInnerDims(box: Pick<Box, "innerLengthMm" | "innerWidthMm" | "
   return isPositiveInt(l) && isPositiveInt(w) && isPositiveInt(h) ? sortedDims(l, w, h) : null;
 }
 
+/** Коробка (не конверт) саме з такими внутрішніми габаритами; кілька — перша за кодом. */
+export const boxOfSize = <B extends Box>(boxes: readonly B[], size: readonly [number, number, number]): B | undefined =>
+  [...boxes].sort((a, b) => (a.code < b.code ? -1 : 1)).find((b) => b.kind === "box" && boxInnerDims(b)?.join() === sortedDims(...size).join());
+
 /** Коробка може брати участь в автоматичному підборі. */
 export function isSelectableBox(box: Box): boolean {
   if (!box.active || !BOX_KINDS.includes(box.kind)) return false;

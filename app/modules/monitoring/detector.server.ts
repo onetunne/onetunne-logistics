@@ -233,7 +233,7 @@ async function collectNoWaybill(tx: DbOrTx, s: MonitoringSettings, now: Date, de
         inArray(orders.status, [...PRE_HANDOVER_ORDER_STATUSES]),
         sql`${since} <= ${ts(new Date(now.getTime() - min))}`,
         sql`lower(${orders.financialStatus}) not in ('refunded', 'voided')`,
-        sql`not (coalesce(${orders.fulfillmentStatus}, '') = 'fulfilled' or (coalesce(${orders.fulfillmentStatus}, '') = 'partially_fulfilled' and coalesce(${orders.shopifyShippableFulfilled}, true)))`,
+        sql`not (coalesce(${orders.fulfillmentStatus}, '') in ('fulfilled', 'fulfillment_not_required') or (coalesce(${orders.fulfillmentStatus}, '') = 'partially_fulfilled' and coalesce(${orders.shopifyShippableFulfilled}, true)))`,
         sql`not exists (select 1 from ${shipments} s where s.order_id = ${orders.id} and s.status in ${list(ACTIVE_SHIPMENT)})`,
       ),
     )

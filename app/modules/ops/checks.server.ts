@@ -13,12 +13,14 @@ import { cabinetClient, readPage } from "~/modules/carrier-review/cabinet.server
 import { loadSavedReview } from "~/modules/carrier-review/review-state.server";
 import { loadCustomsFees } from "~/modules/customs/customs-fees.server";
 import { loadLaunchReadiness } from "~/modules/launch-readiness/readiness.server";
-import { loadLineItems, type LineItemWithVariant } from "~/modules/orders/repository.server";
+import { loadCountryRules, loadLineItems, toValidationInput, type LineItemWithVariant } from "~/modules/orders/repository.server";
+import { validationOptions } from "~/modules/orders/workflow.server";
 import { redactKnownValues, redactText } from "~/modules/privacy/redact";
 import { getSettings } from "~/modules/settings/settings.server";
 import { substituteDataProblems } from "~/modules/shipments/real-data";
 import { preflightWaybill, quoteRequest, quoteWaybill } from "~/modules/shipments/preflight.server";
 import { ACTIVE_SHIPMENT_STATUSES, dryRunShipmentRequest } from "~/modules/shipments/waybill.server";
+import { validateOrder } from "~/modules/validation";
 import type { RequestContext } from "~/server/types";
 import { packagingCatalog, packagingParcels, productFieldValues, registrationUse } from "./packaging-check.server";
 
@@ -186,7 +188,7 @@ async function candidates(ctx: RequestContext, input: Extract<OpsInput, { check:
         gte(orders.placedAt, new Date(ctx.now().getTime() - input.days * DAY_MS)),
         eq(orders.shopifyTest, false),
         isNull(orders.cancelledAt),
-        or(isNull(orders.fulfillmentStatus), notInArray(orders.fulfillmentStatus, ["fulfilled", "FULFILLED"])),
+        or(isNull(orders.fulfillmentStatus), notInArray(orders.fulfillmentStatus, ["fulfilled", "fulfillment_not_required"])),
         notInArray(orders.id, busy),
       ),
     )
@@ -260,6 +262,8 @@ async function orderCheck(ctx: RequestContext, input: Extract<OpsInput, { check:
   const safe = masker(order);
   const open = await ctx.db.select({ code: issues.code, field: issues.field, severity: issues.severity }).from(issues).where(and(eq(issues.orderId, order.id), eq(issues.status, "open")));
   const p = await preflightWaybill(ctx, order.id);
+  const items = await loadLineItems(ctx.db, order.id);
+  const check = validateOrder(toValidationInput({ order, items }), await loadCountryRules(ctx.db), await validationOptions(ctx.db));
   const quote = input.quote ? await quoteWaybill(ctx, order.id) : null;
   return {
     found: true,
@@ -272,7 +276,10 @@ async function orderCheck(ctx: RequestContext, input: Extract<OpsInput, { check:
     issues: open,
     // Форма адреси без самої адреси: 9 — число, w — слово, m — разом літери й цифри.
     addressShape: [order.shipAddress1, order.shipAddress2].map(addressShape),
-    items: (await loadLineItems(ctx.db, order.id)).map(itemView),
+    // Коди перевірки даних зараз (замовлення ручного режиму ще не має збережених проблем); значення покупця не показуються.
+    validation: check.issues.map((i) => ({ code: i.code, severity: i.severity, field: i.field, fixes: i.suggestion?.candidates.length ?? 0 })),
+    autoFixes: check.autoFixes.map((f) => f.ruleId),
+    items: items.map(itemView),
     preflight: p && {
       ready: p.ready,
       canCreate: p.carrier?.canCreate ?? false,

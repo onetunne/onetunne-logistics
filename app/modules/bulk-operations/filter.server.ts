@@ -49,10 +49,11 @@ export const hasActiveShipment = sql`exists (select 1 from ${shipments} s where 
  * Shopify ще не виконав замовлення (те саме правило, що isOrderFulfilledInShopify, детектор контролю доставки
  * MONITOR_NO_WAYBILL і щоденний звіт): «fulfilled» або часткове виконання, що зачепило позиції з доставкою.
  * Часткове виконання лише позицій без доставки (shopify_shippable_fulfilled = false: подарункова картка) — ще не виконано.
+ * «fulfillment_not_required» — відправляти нічого (усі товари повернуто чи знято із замовлення, nothingToShip).
  * Замовлення, відправлене іншим застосунком (виконане в Shopify), не «чекає накладну»: createWaybill однаково його
  * блокує (fulfilled_in_shopify), а сповіщення «накладної немає» було б хибним.
  */
-const notFulfilledInShopify = sql`not (coalesce(${orders.fulfillmentStatus}, '') = 'fulfilled'
+const notFulfilledInShopify = sql`not (coalesce(${orders.fulfillmentStatus}, '') in ('fulfilled', 'fulfillment_not_required')
   or (coalesce(${orders.fulfillmentStatus}, '') = 'partially_fulfilled' and coalesce(${orders.shopifyShippableFulfilled}, true)))`;
 
 /** Види затримки, що залежать від даних відстеження перевізника (під час збою опитування — станом на його початок). */

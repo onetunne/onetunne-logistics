@@ -3,7 +3,7 @@
  * Неправильний номер будинку = загублена посилка, тому рядок без вулиці й номера в таблиці означає «сумнів → null, вирішує людина».
  */
 import { describe, expect, it } from "vitest";
-import { splitStreetAndBuilding } from "~/modules/customs/address-parts";
+import { splitAddressLines, splitStreetAndBuilding } from "~/modules/customs/address-parts";
 
 /** [країна, рядок покупця, вулиця, номер, решта]; лише [країна, рядок] — має бути null. */
 type Row = readonly [country: string, line: string, street?: string, building?: string, unit?: string];
@@ -849,5 +849,36 @@ describe("стійкість до довільного тексту", () => {
     }
     // ≈ 700 рядків по 299 символів: звичайний час — частки секунди; межа — із запасом на завантажену машину.
     expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});
+
+describe("splitAddressLines: the street and the number written in two lines", () => {
+  it.each([
+    ["GB", "12", "High Street", "High Street", "12"],
+    ["GB", "High Street", "12", "High Street", "12"],
+    ["GB", "12A", "High Street", "High Street", "12A"],
+    ["DK", "Storgade", "12", "Storgade", "12"],
+    ["DK", "12", "Storgade", "Storgade", "12"],
+    ["LU", "5 rue", "du Moulin", "rue du Moulin", "5"],
+    ["FR", "5, rue", "du Moulin", "rue du Moulin", "5"],
+  ])("%s «%s» + «%s»", (country, one, two, street, building) => {
+    expect(splitAddressLines(one, two, country)).toEqual({ street, building, usesLine2: true });
+  });
+  it("line 1 alone is enough — line 2 stays a note", () => {
+    expect(splitAddressLines("12 High Street", "Oxford Road", "GB")).toEqual({ street: "High Street", building: "12", usesLine2: false });
+  });
+  it.each([
+    ["GB", "Oak House", "12"],
+    ["GB", "12", "Oak House"],
+    ["GB", "12", "Flat B"],
+    ["GB", "12", "34 High Street"],
+    ["DE", "Hauptstraße", "Whg 3"],
+    ["DE", "Hinterhaus", "3"],
+    ["DE", "Hauptstraße", "Berlin"],
+    ["DE", "Hauptstraße", null],
+    ["DE", "Packstation", "123"],
+    ["BG", "12", "3"],
+  ])("%s «%s» + «%s» → a person decides", (country, one, two) => {
+    expect(splitAddressLines(one, two, country)).toBeNull();
   });
 });

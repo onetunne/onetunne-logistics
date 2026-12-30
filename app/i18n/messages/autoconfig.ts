@@ -31,6 +31,11 @@ const messages: MessageModule = {
     "autoconfig.state.failed.text": "Цього разу не вдалося — спробуємо знову самі.",
     "autoconfig.state.never.text": "Буде перевірено після наступного запуску.",
 
+    "autoconfig.rule.ownerAnswers.title": "Ваші відповіді",
+    "autoconfig.rule.ownerAnswers.applied":
+      "Записано: ви — виробник, HS-коди WHEELIE BAR (США — 8714999000, решта країн — 9503009900), коробки, вага й митні дані Mystery Box. Змін у налаштуваннях: {filled}, варіантів товарів: {variants}.",
+    "autoconfig.rule.ownerAnswers.done": "Усі ваші відповіді вже записано.",
+
     "autoconfig.rule.trackingLink.title": "Посилання відстеження",
     "autoconfig.rule.trackingLink.applied": "Вказано сторінку відстеження novaposhta.ua — її отримає Shopify разом із трек-номером.",
     "autoconfig.rule.trackingLink.done": "Посилання вказано.",
@@ -110,6 +115,11 @@ const messages: MessageModule = {
     "autoconfig.state.waiting.text": "No data yet — we will check again.",
     "autoconfig.state.failed.text": "It did not work this time; the app will try again by itself.",
     "autoconfig.state.never.text": "It will be checked on the next run.",
+
+    "autoconfig.rule.ownerAnswers.title": "Your answers",
+    "autoconfig.rule.ownerAnswers.applied":
+      "Saved: you are the manufacturer, WHEELIE BAR HS codes (US — 8714999000, other countries — 9503009900), Mystery Box boxes, weights and customs data. Settings changed: {filled}, product variants: {variants}.",
+    "autoconfig.rule.ownerAnswers.done": "All your answers are already saved.",
 
     "autoconfig.rule.trackingLink.title": "Tracking link",
     "autoconfig.rule.trackingLink.applied": "The novaposhta.ua tracking page is set; Shopify receives it together with the tracking number.",

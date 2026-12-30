@@ -3,7 +3,7 @@ import { and, eq, inArray, isNotNull, like, notInArray, notLike, or, sql } from 
 import { z } from "zod";
 import type { DbOrTx, Tx } from "~/db/client.server";
 import { issues, orderChanges, orderLineItems, orders, productVariants, shipments } from "~/db/schema";
-import { assertTransition, type OrderStatus } from "~/domain/order-status";
+import { assertTransition, nothingToShip, type OrderStatus } from "~/domain/order-status";
 import { requirePermission, type Actor } from "~/domain/permissions";
 import { ConflictError, DomainError, NotFoundError } from "~/lib/errors";
 import { writeAudit } from "~/modules/audit/audit.server";
@@ -121,7 +121,11 @@ export async function validateOrderInTx(
   await assertNoPendingShipment(tx, order);
   const items = await loadLineItems(tx, orderId);
   const rules = await loadCountryRules(tx);
-  const result: ValidationResult = validateOrder(toValidationInput({ order, items }), rules, await validationOptions(tx));
+  const input = toValidationInput({ order, items });
+  const checked: ValidationResult = validateOrder(input, rules, await validationOptions(tx));
+  // Відправляти нічого (nothingToShip): накладну й далі блокує blocking, але виправляти в замовленні людині нема чого.
+  const noParcel = nothingToShip(order) && input.items.length === 0;
+  const result: ValidationResult = noParcel ? { ...checked, issues: [], autoFixes: [] } : checked;
 
   // 1) Однозначні автовиправлення → поля замовлення + історія.
   const patch: Record<string, string | null> = {};
@@ -215,7 +219,7 @@ export async function validateOrderInTx(
     .where(and(eq(issues.orderId, orderId), eq(issues.status, "open"), eq(issues.code, "CARRIER_REJECTED")))
     .limit(1);
   const blocking = result.blocking || Boolean(openRejection);
-  const nextStatus: OrderStatus = blocking ? "needs_correction" : "awaiting_review";
+  const nextStatus: OrderStatus = noParcel ? order.status : blocking ? "needs_correction" : "awaiting_review";
   assertTransition(order.status, nextStatus);
   order = await bumpOrder(tx, order, { ...patch, status: nextStatus, lastValidatedAt: now }, now);
 
@@ -582,7 +586,7 @@ export async function writeVariantOverridesInTx(
   ctx: ServiceContext,
   variantId: string,
   clean: CustomsOverrides,
-  audit: { fields: string[]; via?: "settings_import" | "bulk_material" | "material_rule" | "description_rule" | "owner_answer" },
+  audit: { fields: string[]; via?: "settings_import" | "bulk_material" | "material_rule" | "description_rule" | "mystery_box_rule" | "owner_answer" },
 ): Promise<string[]> {
   await tx
     .update(productVariants)

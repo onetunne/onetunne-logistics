@@ -34,7 +34,15 @@ describe("boxRuleFor", () => {
     [[line(BAR, 2)], "bars"],
     [[line(BAR), line("WHEELIE BAR - G2PRO", 2, 1500)], "bars"],
     [[line(BAR), line("ONE TUNNE — Winter Mystery Box Plus", 1, 500)], "bars"],
-    [[line("ONE TUNNE — Winter Mystery Box Basic", 1, 500)], "mystery"],
+    [[line(BAR), line("ONE TUNNE — Winter Mystery Box Basic", 2, 500)], "bars"],
+    [[line("ONE TUNNE — Winter Mystery Box Basic", 1, 500)], "mysteryBasic"],
+    [[line("ONE TUNNE — Winter Mystery Box Plus", 1, 800)], "mysteryPlus"],
+    [[line("ONE TUNNE — Winter Mystery Box Premium", 1, 2300)], "mysteryPremium"],
+    // Не вміщуються за розмірами власника (Plus 25×20×15 двічі, Premium 50×20×15) або невідомий набір.
+    [[line(BAR), line("ONE TUNNE — Winter Mystery Box Plus", 2, 800)], null],
+    [[line(BAR), line("ONE TUNNE — Winter Mystery Box Premium", 1, 2300)], null],
+    [[line("ONE TUNNE — Winter Mystery Box Basic"), line("ONE TUNNE — Winter Mystery Box Plus")], null],
+    [[line("ONE TUNNE — Winter Mystery Box Gold", 1, 500)], null],
     [[line("Steering Damper", 1, 0)], "damper"],
     // Прийняті накладні про це не говорять — вирішує людина.
     [[line(BAR, 4)], null],
@@ -104,7 +112,7 @@ describe("правила в застосунку", () => {
     const db = env.handle.db;
     const main = await createMaterial(env.ctx(OWNER), { code: "my-main", name: "Основна", kind: "box", innerLengthMm: 440, innerWidthMm: 140, innerHeightMm: 70 });
     expect(await run()).toEqual({ state: "applied", params: { filled: 2 } });
-    expect(await rules()).toEqual({ bar: "my-main", bars: "box-large", mystery: "", damper: "" });
+    expect(await rules()).toEqual({ bar: "my-main", bars: "box-large", mysteryBasic: "", mysteryPlus: "", mysteryPremium: "", damper: "" });
     const [large] = await db.select().from(packagingMaterials).where(eq(packagingMaterials.code, "box-large"));
     expect(large).toMatchObject({ kind: "box", innerLengthMm: 400, innerWidthMm: 240, innerHeightMm: 210, tareWeightGrams: null });
     expect(await run()).toEqual({ state: "done" });

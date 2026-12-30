@@ -108,6 +108,16 @@ describe("address line 1 with a flat → a Nova Post waybill", () => {
 });
 
 describe("the house number is unclear", () => {
+  it("street and house number written in two lines are read together; line 2 is not repeated in the note", async () => {
+    const id = await env.orderId("#1003");
+    expect(await check(id, { ...LONDON, shipAddress1: "12", shipAddress2: "High Street" })).toMatchObject({ status: "awaiting_review", issues: [] });
+    await giveRealWaybillData(env, id);
+    expect(await carrierRules(id)).toEqual({ ok: true, problems: [] });
+    expect((await sentAddress(id)).parts).toEqual({ city: "London", street: "High Street", building: "12", postCode: "SW1A 1AA" });
+    expect(await check(id, { ...BERLIN, shipAddress1: "Hauptstraße", shipAddress2: "12" })).toMatchObject({ issues: [] });
+    expect(await sentAddress(id)).toMatchObject({ parts: { street: "Hauptstraße", building: "12" }, registration: { street: "Hauptstraße", building: "12" } });
+  });
+
   it("only a warning: the status stays, no Telegram alert, the address is not rewritten; it closes itself after a correction", async () => {
     const db = env.handle.db;
     const id = await env.orderId("#1003");

@@ -3,18 +3,23 @@
  * Чистий модуль. Коди коробок — налаштування складу (warehouse.boxRules), їх змінює власник; порожній код — правила немає.
  *
  * Джерело правил — накладні власника, які Nova Post уже прийняла: 1 WHEELIE BAR (також із дрібними аксесуарами) їздив в
- * основній коробці, 2–3 великі позиції (WHEELIE BAR, також разом із Mystery Box) — у більшій, демпфер — у своїй.
+ * основній коробці, 2–3 великі позиції (WHEELIE BAR, також разом із Mystery Box) — у більшій, демпфер — у своїй. Коробки
+ * трьох наборів Mystery Box назвав власник (products/mystery-box.ts). Два набори Plus у більшу коробку за розмірами не
+ * стають, а Premium — у жодну, крім своєї: такий склад вирішує людина.
  * Усе, чого в тих накладних не було (більше трьох, набори, невідомий товар, демпфер разом з іншим), правило не вгадує:
  * далі діє точний підбір за габаритами, а без нього коробку вибирає людина.
  */
 import { effectiveLineQuantity } from "~/modules/inventory/quantities";
+import { isMysteryBox, mysteryTier, type MysteryTier } from "~/modules/products/mystery-box";
 import { classifyWheelieBar, foldTitle } from "~/modules/products/wheelie-bar";
 import type { BoxRules } from "~/modules/settings/schema";
 import { isSelectableBox, selectBox, type Box, type SelectBoxOptions, type SelectBoxResult } from "./box-selection";
 import { parcelGoods, type ParcelLine } from "./parcel";
 
-export const BOX_RULE_KEYS = ["bar", "bars", "mystery", "damper"] as const satisfies readonly (keyof BoxRules)[];
+export const BOX_RULE_KEYS = ["bar", "bars", "mysteryBasic", "mysteryPlus", "mysteryPremium", "damper"] as const satisfies readonly (keyof BoxRules)[];
 export type BoxRuleKey = (typeof BOX_RULE_KEYS)[number];
+
+export const MYSTERY_RULE_KEY = { basic: "mysteryBasic", plus: "mysteryPlus", premium: "mysteryPremium" } as const satisfies Record<MysteryTier, BoxRuleKey>;
 
 /** Скільки великих позицій разом їздило в більшій коробці за прийнятими накладними. */
 export const BOX_RULE_MAX_BARS = 3;
@@ -26,25 +31,33 @@ export interface BoxRuleLine extends ParcelLine {
   variant: (NonNullable<ParcelLine["variant"]> & { productTitle: string; title: string | null }) | null;
 }
 
-export const isMysteryBox = (productTitle: string): boolean => /\bmystery box\b/.test(foldTitle(productTitle));
-
 /** Яке правило підходить до складу замовлення; null — жодне. */
 export function boxRuleFor(items: readonly BoxRuleLine[]): BoxRuleKey | null {
-  const n = { bar: 0, mystery: 0, damper: 0, accessory: 0 };
+  const n = { bar: 0, damper: 0, accessory: 0 };
+  const boxes: Record<MysteryTier, number> = { basic: 0, plus: 0, premium: 0 };
   for (const item of items) {
     const quantity = effectiveLineQuantity(item);
     if (!item.variant || quantity <= 0) continue;
     const { productTitle, title, weightGrams } = item.variant;
     const name = foldTitle(productTitle);
     if (classifyWheelieBar({ productTitle, variantTitle: title, weightGrams }).kind === "steel") n.bar += quantity;
-    else if (isMysteryBox(productTitle)) n.mystery += quantity;
+    else if (isMysteryBox(productTitle)) {
+      const tier = mysteryTier(productTitle);
+      if (!tier) return null;
+      boxes[tier] += quantity;
+    }
     else if (/^steering damper\b/.test(name)) n.damper += quantity;
     else if (SMALL_ACCESSORY.test(name)) n.accessory += quantity;
     else return null;
   }
-  const large = n.bar + n.mystery;
+  const mystery = boxes.basic + boxes.plus + boxes.premium;
+  const large = n.bar + mystery;
   if (n.damper > 0) return n.damper === 1 && large + n.accessory === 0 ? "damper" : null;
-  if (n.bar === 0) return n.mystery === 1 && n.accessory === 0 ? "mystery" : null;
+  if (n.bar === 0) {
+    const tier = (Object.keys(boxes) as MysteryTier[]).find((t) => boxes[t] > 0);
+    return tier && mystery === 1 && n.accessory === 0 ? MYSTERY_RULE_KEY[tier] : null;
+  }
+  if (boxes.premium > 0 || boxes.plus > 1) return null;
   if (large === 1) return "bar";
   return large <= BOX_RULE_MAX_BARS ? "bars" : null;
 }

@@ -12,7 +12,6 @@ const REASONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/^recipient\.registrationAddressRecipient\.\w+: /, "registrationSame"],
   [/^recipient\.registrationAddressRecipient: /, "registration"],
   [/\.building: house\/building number is required/, "building"],
-  [/\.note: address line 2 repeats the building number/, "noteIsBuilding"],
   [/\.note: the flat .* are longer than (?<max>\d+) characters \((?<length>\d+)\)/, "noteTooLong"],
   [/\.region: region\/state is required/, "region"],
   // Формат регіону перевіряється лише для США (код штату).

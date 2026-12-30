@@ -2,10 +2,10 @@
  * Коробки для складу замовлення (packaging/box-rules.ts): порожні правила заповнюються коробками, у яких їздили накладні
  * власника, прийняті Nova Post (звірено 30.12.2026). Коробка впізнається за внутрішніми габаритами, бо назви й коди власник
  * міг змінити. Коробку для 2–3 WHEELIE BAR застосунок додає сам: її розмір — із тих самих накладних. Вагу порожньої коробки
- * й коробку Mystery Box ніде не вказано — вони не заповнюються.
+ * ніде не вказано — вона не заповнюється. Коробки Mystery Box — rules-owner.server.ts.
  */
-import { loadBoxCandidates, type BoxCandidate } from "~/modules/packaging/parcel.server";
-import { boxInnerDims } from "~/modules/packaging/box-selection";
+import { loadBoxCandidates } from "~/modules/packaging/parcel.server";
+import { boxOfSize } from "~/modules/packaging/box-selection";
 import { createMaterial } from "~/modules/packaging/materials.server";
 import type { BoxRules } from "~/modules/settings/schema";
 import { loadSettings } from "~/modules/settings/settings.server";
@@ -14,11 +14,6 @@ import type { AutoRule } from "./engine.server";
 
 const KNOWN_BOXES = { bar: [440, 140, 70], bars: [400, 240, 210], damper: [260, 120, 50] } as const;
 const LARGE_BOX = { code: "box-large", name: "Коробка 40×24×21 (2–3 WHEELIE BAR)" };
-
-const boxOfSize = (boxes: readonly BoxCandidate[], size: readonly number[]) =>
-  [...boxes].sort((a, b) => (a.code < b.code ? -1 : 1)).find((b) => b.kind === "box" && boxInnerDims(b)?.join() === size.join());
-
-
 
 export const boxRulesRule: AutoRule = async ({ svc, memory }) => {
   const { values, versions } = await loadSettings(svc.db);

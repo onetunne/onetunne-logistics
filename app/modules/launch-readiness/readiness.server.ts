@@ -14,7 +14,8 @@
  */
 import { carrierFailure, REVIEW_OK_SHARE } from "~/modules/carrier-review/review-verdicts";
 import { and, count, desc, eq, gte, inArray, isNotNull, isNull, sql, type SQL, notInArray } from "drizzle-orm";
-import { isMysteryBox } from "~/modules/packaging/box-rules";
+import { MYSTERY_RULE_KEY } from "~/modules/packaging/box-rules";
+import { isMysteryBox } from "~/modules/products/mystery-box";
 import { hsRuleVariantIds } from "~/modules/products/hs-rule.server";
 import {
   auditLog,
@@ -608,7 +609,7 @@ export async function loadLaunchReadiness(ctx: RequestContext, saved: SavedWaybi
   const box = { total: num(boxes?.total), complete: num(boxes?.complete) };
   if (box.complete === 0) c.add("packaging", "boxes", "todo", box, "warehouse/materials");
   else if (!values.warehouse.boxRules.bar) c.add("packaging", "boxes", "optional", { ...box, reason: "rule" }, "settings?tab=packaging");
-  else if (!values.warehouse.boxRules.mystery && (await sellsMysteryBox(db))) c.add("packaging", "boxes", "optional", { ...box, reason: "mystery" }, "settings?tab=packaging");
+  else if (Object.values(MYSTERY_RULE_KEY).some((k) => !values.warehouse.boxRules[k]) && (await sellsMysteryBox(db))) c.add("packaging", "boxes", "optional", { ...box, reason: "mystery" }, "settings?tab=packaging");
   else if (box.complete < box.total) c.add("packaging", "boxes", "optional", { ...box, reason: "size" }, "warehouse/materials");
   else c.add("packaging", "boxes", "ok", box, "warehouse/materials");
 

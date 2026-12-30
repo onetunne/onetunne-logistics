@@ -235,7 +235,6 @@ const messages: MessageModule = {
     "carrierProblem.place.declaredValue": "Оголошена вартість",
     "carrierProblem.building":
       "{place}: його не видно окремо від вулиці. Запишіть адресу як «High Street 12» або «12 High Street», а квартиру — у другий рядок.",
-    "carrierProblem.noteIsBuilding": "{place}: повторює номер будинку. Якщо це квартира, напишіть «Flat 5», якщо ні — очистьте рядок.",
     "carrierProblem.noteTooLong": "{place}: разом із квартирою з першого рядка задовго ({length}, можна до {max} знаків). Скоротіть другий рядок.",
     "carrierProblem.region": "{place}: для США, Канади та Ірландії обов'язково. Додайте до адреси (для США — код штату, напр. NY).",
     "carrierProblem.regionFormat": "{place}: потрібен код штату з двох літер, напр. NY.",
@@ -484,7 +483,6 @@ const messages: MessageModule = {
     "carrierProblem.place.declaredValue": "Declared value",
     "carrierProblem.building":
       "{place}: it is not clearly separate from the street. Write the address as “12 High Street” or “High Street 12” and put the flat in line 2.",
-    "carrierProblem.noteIsBuilding": "{place}: repeats the house number. If it is the flat, write “Flat 5”; if not, clear the line.",
     "carrierProblem.noteTooLong": "{place}: too long together with the flat from line 1 ({length}, the limit is {max} characters). Shorten line 2.",
     "carrierProblem.region": "{place}: required for the USA, Canada and Ireland. Add it to the address (for the USA — the state code, e.g. NY).",
     "carrierProblem.regionFormat": "{place}: a two-letter state code is needed, e.g. NY.",

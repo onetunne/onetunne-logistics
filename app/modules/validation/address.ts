@@ -1,4 +1,4 @@
-import { splitStreetAndBuilding } from "~/modules/customs/address-parts";
+import { splitAddressLines } from "~/modules/customs/address-parts";
 import { extractPostalFromCity } from "./city-postal";
 import { checkPostalRegion } from "./postal-region";
 import { countryHasNoPostalCodes, matchesPostalPattern, normalizePostalCode } from "./postal";
@@ -90,7 +90,7 @@ function validateHouseNumber(shipping: AddressInput, country: string, rule: Coun
   if (countryHasNoPostalCodes(rule)) return [];
   const hasDigit = /\d/.test(shipping.address1 ?? "") || /\d/.test(shipping.address2 ?? "");
   if (!hasDigit && !HOUSE_NUMBER_OPTIONAL.has(country)) return [issue("ADDRESS_NO_HOUSE_NUMBER", "shipping.address1", {}, "warning")];
-  return splitStreetAndBuilding(shipping.address1, country) ? [] : [issue("ADDRESS_BUILDING_UNCLEAR", "shipping.address1", {}, "warning")];
+  return splitAddressLines(shipping.address1, shipping.address2, country) ? [] : [issue("ADDRESS_BUILDING_UNCLEAR", "shipping.address1", {}, "warning")];
 }
 
 /** Регіон: відомий код країни; назва регіону → пропозиція коду (без автозаміни). */

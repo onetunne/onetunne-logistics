@@ -1,0 +1,79 @@
+/**
+ * Відповіді власника від 30.12.2026, які застосунок записує сам — кожну один раз (позначка в пам'яті правила). Змінене чи
+ * очищене після цього не повертається; кожна зміна — через наявний сервіс, з історією й аудитом.
+ *
+ * 1. «Ми самостійно виробляємо нашу продукцію» → customs.manufacturerConfirmed.
+ * 2. HS-коди WHEELIE BAR: США — 8714999000, решта — 9503009900. Замінюються лише попередні коди (навпаки); інші, вписані
+ *    людиною, лишаються.
+ * 3. Mystery Box Basic / Plus / Premium: коробки, правила пакування й дані товарів (products/mystery-box.ts).
+ *
+ * Адреси реєстрації покупця тут немає: на неї власник ще не відповів.
+ */
+import { createMaterial } from "~/modules/packaging/materials.server";
+import { boxOfSize } from "~/modules/packaging/box-selection";
+import { loadBoxCandidates } from "~/modules/packaging/parcel.server";
+import { MYSTERY_TIERS, MYSTERY_BOXES } from "~/modules/products/mystery-box";
+import { applyMysteryBoxData } from "~/modules/products/mystery-box.server";
+import { hsRuleFingerprint } from "~/modules/products/hs-rule";
+import { revalidateHsOrders } from "~/modules/products/hs-rule-settings.server";
+import { MYSTERY_RULE_KEY } from "~/modules/packaging/box-rules";
+import { DEFAULT_WHEELIE_BAR_HS } from "~/modules/settings/schema";
+import { loadSettings, updateSetting } from "~/modules/settings/settings.server";
+import { saveWarehouseSettings } from "~/modules/warehouse/settings.server";
+import type { AutoRule } from "./engine.server";
+
+/** Коди, які діяли з 29.12.2026 і які власник виправив. */
+const REVERSED_HS = "US:9503009900|*:8714999000";
+const TIER_NAME = { basic: "Basic", plus: "Plus", premium: "Premium" } as const;
+
+export const ownerAnswersRule: AutoRule = async ({ svc, memory }) => {
+  let filled = 0;
+
+  const { values, versions } = await loadSettings(svc.db);
+  const customs = { ...values.customs };
+  if (!memory.has("manufacturer") && !customs.manufacturerConfirmed) {
+    customs.manufacturerConfirmed = true;
+    filled += 1;
+  }
+  const swapHs = !memory.has("hs") && hsRuleFingerprint(customs.wheelieBarHs) === REVERSED_HS;
+  if (swapHs) {
+    customs.wheelieBarHs = DEFAULT_WHEELIE_BAR_HS;
+    filled += 1;
+  }
+  if (filled > 0) {
+    const saved = await updateSetting(svc.db, svc.actor, "customs", customs, versions.customs);
+    if (!saved.ok) return { state: "failed" };
+    if (swapHs) await revalidateHsOrders(svc, [values.customs.wheelieBarHs, customs.wheelieBarHs]);
+  }
+  memory.add("manufacturer", "hs");
+
+  const boxRules = { ...values.warehouse.boxRules };
+  const newRules: string[] = [];
+  for (const tier of MYSTERY_TIERS) {
+    const key = MYSTERY_RULE_KEY[tier];
+    if (memory.has(key)) continue;
+    newRules.push(key);
+    if (boxRules[key]) continue;
+    const size = MYSTERY_BOXES[tier].sizeMm;
+    const code = `box-mystery-${tier}`;
+    const all = await loadBoxCandidates(svc.db, { includeInactive: true });
+    let box = boxOfSize(all.filter((b) => b.active), size);
+    // Вимкнену чи змінену людиною коробку не дублюємо.
+    if (!box && !boxOfSize(all, size) && !all.some((b) => b.code === code)) {
+      const [innerLengthMm, innerWidthMm, innerHeightMm] = size;
+      await createMaterial(svc, { code, name: `Mystery Box ${TIER_NAME[tier]} ${size.map((mm) => mm / 10).join("×")}`, kind: "box", innerLengthMm, innerWidthMm, innerHeightMm });
+      box = boxOfSize(await loadBoxCandidates(svc.db), size);
+    }
+    if (!box) continue;
+    boxRules[key] = box.code;
+    filled += 1;
+  }
+  if (newRules.some((k) => boxRules[k as keyof typeof boxRules] !== values.warehouse.boxRules[k as keyof typeof boxRules])) {
+    const { result } = await saveWarehouseSettings(svc, { boxRules }, versions.warehouse);
+    if (!result.ok) return { state: "failed" };
+  }
+  memory.add(...newRules);
+
+  const { filled: variants } = await applyMysteryBoxData(svc);
+  return filled + variants > 0 ? { state: "applied", params: { filled, variants } } : { state: "done" };
+};

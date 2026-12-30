@@ -1,13 +1,15 @@
 /**
- * HS-код WHEELIE BAR за країною одержувача (рішення власника 29.12.2026): один код — для вибраних країн, інший — для решти.
+ * HS-код WHEELIE BAR за країною одержувача (рішення власника 29–30.12.2026): один код — для вибраних країн, інший — для решти.
  * Чистий модуль. Коди — налаштування «Митні документи» (customs.wheelieBarHs), їх змінює власник.
  *
  * Пріоритет: код, вписаний у застосунку для товару, → правило за країною → код із Shopify. Правило діє лише для товару,
- * який classifyWheelieBar упевнено визнає САМИМ WHEELIE BAR: аксесуари, набори й сумнівні назви код не отримують.
+ * який classifyWheelieBar упевнено визнає САМИМ WHEELIE BAR, і для Mystery Box Premium (WHEELIE BAR — у наборі, ті самі два коди вказано
+ * в його полях Shopify): аксесуари, інші набори й сумнівні назви код не отримують.
  * Одна функція для накладної, інвойсу, перевірки даних, розрахунку мита й сторінок — код не може розійтися.
  */
 import type { WheelieBarHs } from "~/modules/settings/schema";
 import type { OverrideField } from "./customs-overrides";
+import { MYSTERY_BOXES, mysteryTier } from "./mystery-box";
 import { classifyWheelieBar } from "./wheelie-bar";
 
 export type HsCodeSource = "manual" | "country_rule" | "shopify" | "none";
@@ -37,10 +39,15 @@ interface RuledVariant {
   overriddenFields: readonly OverrideField[];
 }
 
-/** Чи застосовується правило: код не вписано вручну, і це саме WHEELIE BAR. */
+function hasWheelieBarCode(v: RuledVariant, product: HsRuleProduct): boolean {
+  const tier = mysteryTier(product.title);
+  if (tier) return MYSTERY_BOXES[tier].hsCode === null;
+  return classifyWheelieBar({ productTitle: product.title ?? "", variantTitle: v.title, handle: product.handle, weightGrams: v.weightGrams }).kind === "steel";
+}
+
+/** Чи застосовується правило: код не вписано вручну, і це WHEELIE BAR (або набір із ним). */
 export const hsRuleApplies = (v: RuledVariant, product: HsRuleProduct): boolean =>
-  !v.overriddenFields.includes("hsCode") &&
-  classifyWheelieBar({ productTitle: product.title ?? "", variantTitle: v.title, handle: product.handle, weightGrams: v.weightGrams }).kind === "steel";
+  !v.overriddenFields.includes("hsCode") && hasWheelieBarCode(v, product);
 
 export function withHsRule<T extends RuledVariant>(
   v: T,

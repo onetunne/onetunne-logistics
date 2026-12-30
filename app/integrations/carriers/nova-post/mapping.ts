@@ -456,9 +456,6 @@ const NOTE_MAX = 100;
 const noteTooLong = (length: number) =>
   `the flat from address line 1 and address line 2 together are longer than ${NOTE_MAX} characters (${length}): shorten address line 2`;
 
-const NOTE_IS_BUILDING =
-  'address line 2 repeats the building number: if it is the flat number, write it as "Flat 5", otherwise clear line 2 (Nova Post refuses equal values in address fields)';
-
 /** Слова й числа поля без регістру та розділових знаків — «Hauptstr. 12» і «hauptstr 12» однакові. */
 const addressTokens = (value: string | null | undefined): string[] => (value ?? "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
@@ -474,7 +471,7 @@ function consistsOf(tokens: readonly string[], fields: readonly (readonly string
  * Примітка (рядок адреси 2) лише повторює інші поля. Документація (recipient.addressParts): «The values in the nested address
  * fields must not duplicate each other. Providing the same address information in multiple inner fields will result in an
  * error.» Повтор вулиці, міста, області, індексу чи квартири з рядка 1 нічого не додає — не надсилаємо. А самий номер будинку
- * може бути номером квартири: це вирішує людина ("ambiguous").
+ * може бути номером квартири ("ambiguous") — він іде в примітку з позначкою.
  */
 function noteRepeats(address: CarrierAddress, street: string | null | undefined, building: string, unit: string): "repeated" | "ambiguous" | null {
   const note = addressTokens(address.address2);
@@ -524,9 +521,11 @@ function addressParts(address: CarrierAddress, path: string, problems: RequestPr
   const street = building ? address.street?.trim() || address.address1 : address.address1;
   const unit = building ? unitOf(address) : "";
   const repeats = noteRepeats(address, street, building, unit);
-  if (repeats === "ambiguous") problems.add(`${path}.note`, NOTE_IS_BUILDING);
   // Квартира стоїть першою і не скорочується: якщо разом із рядком 2 задовго, людина скорочує рядок 2.
-  const line2 = repeats === null ? (address.address2 ?? "").trim() : "";
+  // Саме число, що дорівнює номеру будинку, може бути й номером квартири: передаємо його як є, з позначкою, звідки воно, —
+  // кур'єр бачить слова покупця, а значення полів не однакові (однакові Nova Post відхиляє).
+  const written = (address.address2 ?? "").trim();
+  const line2 = repeats === null ? written : repeats === "ambiguous" ? `Address line 2: ${written}` : "";
   const note = [unit, line2].filter(Boolean).join(", ");
   const tooLong = unit !== "" && line2 !== "" && charLength(note) > NOTE_MAX;
   if (tooLong) problems.add(`${path}.note`, noteTooLong(charLength(note)));

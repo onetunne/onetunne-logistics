@@ -8,7 +8,7 @@
  * - closeDataIssuesOfShippedOrders — щоденне commands.purge: замовлення, які стали відправленими іншим шляхом, і ті, що
  *   застрягли до цього виправлення.
  */
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
 import { issues, orders } from "~/db/schema";
 import { SHIPPED_STATUSES } from "~/domain/order-status";
@@ -41,8 +41,8 @@ export function closeDataIssuesOfShippedOrder(tx: DbOrTx, orderId: string, actor
   return closeWhere(tx, eq(issues.orderId, orderId), actor, now);
 }
 
-/** Те саме для всіх замовлень у відправлених статусах (щоденне очищення). */
+/** Те саме для всіх замовлень у відправлених статусах і тих, де відправляти нічого (nothingToShip) — щоденне очищення. */
 export function closeDataIssuesOfShippedOrders(db: DbOrTx, now: Date = new Date()): Promise<number> {
-  const shipped = db.select({ id: orders.id }).from(orders).where(inArray(orders.status, [...SHIPPED_STATUSES]));
+  const shipped = db.select({ id: orders.id }).from(orders).where(or(inArray(orders.status, [...SHIPPED_STATUSES]), eq(orders.fulfillmentStatus, "fulfillment_not_required")));
   return closeWhere(db, inArray(issues.orderId, shipped), SYSTEM_ACTOR, now);
 }
