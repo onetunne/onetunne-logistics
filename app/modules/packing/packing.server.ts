@@ -47,7 +47,7 @@ import { redact } from "~/lib/logger.server";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { loadLineItems, loadOrderRow, toValidationInput, type LineItemWithVariant, type OrderRow, type ShipmentRow } from "~/modules/orders/repository.server";
 import { validateOrderInTx } from "~/modules/orders/workflow.server";
-import { rememberBox } from "~/modules/packaging/box-memory.server";
+import { rememberBox, withdrawBox } from "~/modules/packaging/box-memory.server";
 import { isReliableSelection } from "~/modules/packaging/box-rules";
 import { BOX_KINDS, isSelectableBox } from "~/modules/packaging/box-selection";
 import { consumeMaterialsForPacking, materialsPlanKey, planPackingMaterials, type ConsumeMaterialsResult } from "~/modules/packaging/consumption.server";
@@ -735,6 +735,7 @@ export async function applyOrderParcel(
       stage: meta.stage,
     });
     if (patch.parcelBoxMaterialId && boxCode) remembered = await rememberManualBox(tx, ctx, order, { id: patch.parcelBoxMaterialId, code: boxCode });
+    else if (patch.parcelBoxMaterialId === null) await withdrawBox(tx, ctx, order, await loadLineItems(tx, order.id));
   }
   const weighedBefore = order.status === "needs_correction" && order.parcelWeightGrams !== null;
   if (patch.parcelWeightGrams !== undefined || weighedBefore) version = await revalidateWeighedOrder(tx, ctx, order, version);

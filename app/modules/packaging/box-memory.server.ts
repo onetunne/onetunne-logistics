@@ -55,6 +55,15 @@ export async function rememberBox(tx: Tx, ctx: ServiceContext, order: { id: stri
   return true;
 }
 
+/** Людина прибрала коробку із замовлення, у якому її й запам'ятали, — вибір був помилковим: пам'ять його не зберігає. */
+export async function withdrawBox(tx: Tx, ctx: ServiceContext, order: { id: string; orderNumber: string }, items: LineItems): Promise<void> {
+  const key = compositionKey(items);
+  const mine = (e: BoxMemoryEntry) => e.key === key && e.orderNumber === order.orderNumber;
+  if (!key || !(await listBoxMemory(tx)).some(mine)) return;
+  await change(tx, ctx, (all) => all.filter((e) => !mine(e)));
+  await writeAudit(tx, ctx.actor, "packaging.box_forgotten", { type: "order", id: order.id }, {});
+}
+
 /** Забути коробку («Налаштування → Упаковка»): далі для цього складу знову обирає людина. */
 export async function forgetBox(ctx: ServiceContext, key: string): Promise<boolean> {
   requirePermission(ctx.actor, "settings.manage");

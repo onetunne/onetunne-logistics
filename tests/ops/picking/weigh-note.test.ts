@@ -129,7 +129,9 @@ describe("when the parcel weight is needed", () => {
     // Пакування вже почали — діють його коробка й вага (їх і передасть у накладну «Запаковано»).
     const withPacking = async (packing: Partial<PackingRow>) =>
       parcelWeightNeeded(db, await loadOrderRow(db, id), { parcelWeightGrams: null, parcelLengthMm: null, parcelWidthMm: null, parcelHeightMm: null, ...packing } as PackingRow, await loadLineItems(db, id));
-    expect([await withPacking({ boxMaterialId: known }), await withPacking({ boxMaterialId: unknown }), await withPacking({ boxMaterialId: null })]).toEqual([false, false, true]);
+    expect([await withPacking({ boxMaterialId: known }), await withPacking({ boxMaterialId: unknown })]).toEqual([false, false]);
+    await choose(null); // коробку прибрали там само, де обрали, — пам'ять коробок (box-memory.ts) її теж не зберігає
+    expect(await withPacking({ boxMaterialId: null })).toBe(true);
     expect(await withPacking({ boxMaterialId: unknown, parcelWeightGrams: 900 })).toBe(false);
     await choose(unknown, 900);
     expect(await answers()).toEqual([false, false]);

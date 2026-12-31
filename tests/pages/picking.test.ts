@@ -348,7 +348,7 @@ describe("packing screen: changing the box (regression)", () => {
       params,
     );
     // Порівнюються габарити S (вміщується в типову упаковку накладної — не розбіжність), а не попередньої L (більша).
-    expect(r2).toMatchObject({ ok: true, params: { count: 1 }, extra: [] });
+    expect(r2).toMatchObject({ ok: true, params: { count: 1 }, extra: ["packing.parcel.boxRemembered"] });
     expect(await orderParcel()).toEqual({ box: boxS.id, w: null, l: null, wd: null, h: null });
     screen = (await call(packingOrder, path, params)) as Screen;
     expect(screen.parcel).toMatchObject({ lengthMm: 200, widthMm: 150, heightMm: 80, savedDimsMm: null });

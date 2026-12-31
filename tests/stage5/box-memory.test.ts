@@ -121,6 +121,18 @@ describe("remembering a box", () => {
     expect(await choose(order.second, bare.id)).toMatchObject({ remembered: false });
   });
 
+  it("a box taken back in the same order was a mistake: it is not kept; taking it back elsewhere keeps the memory", async () => {
+    await fill(order.first, [["damper", 7]]);
+    await fill(order.second, [["damper", 7]]);
+    const clear = async (id: string) => saveOrderParcel(env.ctx(STAFF), id, { expectedVersion: (await loadOrderRow(db(), id)).version, boxMaterialId: null });
+    await choose(order.first, box.large);
+    await db().update(orders).set({ parcelBoxMaterialId: box.large }).where(eq(orders.id, order.second));
+    await clear(order.second);
+    expect((await pick(order.second)).reason).toBe("remembered");
+    await clear(order.first);
+    expect((await pick(order.second)).reason).toBe("weight_only");
+  });
+
   it("two people choosing at once both count", async () => {
     await fill(order.first, [["damper", 3]]);
     await fill(order.second, [["damper", 4]]);

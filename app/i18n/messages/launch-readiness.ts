@@ -42,7 +42,7 @@ const messages: MessageModule = {
     "readiness.evidence.producers":
       "У ваших прийнятих накладних виробником указано: {producers}. Усього {lines, plural, one {# позиція} few {# позиції} many {# позицій} other {# позиції}}.",
     "readiness.evidence.registration":
-      "Nova Post уже приймала ваші накладні до цих країн: {countries}. Яку адресу реєстрації в них указано, кабінет не показує.",
+      "Nova Post уже приймала ваші накладні до цих країн: {countries}.",
 
     "readiness.group.shopify": "Магазин Shopify",
     "readiness.group.sender": "Відправник",
@@ -254,7 +254,7 @@ const messages: MessageModule = {
     "readiness.answer.registrationAddress.already": "You have already allowed this.",
     "readiness.evidence.producers": "Your accepted waybills name this manufacturer: {producers}. {lines, plural, one {# line} other {# lines}} in total.",
     "readiness.evidence.registration":
-      "Nova Post has already accepted your waybills to these countries: {countries}. The account does not show which registered address they carry.",
+      "Nova Post has already accepted your waybills to these countries: {countries}.",
 
     "readiness.group.shopify": "Shopify store",
     "readiness.group.sender": "Sender",
