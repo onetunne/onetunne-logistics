@@ -3,10 +3,10 @@
  * у чому товари справді їхали за прийнятими накладними кабінету Nova Post (GET /shipments). Без персональних даних, номерів
  * накладних і текстів клієнта: лише розміри, вага, платник, дати й товари.
  */
-import { asc, eq, gte, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull } from "drizzle-orm";
 import { collections, kitTemplateCollections, kitTemplateLines, kitTemplateProducts, kitTemplates, orderLineItems, orders, packagingMaterials, productCollections, productVariants, products } from "~/db/schema";
-import { PRODUCT_TEXTS_PAGE_SIZE, PRODUCT_TEXTS_QUERY, type GqlPage } from "~/integrations/shopify/product-fields-graphql";
-import { isInternationalFromUkraine, registrationAddressGiven, type ListedShipment } from "~/integrations/carriers/nova-post/shipment-list";
+import { ORDER_EXTRA_FIELDS_LIMIT, ORDER_EXTRA_FIELDS_QUERY, type OrderExtraFields, PRODUCT_TEXTS_PAGE_SIZE, PRODUCT_TEXTS_QUERY, type GqlPage } from "~/integrations/shopify/product-fields-graphql";
+import { isInternationalFromUkraine, recipientFieldNames, registrationAddressGiven, type ListedShipment } from "~/integrations/carriers/nova-post/shipment-list";
 import { cabinetClient, readPage } from "~/modules/carrier-review/cabinet.server";
 import { loadMatchContext } from "~/modules/carrier-review/waybill-match.server";
 import { matchWaybillsToOrders, waybillRef } from "~/modules/carrier-review/waybill-order-match";
@@ -98,15 +98,39 @@ export async function registrationUse(ctx: RequestContext, input: { pages: numbe
   const client = cabinetClient(ctx);
   if (!client) return { found: false };
   const countries: Record<string, { given: number; absent: number }> = {};
+  const fields = new Set<string>();
   for (let page = 1; page <= input.pages; page++) {
     const res = await client.request<{ items?: unknown[] }>("GET", "/shipments", undefined, { query: { limit: "100", page: String(page) } });
     if (res.status !== 200 || !Array.isArray(res.body?.items)) return { found: false, page, status: res.status };
     for (const raw of res.body.items) {
       const r = registrationAddressGiven(raw);
+      for (const f of recipientFieldNames(raw)) fields.add(f);
       if (r?.country) (countries[r.country] ??= { given: 0, absent: 0 })[r.given ? "given" : "absent"] += 1;
     }
   }
-  return { found: true, countries };
+  return { found: true, countries, recipientFields: [...fields].sort(), shopify: await orderExtraFields(ctx) };
+}
+
+/** Які додаткові поля й атрибути замовлень до DE / SK / HU / FR є в Shopify (лише назви): чи інший застосунок зберігав там адресу. */
+async function orderExtraFields(ctx: RequestContext) {
+  const shop = await boundShop(ctx.db);
+  if (!shop) return null;
+  const rows = await ctx.db
+    .select({ gid: orders.shopifyOrderId })
+    .from(orders)
+    .where(and(inArray(orders.shipCountryCode, ["DE", "SK", "HU", "FR"]), eq(orders.fulfillmentStatus, "fulfilled"), isNotNull(orders.shopifyOrderId)))
+    .orderBy(desc(orders.placedAt))
+    .limit(ORDER_EXTRA_FIELDS_LIMIT);
+  if (rows.length === 0) return { orders: 0, fields: {} };
+  const admin = await adminClientFor(shop);
+  const { nodes }: { nodes: Array<OrderExtraFields | null> } = await admin(ORDER_EXTRA_FIELDS_QUERY, { ids: rows.map((r) => r.gid) });
+  const names: Record<string, number> = {};
+  const count = (key: string) => (names[key] = (names[key] ?? 0) + 1);
+  for (const n of nodes) {
+    n?.metafields?.nodes.forEach((m) => count(`metafield ${m.namespace}.${m.key} (${m.type})`));
+    n?.customAttributes?.forEach((a) => count(`attribute ${a.key}`));
+  }
+  return { orders: nodes.filter((n) => n !== null).length, fields: names };
 }
 
 const units = (s: ListedShipment) => s.items.map((i) => `${i.amount ?? "?"}× ${i.nameEng ?? i.name ?? "?"}`);

@@ -131,8 +131,8 @@ export const wheelieBarHsSchema = z.object({
 });
 export type WheelieBarHs = z.infer<typeof wheelieBarHsSchema>;
 export const DEFAULT_WHEELIE_BAR_HS: WheelieBarHs = {
-  defaultCode: "9503009900",
-  countries: [{ country: "US", hsCode: "8714999000" }],
+  defaultCode: "8714999000",
+  countries: [{ country: "US", hsCode: "9503009900" }],
 };
 
 /** Митні дані за замовчуванням для комерційного інвойсу. */

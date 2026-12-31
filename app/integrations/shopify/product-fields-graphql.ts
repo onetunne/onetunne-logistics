@@ -147,3 +147,19 @@ export interface GqlVariantCountryHsCodesPage {
     inventoryItem: { countryHarmonizedSystemCodes: { nodes: Array<{ countryCode: string; harmonizedSystemCode: string }> } } | null;
   }>;
 }
+
+/** Додаткові поля замовлень (лише назви й типи, без значень): діагностика /ops/check «registration». */
+export const ORDER_EXTRA_FIELDS_LIMIT = 20;
+export interface OrderExtraFields {
+  metafields?: { nodes: Array<{ namespace: string; key: string; type: string }> };
+  customAttributes?: Array<{ key: string }>;
+}
+export const ORDER_EXTRA_FIELDS_QUERY = `#graphql
+  query OtOrderExtraFields($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Order {
+        metafields(first: 15) { nodes { namespace key type } }
+        customAttributes { key }
+      }
+    }
+  }`;

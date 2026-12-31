@@ -49,6 +49,14 @@ describe("local numbers that are also valid in the origin country (UA)", () => {
     expect(["+33 6 71 23 45 67", "+380671234567", "00380671234567", "+33612345678", "067 123 45 67"].map(phoneFix)).toEqual(["+33671234567", "+380671234567", "+380671234567", undefined, undefined]);
   });
 
+  it("a mobile of the delivery country is certain when nobody writes the other reading that way", () => {
+    // 04… — в Україні лише стаціонарні; без «0» на початку український номер не пишуть.
+    expect(normalizePhone("0412 345 678", "AU", ["UA"])).toMatchObject({ status: "valid", e164: "+61412345678" });
+    expect(normalizePhone("661 234 567", "LU", ["UA"])).toMatchObject({ status: "valid", e164: "+352661234567" });
+    // Обидві країни пишуть мобільний саме так — вирішує людина.
+    expect(normalizePhone("073 123 45 67", "SE", ["UA"]).status).toBe("ambiguous");
+  });
+
   it("stay unambiguous when only one country reading is valid", () => {
     const r = normalizePhone("0151 23456789", "DE", ["UA"]);
     expect(r).toMatchObject({ status: "valid", e164: "+4915123456789" });

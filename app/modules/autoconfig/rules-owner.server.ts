@@ -1,9 +1,9 @@
 /**
- * Відповіді власника від 30.12.2026, які застосунок записує сам — кожну один раз (позначка в пам'яті правила). Змінене чи
+ * Відповіді власника від 30–31.12.2026, які застосунок записує сам — кожну один раз (позначка в пам'яті правила). Змінене чи
  * очищене після цього не повертається; кожна зміна — через наявний сервіс, з історією й аудитом.
  *
  * 1. «Ми самостійно виробляємо нашу продукцію» → customs.manufacturerConfirmed.
- * 2. HS-коди WHEELIE BAR: США — 8714999000, решта — 9503009900. Замінюються лише попередні коди (навпаки); інші, вписані
+ * 2. HS-коди (остаточне рішення 31.12.2026): США — 9503009900, решта — 8714999000. Замінюються лише попередні коди (навпаки); інші, вписані
  *    людиною, лишаються. Ті самі два коди, вписані в окремий варіант, прибираються — інакше вони перебивали б правило.
  * 3. Mystery Box Basic / Plus / Premium: коробки, правила пакування й дані товарів (products/mystery-box.ts).
  *
@@ -22,8 +22,8 @@ import { loadSettings, updateSetting } from "~/modules/settings/settings.server"
 import { saveWarehouseSettings } from "~/modules/warehouse/settings.server";
 import type { AutoRule } from "./engine.server";
 
-/** Коди, які діяли з 29.12.2026 і які власник виправив. */
-const REVERSED_HS = "US:9503009900|*:8714999000";
+/** Коди, які діяли до 31.12.2026 і які власник виправив. */
+const REVERSED_HS = "US:8714999000|*:9503009900";
 const TIER_NAME = { basic: "Basic", plus: "Plus", premium: "Premium" } as const;
 
 export const ownerAnswersRule: AutoRule = async ({ svc, memory }) => {
@@ -35,7 +35,7 @@ export const ownerAnswersRule: AutoRule = async ({ svc, memory }) => {
     customs.manufacturerConfirmed = true;
     filled += 1;
   }
-  const swapHs = !memory.has("hs") && hsRuleFingerprint(customs.wheelieBarHs) === REVERSED_HS;
+  const swapHs = !memory.has("hs-final") && hsRuleFingerprint(customs.wheelieBarHs) === REVERSED_HS;
   if (swapHs) {
     customs.wheelieBarHs = DEFAULT_WHEELIE_BAR_HS;
     filled += 1;
@@ -45,12 +45,12 @@ export const ownerAnswersRule: AutoRule = async ({ svc, memory }) => {
     if (!saved.ok) return { state: "failed" };
     if (swapHs) await revalidateHsOrders(svc, [values.customs.wheelieBarHs, customs.wheelieBarHs]);
   }
-  memory.add("manufacturer", "hs");
+  memory.add("manufacturer", "hs-final");
   let cleared = 0;
-  if (!memory.has("hsVariants")) {
+  if (!memory.has("hsVariants-final")) {
     // Лише за кодами, які назвав власник: інші коди в налаштуваннях — уже чиєсь пізніше рішення.
     if (hsRuleFingerprint(customs.wheelieBarHs) === hsRuleFingerprint(DEFAULT_WHEELIE_BAR_HS)) cleared = await clearRuleCodesFromVariants(svc, customs.wheelieBarHs);
-    memory.add("hsVariants");
+    memory.add("hsVariants-final");
   }
 
   const boxRules = { ...values.warehouse.boxRules };

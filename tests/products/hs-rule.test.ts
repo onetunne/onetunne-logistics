@@ -1,5 +1,5 @@
 /**
- * HS-код WHEELIE BAR за країною одержувача (рішення власника 30.12.2026): США — 8714999000, решта — 9503009900; ручний код
+ * HS-код WHEELIE BAR за країною одержувача (рішення власника 31.12.2026): США — 9503009900, решта — 8714999000; ручний код
  * товару важливіший; до звірки з митним брокером справжні накладні автоматично не створюються. Дані вигадані.
  */
 import { and, eq } from "drizzle-orm";
@@ -21,8 +21,8 @@ import { createWaybill, processPaidOrder } from "~/modules/shipments/waybill.ser
 import { createTestEnv, OWNER, STAFF, type TestEnv } from "../helpers";
 import { readCabinet } from "../helpers/real-waybill-data";
 
-const US = "8714999000";
-const REST = "9503009900";
+const US = "9503009900";
+const REST = "8714999000";
 const variant = { title: "Black", hsCode: null as string | null, weightGrams: 1800, overriddenFields: [] as never[] };
 
 describe("the rule (pure)", () => {
@@ -41,11 +41,10 @@ describe("the rule (pure)", () => {
     }
     expect(withHsRule(variant, bar, "CA", { ...RULE, defaultCode: "" })).toMatchObject({ hsCode: null });
   });
-  it("Mystery Box Premium holds a WHEELIE BAR and follows the same rule; Basic, Plus and unknown sets do not", () => {
-    const premium = { title: "ONE TUNNE — Winter Mystery Box Premium" };
-    expect(["US", "DE"].map((c) => withHsRule({ ...variant, title: "Kenzy wheelie bar / Black" }, premium, c, RULE).hsCode)).toEqual([US, REST]);
-    for (const title of ["ONE TUNNE — Winter Mystery Box Basic", "ONE TUNNE — Winter Mystery Box Plus", "ONE TUNNE — Winter Mystery Box Gold"])
-      expect(withHsRule(variant, { title }, "DE", RULE).hsCode, title).toBeNull();
+  it("the three Mystery Boxes follow the same rule; an unknown set does not", () => {
+    for (const tier of ["Basic", "Plus", "Premium"])
+      expect(["US", "DE"].map((c) => withHsRule(variant, { title: `ONE TUNNE — Winter Mystery Box ${tier}` }, c, RULE).hsCode), tier).toEqual([US, REST]);
+    expect(withHsRule(variant, { title: "ONE TUNNE — Winter Mystery Box Gold" }, "DE", RULE).hsCode).toBeNull();
   });
   it("settings saved before the rule existed get the owner's codes", () => {
     const { wheelieBarHs: _drop, ...old } = DEFAULT_SETTINGS.customs;
@@ -128,7 +127,7 @@ describe("orders, settings and automatic waybills", () => {
       await expect(saveHsRule(env.ctx(actor), { defaultCode: REST, rows: [] }, await version())).rejects.toBeInstanceOf(ForbiddenError);
     }
     // Без коду «для решти» код канадського замовлення зникає — воно одразу перевіряється й потрапляє в «Проблеми».
-    expect(await saveHsRule(env.ctx(OWNER), { defaultCode: "", rows: [{ country: "us", hsCode: "8714 99 90 00" }] }, await version())).toMatchObject({ ok: true });
+    expect(await saveHsRule(env.ctx(OWNER), { defaultCode: "", rows: [{ country: "us", hsCode: "9503 00 99 00" }] }, await version())).toMatchObject({ ok: true });
     expect([await codeOf(order.US), await codeOf(order.CA)]).toEqual([US, null]);
     expect([await hsIssues(order.US), await hsIssues(order.CA)]).toEqual([[], ["PRODUCT_HS_CODE_MISSING"]]);
     expect(await saveHsRule(env.ctx(OWNER), { defaultCode: REST, rows: [{ country: "US", hsCode: US }, { country: "", hsCode: "" }] }, await version())).toMatchObject({ ok: true });

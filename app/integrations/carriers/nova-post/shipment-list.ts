@@ -219,6 +219,9 @@ export function registrationAddressGiven(raw: unknown): { country: string | null
   return { country: country(recipient.countryCode), given: address !== null && Object.values(address).some((v) => str(v, 1) !== null) };
 }
 
+/** Назви полів адреси одержувача, які є у відповіді (без значень): чи взагалі перевізник повертає адресу реєстрації. */
+export const recipientFieldNames = (raw: unknown): string[] => Object.keys(obj(obj(raw)?.recipient) ?? {}).sort();
+
 /** Одна накладна списку → лише дозволені поля. Не об'єкт → null. */
 export function readListedShipment(raw: unknown): ListedShipment | null {
   const s = obj(raw);

@@ -1,6 +1,6 @@
 /**
- * Mystery Box: три набори — три коробки (рішення власника 30.12.2026: розміри й вага — його; HS-коди — як у прийнятих
- * накладних і полях Shopify). Чистий модуль.
+ * Mystery Box: три набори — три коробки (рішення власника 30.12.2026: розміри й вага — його; HS-код — за країною,
+ * те саме правило, що для WHEELIE BAR, hs-rule.ts). Чистий модуль.
  *
  * Матеріал і опис — за наповненням зі сторінок товарів магазину: LED, грипси (гума, пластик, металевий ключ), захист кабелю;
  * у Plus — сталеві краш-педи й тканинний чохол амортизатора; у Premium — сталевий WHEELIE BAR. Для Basic матеріал — той
@@ -18,8 +18,6 @@ export interface MysteryBoxData {
   weightGrams: number;
   material: string;
   customsDescription: string;
-  /** null — код залежить від країни, як у WHEELIE BAR (hs-rule.ts): у наборі є сам WHEELIE BAR. */
-  hsCode: string | null;
 }
 
 export const MYSTERY_BOXES: Readonly<Record<MysteryTier, MysteryBoxData>> = {
@@ -28,21 +26,18 @@ export const MYSTERY_BOXES: Readonly<Record<MysteryTier, MysteryBoxData>> = {
     weightGrams: 500,
     material: "plastic, metal, rubber",
     customsDescription: "ONE TUNNE Winter Box Basic (scooter accessories: LED lights, grips, cable protector)",
-    hsCode: "8714999000",
   },
   plus: {
     sizeMm: [250, 200, 150],
     weightGrams: 800,
     material: "steel, plastic, rubber, fabric",
     customsDescription: "ONE TUNNE Winter Box Plus (scooter accessories: LED lights, grips, metal crash pads, shock cover)",
-    hsCode: "8714999000",
   },
   premium: {
     sizeMm: [500, 200, 150],
     weightGrams: 2300,
     material: "steel, plastic, rubber, fabric",
     customsDescription: "ONE TUNNE Winter Box Premium (steel wheelie bar, LED lights, grips, cable protector, shock cover)",
-    hsCode: null,
   },
 };
 

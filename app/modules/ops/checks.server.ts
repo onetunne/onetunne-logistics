@@ -21,6 +21,7 @@ import { substituteDataProblems } from "~/modules/shipments/real-data";
 import { preflightWaybill, quoteRequest, quoteWaybill } from "~/modules/shipments/preflight.server";
 import { ACTIVE_SHIPMENT_STATUSES, dryRunShipmentRequest } from "~/modules/shipments/waybill.server";
 import { validateOrder } from "~/modules/validation";
+import { describePhone } from "~/modules/validation/phone";
 import type { RequestContext } from "~/server/types";
 import { packagingCatalog, packagingParcels, productFieldValues, registrationUse } from "./packaging-check.server";
 
@@ -253,6 +254,9 @@ async function whatIf(ctx: RequestContext, input: Extract<OpsInput, { check: "wh
 }
 
 /** «High Street 12A» → «w w m»: ні назв, ні номерів. */
+/** Форма запису телефону без самого номера. */
+const phoneShape = (phone: string | null) => ({ digits: phone?.replace(/\D/g, "").length ?? 0, plus: phone?.trim().startsWith("+") ?? false, zero: phone?.trim().startsWith("0") ?? false });
+
 export const addressShape = (line: string | null) =>
   line?.replace(/[\p{L}\p{N}'’]+/gu, (t) => (/^\d+$/.test(t) ? "9" : /\d/.test(t) ? "m" : "w")) ?? null;
 
@@ -279,6 +283,7 @@ async function orderCheck(ctx: RequestContext, input: Extract<OpsInput, { check:
     // Коди перевірки даних зараз (замовлення ручного режиму ще не має збережених проблем); значення покупця не показуються.
     validation: check.issues.map((i) => ({ code: i.code, severity: i.severity, field: i.field, fixes: i.suggestion?.candidates.length ?? 0 })),
     autoFixes: check.autoFixes.map((f) => f.ruleId),
+    phoneShape: { ...phoneShape(order.shipPhone), candidates: check.issues.find((i) => i.code === "PHONE_AMBIGUOUS")?.suggestion?.candidates.map(describePhone) ?? [] },
     items: items.map(itemView),
     preflight: p && {
       ready: p.ready,

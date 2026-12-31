@@ -44,6 +44,16 @@ export function isDigitPreserving(
   return true;
 }
 
+function isMobile(digits: string, country: CountryCode): boolean {
+  const type = parseSafe(digits, country)?.getType();
+  return type === "MOBILE" || type === "FIXED_LINE_OR_MOBILE";
+}
+
+/** Чи так записують номер у цій країні: мобільний, із її власним префіксом (0…), а не лише «підійшла довжина». */
+function writtenAsLocalMobile(digits: string, country: CountryCode): boolean {
+  return isMobile(digits, country) && parseSafe(digits, country)?.formatNational().replace(/\D/g, "") === digits;
+}
+
 function parseValid(digits: string, mode: "international" | { country: CountryCode }): string | null {
   const parsed = mode === "international" ? parseSafe(`+${digits}`) : parseSafe(digits, mode.country);
   if (!parsed || !parsed.isValid()) return null;
@@ -88,7 +98,13 @@ export function normalizePhone(
   const countries = [shippingCountry, ...alternateCountries]
     .map((c) => supportedCountry(c))
     .filter((c, i, all): c is CountryCode => c !== null && all.indexOf(c) === i);
+  const delivery = supportedCountry(shippingCountry);
+  const deliveryMobile = delivery !== null && parseValid(compact, { country: delivery }) !== null && isMobile(compact, delivery);
   for (const country of countries) {
+    // Рішення власника 31.12.2026: номер визначається за країною доставки, коли це однозначно. Мобільний країни доставки й
+    // запис, якого в іншій країні не буває (стаціонарний номер, без її «0» на початку), — однозначно: перевізник і так приймає
+    // лише мобільний країни одержувача. Звичайний мобільний запис обох країн лишається людині.
+    if (deliveryMobile && country !== delivery && !writtenAsLocalMobile(compact, country)) continue;
     const national = parseValid(compact, { country });
     if (national && !candidates.some((c) => c.e164 === national)) {
       candidates.push({

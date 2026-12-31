@@ -1,7 +1,7 @@
 /**
- * Дані наборів Mystery Box (mystery-box.ts) → варіанти: вага, матеріал, митний опис, HS-код. Лише перевизначення застосунку,
+ * Дані наборів Mystery Box (mystery-box.ts) → варіанти: вага, матеріал, митний опис. Лише перевизначення застосунку,
  * Shopify не змінюється. Кожне поле — щонайбільше раз на варіант: змінене чи очищене людиною не повертається.
- * Опис, матеріал і код заповнюються лише порожні; вага — завжди (власник назвав її замість ваги з Shopify).
+ * Опис і матеріал заповнюються лише порожні; вага — завжди (власник назвав її замість ваги з Shopify).
  */
 import { and, eq, inArray } from "drizzle-orm";
 import { auditLog, productVariants, products } from "~/db/schema";
@@ -11,7 +11,7 @@ import type { ServiceContext } from "~/server/types";
 import { effectiveVariant, readOverrides, type CustomsOverrides } from "./customs-overrides";
 import { MYSTERY_BOXES, mysteryTier } from "./mystery-box";
 
-const FIELDS = ["weightGrams", "material", "customsDescription", "hsCode"] as const;
+const FIELDS = ["weightGrams", "material", "customsDescription"] as const;
 
 export async function applyMysteryBoxData(ctx: ServiceContext): Promise<{ filled: number }> {
   requirePermission(ctx.actor, "orders.edit");
@@ -40,7 +40,7 @@ export async function applyMysteryBoxData(ctx: ServiceContext): Promise<{ filled
       const patch: CustomsOverrides = {};
       for (const f of FIELDS) {
         const value = data[f];
-        if (value === null || touched.has(`${id}:${f}`) || overrides[f] !== undefined) continue;
+        if (touched.has(`${id}:${f}`) || overrides[f] !== undefined) continue;
         if (f === "weightGrams" ? now.weightGrams === value : String(now[f] ?? "").trim() !== "") continue;
         Object.assign(patch, { [f]: value });
       }

@@ -41,6 +41,7 @@ import {
   METAFIELD_VARIANTS_PAGE_SIZE,
   MORE_METAFIELDS_PAGE_SIZE,
   PRODUCT_METAFIELDS_FIRST,
+  ORDER_EXTRA_FIELDS_LIMIT,
   PRODUCT_TEXTS_PAGE_SIZE,
   VARIANT_METAFIELDS_FIRST,
 } from "~/integrations/shopify/product-fields-graphql";
@@ -97,6 +98,7 @@ const SIZES: Record<string, Record<string, unknown>> = {
   OtProductFieldDefinitions: { ownerType: "PRODUCTVARIANT", first: FIELD_DEFINITIONS_PAGE_SIZE, after: null },
   OtActiveProductMetafields: { first: METAFIELD_PRODUCTS_PAGE_SIZE, after: null, metafields: PRODUCT_METAFIELDS_FIRST },
   OtProductTexts: { first: PRODUCT_TEXTS_PAGE_SIZE, after: null },
+  OtOrderExtraFields: { ids: Array.from({ length: ORDER_EXTRA_FIELDS_LIMIT }, (_, i) => `gid://shopify/Order/${i}`) },
   OtActiveVariantMetafields: { first: METAFIELD_VARIANTS_PAGE_SIZE, after: null, metafields: VARIANT_METAFIELDS_FIRST },
   OtMoreMetafields: { id: GID, first: MORE_METAFIELDS_PAGE_SIZE, after: "c1" },
   OtVariantCountryHsCodes: { first: COUNTRY_HS_VARIANTS_PAGE_SIZE, after: null, codes: COUNTRY_HS_CODES_FIRST },

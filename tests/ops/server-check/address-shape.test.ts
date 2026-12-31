@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { registrationAddressGiven } from "~/integrations/carriers/nova-post/shipment-list";
+import { recipientFieldNames, registrationAddressGiven } from "~/integrations/carriers/nova-post/shipment-list";
 import { addressShape } from "~/modules/ops/checks.server";
 
 it("the address shape shows no street name and no number", () => {
@@ -14,4 +14,6 @@ it("the registration check says only whether the address was given", () => {
   expect(registrationAddressGiven(raw({ city: "", street: null }))).toEqual({ country: "DE", given: false });
   expect(registrationAddressGiven(raw(null))).toEqual({ country: "DE", given: false });
   expect(registrationAddressGiven({})).toBeNull();
+  expect(recipientFieldNames(raw({ city: "Berlin" }))).toEqual(["countryCode", "name", "registrationAddressRecipient"]);
+  expect(recipientFieldNames(null)).toEqual([]);
 });
