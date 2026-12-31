@@ -31,6 +31,8 @@ export const APP_STATE_KEYS = [
   "state.orders_check",
   /** Які поля товарів (метаполя) заповнено в Shopify — лише назви полів і кількості (shopify-sync/product-fields.server.ts). */
   "state.shopify_product_fields",
+  /** Коробки, які люди обрали для нестандартного складу (packaging/box-memory.server.ts). */
+  "state.box_memory",
 ] as const;
 export type AppStateKey = (typeof APP_STATE_KEYS)[number];
 

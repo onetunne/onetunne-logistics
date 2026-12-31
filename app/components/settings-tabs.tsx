@@ -80,6 +80,50 @@ export function BoxesCard({ boxes }: { boxes: BoxOverview[] }) {
   );
 }
 
+export type RememberedBox = { key: string; goods: string; box: string; orderNumber: string; at: string };
+
+/** Коробки, які люди обрали для нестандартного складу; «Забути» — лише з правом змінювати налаштування. */
+export function BoxMemoryCard({ rows, canManage, result, pending }: { rows: RememberedBox[]; canManage: boolean; result: Parameters<typeof ActionBanner>[0]["data"]; pending: boolean }) {
+  const t = useT();
+  const locale = useLocale();
+  return (
+    <Card title={t("settingsTabs.boxMemory.title")} description={t("settingsTabs.boxMemory.body")}>
+      <Stack gap={2}>
+        <ActionBanner data={result} />
+        {rows.length === 0 ? (
+          <Text tone="subdued">{t("settingsTabs.boxMemory.empty")}</Text>
+        ) : (
+          <DataTable<RememberedBox>
+            caption={t("settingsTabs.boxMemory.title")}
+            rows={rows}
+            rowKey={(r) => r.key}
+            columns={[
+              { key: "goods", header: t("settingsTabs.boxMemory.col.goods"), primary: true, render: (r) => r.goods },
+              { key: "box", header: t("settingsTabs.boxMemory.col.box"), render: (r) => r.box },
+              { key: "from", header: t("settingsTabs.boxMemory.col.from"), render: (r) => `${r.orderNumber}, ${formatDateTime(r.at, locale)}` },
+              {
+                key: "forget",
+                header: "",
+                align: "end",
+                render: (r) =>
+                  canManage ? (
+                    <Form method="post">
+                      <input type="hidden" name="intent" value="forgetBox" />
+                      <input type="hidden" name="key" value={r.key} />
+                      <Button type="submit" variant="plain" loading={pending} aria-label={t("settingsTabs.boxMemory.forgetLabel", { goods: r.goods })}>
+                        {t("settingsTabs.boxMemory.forget")}
+                      </Button>
+                    </Form>
+                  ) : null,
+              },
+            ]}
+          />
+        )}
+      </Stack>
+    </Card>
+  );
+}
+
 export function DimensionsCard({ mapped }: { mapped: boolean }) {
   const t = useT();
   const { basePath } = useShell();

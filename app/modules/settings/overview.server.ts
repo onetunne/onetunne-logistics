@@ -1,6 +1,7 @@
 /**
  * Дані для вкладок «Налаштувань»: коробки складу (огляд) та «Історія дій» (журнал audit_log без персональних даних).
  */
+import { listBoxMemory } from "~/modules/packaging/box-memory.server";
 import { and, desc, eq, inArray, like, or, type SQL } from "drizzle-orm";
 import type { DbOrTx } from "~/db/client.server";
 import { auditLog, packagingMaterials, staffMembers } from "~/db/schema";
@@ -41,6 +42,12 @@ export interface BoxOverview {
   heightMm: number | null;
   tareWeightGrams: number | null;
   maxWeightGrams: number | null;
+}
+
+/** Коробки, запам'ятовані для нестандартного складу (packaging/box-memory.server.ts), з назвою коробки. */
+export async function loadBoxMemoryView(db: DbOrTx) {
+  const [entries, boxes] = [await listBoxMemory(db), await db.select({ id: packagingMaterials.id, name: packagingMaterials.name }).from(packagingMaterials)];
+  return entries.map(({ boxId, ...e }) => ({ ...e, box: boxes.find((b) => b.id === boxId)?.name ?? "—" }));
 }
 
 /** Активні коробки й конверти складу (без собівартості). */

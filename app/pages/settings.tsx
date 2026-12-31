@@ -82,8 +82,10 @@ import {
 } from "~/modules/carrier-review/nova-post-review.server";
 import { loadSavedReview, runAndSaveReview } from "~/modules/carrier-review/review-state.server";
 import { REVIEW_SENDER_APPLY_KEYS, type ReviewSenderApplyKey } from "~/modules/carrier-review/nova-post-review";
-import { BoxesCard, DimensionsCard, HistoryCard, LinkCard, SettingsTabs, TransferCards } from "~/components/settings-tabs";
+import { BoxesCard, BoxMemoryCard, DimensionsCard, HistoryCard, LinkCard, SettingsTabs, TransferCards } from "~/components/settings-tabs";
+import { forgetBox } from "~/modules/packaging/box-memory.server";
 import {
+  loadBoxMemoryView,
   loadBoxOverview,
   loadHistory,
   parseHistoryFilter,
@@ -168,6 +170,7 @@ const INTENTS = [
   "disableCheckout",
   "saveTracking",
   "saveWarehouse",
+  "forgetBox",
   "saveTestCarrier",
   "saveMonitoring",
   "resetDemo",
@@ -309,6 +312,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     isOwner,
     historyFilter,
     boxes: tab === "packaging" || tab === "all" ? await loadBoxOverview(ctx.db) : [],
+    boxMemory: tab === "packaging" || tab === "all" ? await loadBoxMemoryView(ctx.db) : [],
     history: tab === "history" ? (isOwner ? await loadHistory(ctx.db, ctx.actor, historyFilter) : null) : null,
     /** «Готовність до запуску» — лише власник. */
     readiness: tab === "readiness" && isOwner ? await loadReadinessTab(ctx) : null,
@@ -836,6 +840,10 @@ async function runIntent(ctx: RequestContext, intent: Intent, form: FormData): P
         ? { ok: true, message: "settings.warehouse.savedWithAlerts", params: { opened: alerts.opened, resolved: alerts.resolved } }
         : { ok: true, message: "result.settings.saved" };
     }
+    case "forgetBox":
+      return (await forgetBox(ctx, formString(form, "key")))
+        ? { ok: true, message: "settingsTabs.boxMemory.forgotten" }
+        : { ok: true, message: "settingsTabs.boxMemory.alreadyForgotten", tone: "info" };
     case "saveTestCarrier": {
       if (ctx.mode !== "demo") throw new Response("Not Found", { status: 404 });
       requirePermission(ctx.actor, "settings.manage");
@@ -1114,6 +1122,8 @@ export default function SettingsPage() {
     return { result, pending: pendingIntent === intent, fieldError: fieldErrorFn(t, result) };
   };
 
+  const { fieldError: _none, ...boxMemoryProps } = sectionProps("forgetBox");
+
   // «Магазин Shopify» — завжди першим для власника (на нього веде кнопка червоного попередження, #shopify-store).
   const storeSection =
     data.store?.kind === "status" ? (
@@ -1220,6 +1230,7 @@ export default function SettingsPage() {
       content = (
         <>
           <BoxesCard boxes={data.boxes} />
+          <BoxMemoryCard rows={data.boxMemory} canManage={data.can.manage} {...boxMemoryProps} />
           <PackagingSection data={data} {...sectionProps("savePackaging")} />
           <WarehouseSection data={data} {...sectionProps("saveWarehouse")} />
         </>

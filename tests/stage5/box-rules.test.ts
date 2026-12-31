@@ -5,6 +5,7 @@ import { SYSTEM_ACTOR } from "~/domain/permissions";
 import { boxRulesRule } from "~/modules/autoconfig/rules-boxes.server";
 import { loadLineItems, loadOrderRow } from "~/modules/orders/repository.server";
 import { boxRuleFor, selectOrderBox, type BoxRuleLine } from "~/modules/packaging/box-rules";
+import { NO_BOX_MEMORY } from "~/modules/packaging/box-memory";
 import type { Box } from "~/modules/packaging/box-selection";
 import { createMaterial } from "~/modules/packaging/materials.server";
 import { planParcelBox } from "~/modules/packaging/parcel.server";
@@ -66,10 +67,10 @@ describe("selectOrderBox", () => {
   const rules = { ...NO_BOX_RULES, bar: "main" };
   it("коробка правила має існувати, бути активною, з габаритами й витримувати вагу; інакше — звичайний підбір", () => {
     const small = box("small", { innerLengthMm: 100 });
-    expect(selectOrderBox([line(BAR)], [small, box("main")], rules)).toMatchObject({ reason: "rule", box: { code: "main" } });
+    expect(selectOrderBox([line(BAR)], [small, box("main")], rules, NO_BOX_MEMORY)).toMatchObject({ reason: "rule", box: { code: "main" } });
     for (const broken of [box("other"), box("main", { active: false }), box("main", { innerHeightMm: null }), box("main", { maxWeightGrams: 1000 })])
-      expect(selectOrderBox([line(BAR)], [small, broken], rules)).toMatchObject({ reason: "weight_only", box: { code: "small" } });
-    expect(selectOrderBox([line(BAR)], [small, box("main")], NO_BOX_RULES)).toMatchObject({ reason: "weight_only" });
+      expect(selectOrderBox([line(BAR)], [small, broken], rules, NO_BOX_MEMORY)).toMatchObject({ reason: "weight_only", box: { code: "small" } });
+    expect(selectOrderBox([line(BAR)], [small, box("main")], NO_BOX_RULES, NO_BOX_MEMORY)).toMatchObject({ reason: "weight_only" });
   });
 });
 

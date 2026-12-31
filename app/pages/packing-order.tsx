@@ -300,7 +300,7 @@ export async function action({ request, params }: ActionFunctionArgs): Promise<P
             ok: true,
             message: r.changed.length > 0 ? "packing.parcel.savedOrder" : "packing.parcel.noChanges",
             params: { count: r.changed.length },
-            extra: ignored ? ["packing.parcel.weightIgnoredSaved"] : [],
+            extra: [...(ignored ? ["packing.parcel.weightIgnoredSaved"] : []), ...(r.remembered ? ["packing.parcel.boxRemembered"] : [])],
             tone: ignored ? "warning" : r.changed.length > 0 ? "success" : "info",
           };
         }
@@ -310,7 +310,7 @@ export async function action({ request, params }: ActionFunctionArgs): Promise<P
           ok: true,
           message: r.changed.length > 0 ? "packing.parcel.saved" : "packing.parcel.noChanges",
           params: { count: r.changed.length },
-          extra: [...(ignored ? ["packing.parcel.weightIgnoredSaved"] : []), ...(r.mismatch ? ["packing.parcel.mismatch"] : [])],
+          extra: [...(ignored ? ["packing.parcel.weightIgnoredSaved"] : []), ...(r.mismatch ? ["packing.parcel.mismatch"] : []), ...(r.remembered ? ["packing.parcel.boxRemembered"] : [])],
           tone: r.mismatch || ignored ? "warning" : r.changed.length > 0 ? "success" : "info",
         };
       }

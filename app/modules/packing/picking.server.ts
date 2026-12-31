@@ -35,6 +35,8 @@ import { redact } from "~/lib/logger.server";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { effectiveLineQuantity } from "~/modules/inventory/quantities";
 import { loadLineItems, loadOrderRow, type LineItemWithVariant, type OrderRow, type ShipmentRow } from "~/modules/orders/repository.server";
+import { NO_BOX_MEMORY } from "~/modules/packaging/box-memory";
+import { loadBoxMemory } from "~/modules/packaging/box-memory.server";
 import { selectOrderBox } from "~/modules/packaging/box-rules";
 import { type SelectBoxReason } from "~/modules/packaging/box-selection";
 import { consumeMaterialsForPacking, materialsPlanKey, planPackingMaterials, type PackingMaterialLine } from "~/modules/packaging/consumption.server";
@@ -988,13 +990,14 @@ export async function listPickingQueue(
   const needSelection = rows.some((r) => !(r.boxMaterialId && named.has(r.boxMaterialId)) && !(r.order.parcelBoxMaterialId && named.has(r.order.parcelBoxMaterialId)));
   const candidates = needSelection ? await loadBoxCandidates(db) : [];
   const { boxFillPercent, boxRules } = await getSetting(db, "warehouse");
+  const memory = needSelection ? await loadBoxMemory(db) : NO_BOX_MEMORY;
 
   const out: PickingQueueRow[] = [];
   for (const r of rows) {
     const items = await loadLineItems(db, r.order.id);
     const picking = pickingItems(items);
     let box = (r.boxMaterialId && named.get(r.boxMaterialId)) || (r.order.parcelBoxMaterialId && named.get(r.order.parcelBoxMaterialId)) || null;
-    if (!box && candidates.length > 0) box = selectOrderBox(items, candidates, boxRules, { fillFactor: boxFillPercent / 100 }).box?.name ?? null;
+    if (!box && candidates.length > 0) box = selectOrderBox(items, candidates, boxRules, memory, { fillFactor: boxFillPercent / 100 }).box?.name ?? null;
     const shipment = r.shipmentStatus ? { status: r.shipmentStatus, waybillNumber: r.shipmentWaybill, handedOverAt: r.shipmentHandedOverAt, trackingStatus: r.shipmentTracking } : null;
     const taken = r.packingStatus === "in_progress" && Boolean(r.startedBy);
     out.push({

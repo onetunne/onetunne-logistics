@@ -47,8 +47,9 @@ import { redact } from "~/lib/logger.server";
 import { writeAudit } from "~/modules/audit/audit.server";
 import { loadLineItems, loadOrderRow, toValidationInput, type LineItemWithVariant, type OrderRow, type ShipmentRow } from "~/modules/orders/repository.server";
 import { validateOrderInTx } from "~/modules/orders/workflow.server";
+import { rememberBox } from "~/modules/packaging/box-memory.server";
 import { isReliableSelection } from "~/modules/packaging/box-rules";
-import { BOX_KINDS } from "~/modules/packaging/box-selection";
+import { BOX_KINDS, isSelectableBox } from "~/modules/packaging/box-selection";
 import { consumeMaterialsForPacking, materialsPlanKey, planPackingMaterials, type ConsumeMaterialsResult } from "~/modules/packaging/consumption.server";
 import { manualWeightUse, minPlausibleManualWeight, parcelGoodsWeightGrams, type ParcelWeightCheck } from "~/modules/packaging/parcel";
 import {
@@ -630,6 +631,8 @@ export interface ParcelInput {
 export interface SaveParcelResult {
   /** Змінені поля замовлення (orders.parcel_*), для історії. */
   changed: string[];
+  /** Коробку запам'ятано для наступних замовлень із таким самим складом. */
+  remembered: boolean;
   version: number;
   mismatch: ParcelMismatch | null;
   /**
@@ -667,6 +670,19 @@ async function revalidateWeighedOrder(tx: Tx, ctx: ServiceContext, order: OrderR
 }
 
 /**
+ * Людина обрала коробку для складу, якого не покриває правило власника, — запам'ятати її для наступних таких замовлень
+ * (packaging/box-memory.ts). Та сама коробка, яку застосунок і так підібрав би, або склад із правилом — нічого не змінюється.
+ */
+async function rememberManualBox(tx: Tx, ctx: ServiceContext, order: OrderRow, chosen: { id: string; code: string }): Promise<boolean> {
+  const items = await loadLineItems(tx, order.id);
+  const current = await selectBoxForOrder(tx, order.id, { items });
+  if (current.reason === "rule" || (isReliableSelection(current.reason) && current.box?.id === chosen.id)) return false;
+  const box = await loadBox(tx, chosen.id);
+  if (!box || !isSelectableBox(box)) return false;
+  return rememberBox(tx, ctx, order, items, chosen);
+}
+
+/**
  * Ручне коригування посилки на рівні замовлення (orders.parcel_*: коробка, вага, габарити) з історією order_changes
  * (поля parcel.*, джерело manual) і журналом order.parcel_updated. Викликати під блокуванням рядка замовлення.
  * currentBoxId — уже вибрана коробка (її можна лишити навіть неактивною); нова — лише активна box | mailer.
@@ -679,7 +695,7 @@ export async function applyOrderParcel(
   order: OrderRow,
   v: ParsedParcelInput,
   meta: { packingId: string | null; currentBoxId: string | null; stage: "packing" | "before_waybill" },
-): Promise<{ changes: string[]; patch: Partial<OrderRow>; version: number }> {
+): Promise<{ changes: string[]; patch: Partial<OrderRow>; version: number; remembered: boolean }> {
   let boxCode: string | null = null;
   if (v.boxMaterialId) {
     const box = await loadBox(tx, v.boxMaterialId);
@@ -702,6 +718,7 @@ export async function applyOrderParcel(
     patch.parcelBoxMaterialId = v.boxMaterialId;
   }
   let version = order.version;
+  let remembered = false;
   if (changes.length > 0) {
     const [row] = await tx
       .update(orders)
@@ -717,10 +734,11 @@ export async function applyOrderParcel(
       fields: changes.map((c) => c.field),
       stage: meta.stage,
     });
+    if (patch.parcelBoxMaterialId && boxCode) remembered = await rememberManualBox(tx, ctx, order, { id: patch.parcelBoxMaterialId, code: boxCode });
   }
   const weighedBefore = order.status === "needs_correction" && order.parcelWeightGrams !== null;
   if (patch.parcelWeightGrams !== undefined || weighedBefore) version = await revalidateWeighedOrder(tx, ctx, order, version);
-  return { changes: changes.map((c) => c.field), patch, version };
+  return { changes: changes.map((c) => c.field), patch, version, remembered };
 }
 
 /**
@@ -739,7 +757,7 @@ export async function savePackingParcel(ctx: ServiceContext, orderId: string, in
     if (packing.version !== v.expectedVersion) throw new ConflictError();
     const packed = packing.status === "packed";
     if (packed && v.boxMaterialId !== packing.boxMaterialId) throw new DomainError("packing.error.boxLocked", 409);
-    const { changes, patch } = await applyOrderParcel(tx, ctx, order, v, { packingId: packing.id, currentBoxId: packing.boxMaterialId, stage: "packing" });
+    const { changes, patch, remembered } = await applyOrderParcel(tx, ctx, order, v, { packingId: packing.id, currentBoxId: packing.boxMaterialId, stage: "packing" });
     const now = ctx.now();
     const [updated] = await tx
       .update(orderPacking)
@@ -756,7 +774,7 @@ export async function savePackingParcel(ctx: ServiceContext, orderId: string, in
       .returning();
     const fresh = { ...order, ...patch };
     const mismatch = await parcelMismatchFor(tx, fresh, updated!, await findActiveShipment(tx, id));
-    return { changed: changes, version: updated!.version, mismatch, weightCheck: await loadParcelWeightCheck(tx, fresh) };
+    return { changed: changes, remembered, version: updated!.version, mismatch, weightCheck: await loadParcelWeightCheck(tx, fresh) };
   });
 }
 
@@ -765,6 +783,8 @@ export const PRE_WAYBILL_PARCEL_STATUSES = ["paid", "awaiting_review", "needs_co
 
 export interface SaveOrderParcelResult {
   changed: string[];
+  /** Коробку запам'ятано для наступних замовлень із таким самим складом. */
+  remembered: boolean;
   /** Нова версія замовлення (orders.version) — для наступного збереження форми. */
   version: number;
   /** Як у SaveParcelResult: зважена вага, яку нова накладна не використає без підтвердження власника. */
@@ -791,7 +811,7 @@ export async function saveOrderParcel(ctx: ServiceContext, orderId: string, inpu
     if (await findActiveShipment(tx, id)) throw new DomainError("packing.error.parcelHasWaybill", 409);
     if (order.version !== v.expectedVersion) throw new ConflictError();
     const r = await applyOrderParcel(tx, ctx, order, v, { packingId: null, currentBoxId: order.parcelBoxMaterialId, stage: "before_waybill" });
-    return { changed: r.changes, version: r.version, weightCheck: await loadParcelWeightCheck(tx, { ...order, ...r.patch }) };
+    return { changed: r.changes, remembered: r.remembered, version: r.version, weightCheck: await loadParcelWeightCheck(tx, { ...order, ...r.patch }) };
   });
 }
 

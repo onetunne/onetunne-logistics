@@ -68,6 +68,8 @@ export interface SelectBoxOptions {
 export type SelectBoxSuccessReason =
   /** Коробка за правилом власника для складу замовлення (box-rules.ts). */
   | "rule"
+  /** Коробка, яку людина вже обрала для такого самого складу (box-memory.ts). */
+  | "remembered"
   /** Усі товари мають габарити й вагу перевірено. */
   | "fits"
   /** Частина товарів без габаритів: вони враховані лише вагою (неточно). */
@@ -91,6 +93,7 @@ export type SelectBoxReason = SelectBoxSuccessReason | SelectBoxFailureReason;
 
 export const SELECT_BOX_REASONS: readonly SelectBoxReason[] = [
   "rule",
+  "remembered",
   "fits",
   "partial_dimensions",
   "weight_only",

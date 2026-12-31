@@ -19,6 +19,7 @@ import { z } from "zod";
 import type { DbOrTx } from "~/db/client.server";
 import { productVariants, products } from "~/db/schema";
 import { resolveCustomsPayer } from "~/modules/customs/customs-fees.server";
+import { loadBoxMemory } from "~/modules/packaging/box-memory.server";
 import { isReliableSelection, selectOrderBox, type BoxRuleLine } from "~/modules/packaging/box-rules";
 import { boxPackage, type PackageSpec } from "~/modules/packaging/parcel";
 import { loadBoxCandidates } from "~/modules/packaging/parcel.server";
@@ -689,7 +690,7 @@ export async function computeCheckoutRates(deps: CheckoutRatesDeps, request: Sho
     };
 
     // Та сама коробка, що й у накладній (planParcelBox); товар, якого немає в застосунку, правило не вгадує.
-    const selected = unknownGoods ? null : selectOrderBox(goods, await loadBoxCandidates(deps.db), settings.warehouse.boxRules, { fillFactor: settings.warehouse.boxFillPercent / 100 });
+    const selected = unknownGoods ? null : selectOrderBox(goods, await loadBoxCandidates(deps.db), settings.warehouse.boxRules, await loadBoxMemory(deps.db), { fillFactor: settings.warehouse.boxFillPercent / 100 });
     const box = selected?.box && isReliableSelection(selected.reason) ? boxPackage(selected.box) : undefined;
     const outcome = await runQuote(deps, settings, { destination, items, declaredValue, box }, { useCache: true });
     if (outcome.kind !== "no_rates_carrier") log.carrier = outcome.carrier.code;

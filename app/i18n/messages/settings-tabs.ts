@@ -22,6 +22,16 @@ const messages: MessageModule = {
     "settingsTabs.subtitle": "Виберіть категорію",
     "settingsTabs.missing": "Не заповнено: {count}",
 
+    "settingsTabs.boxMemory.title": "Запам'ятовані коробки",
+    "settingsTabs.boxMemory.body": "Нестандартні набори товарів: яку коробку для них обрали востаннє. Наступне замовлення з таким самим складом отримає її автоматично — у накладній, розрахунку доставки й пакуванні.",
+    "settingsTabs.boxMemory.empty": "Поки порожньо. Коли в замовленні з незвичним складом оберуть коробку, вона з'явиться тут.",
+    "settingsTabs.boxMemory.col.goods": "Склад замовлення",
+    "settingsTabs.boxMemory.col.box": "Коробка",
+    "settingsTabs.boxMemory.col.from": "Обрано в замовленні",
+    "settingsTabs.boxMemory.forget": "Забути",
+    "settingsTabs.boxMemory.forgetLabel": "Забути коробку: {goods}",
+    "settingsTabs.boxMemory.forgotten": "Забуто. Для цього складу коробку знову обирає людина.",
+    "settingsTabs.boxMemory.alreadyForgotten": "Цього запису вже немає.",
     "settingsTabs.boxes.title": "Коробки й конверти складу",
     "settingsTabs.boxes.body":
       "Розміри (мм), вага тари й найбільша вага для автоматичного підбору коробки. Коробки складу використовуються при пакуванні та в накладній.",
@@ -155,6 +165,16 @@ const messages: MessageModule = {
     "settingsTabs.subtitle": "Choose a category",
     "settingsTabs.missing": "Missing: {count}",
 
+    "settingsTabs.boxMemory.title": "Remembered boxes",
+    "settingsTabs.boxMemory.body": "Unusual sets of goods and the box last chosen for them. The next order with the same set gets it automatically — in the waybill, the shipping rate and packing.",
+    "settingsTabs.boxMemory.empty": "Nothing yet. When someone chooses a box for an unusual order, it appears here.",
+    "settingsTabs.boxMemory.col.goods": "Order contents",
+    "settingsTabs.boxMemory.col.box": "Box",
+    "settingsTabs.boxMemory.col.from": "Chosen in order",
+    "settingsTabs.boxMemory.forget": "Forget",
+    "settingsTabs.boxMemory.forgetLabel": "Forget the box: {goods}",
+    "settingsTabs.boxMemory.forgotten": "Forgotten. A person chooses the box for this set again.",
+    "settingsTabs.boxMemory.alreadyForgotten": "This entry is already gone.",
     "settingsTabs.boxes.title": "Warehouse boxes and mailers",
     "settingsTabs.boxes.body":
       "Size (mm), tare weight and max weight used to pick a box automatically. Warehouse boxes are used for packing and in the waybill.",

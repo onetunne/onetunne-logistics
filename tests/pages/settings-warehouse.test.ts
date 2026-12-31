@@ -4,10 +4,11 @@ import { Outlet, StaticRouterProvider, createStaticHandler, createStaticRouter }
 import { and, count, eq, isNull } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ShellData } from "~/components/shell-types";
-import { stockAlerts, stockItems } from "~/db/schema";
+import { packagingMaterials, stockAlerts, stockItems } from "~/db/schema";
 import { PERMISSIONS } from "~/domain/permissions";
 import { DICTIONARIES } from "~/i18n";
 import { resetEnvCache } from "~/lib/env.server";
+import { writeAppState } from "~/modules/settings/app-state.server";
 import { getSetting } from "~/modules/settings/settings.server";
 import { demoRoleCookie } from "~/server/cookies.server";
 import { getDemoRuntime } from "~/server/demo-runtime.server";
@@ -78,6 +79,20 @@ const fields = (version: number, over: Fields = {}): Fields => ({
 });
 
 describe("settings → warehouse", () => {
+  it("remembered boxes: shown with the box name; the owner forgets one, a worker may not", async () => {
+    const handle = await db();
+    const [box] = await handle.select().from(packagingMaterials).where(eq(packagingMaterials.kind, "box")).limit(1);
+    const entry = { key: "k1", boxId: box!.id, goods: "1× BAR + 1× DAMPER", orderNumber: "#1", at: new Date().toISOString() };
+    await writeAppState(handle, { key: "state.box_memory", format: 1, shop: null }, [entry], { now: new Date(), actorId: "x" });
+    expect((await load()).boxMemory).toEqual([{ key: "k1", goods: entry.goods, orderNumber: "#1", at: entry.at, box: box!.name }]);
+    const denied = await act({ intent: "forgetBox", key: "k1" }, "staff").catch((e: unknown) => e);
+    expect(denied).not.toMatchObject({ ok: true });
+    expect((await load()).boxMemory).toHaveLength(1);
+    expect(await act({ intent: "forgetBox", key: "k1" })).toMatchObject({ ok: true, message: "settingsTabs.boxMemory.forgotten" });
+    expect(await act({ intent: "forgetBox", key: "k1" })).toMatchObject({ ok: true, tone: "info" });
+    expect((await load()).boxMemory).toEqual([]);
+  });
+
   it("box filling percent: saved from the form, kept when the field is absent, range-checked", async () => {
     let { version } = (await load()).warehouse;
     expect(await act(fields(version, { boxFillPercent: "80" }))).toMatchObject({ ok: true });

@@ -224,6 +224,7 @@ const messages: MessageModule = {
     "packaging.check.noMaterials": "Жоден шаблон не підходить — матеріали не додаються.",
     // Причини підбору коробки
     "packaging.boxReason.rule": "За правилом «Коробка для замовлення» (Налаштування → Коробки).",
+    "packaging.boxReason.remembered": "Цю коробку вже обирали для такого самого складу.",
     "packaging.boxReason.fits": "Підібрано за габаритами й вагою (найменша, що вміщує).",
     "packaging.boxReason.partial_dimensions": "Неточно: частина товарів без габаритів (враховано лише вагою). Перевірте вручну.",
     "packaging.boxReason.weight_only": "Неточно: у товарів немає габаритів, підібрано лише за вагою. Перевірте вручну.",
@@ -473,6 +474,7 @@ const messages: MessageModule = {
     "packaging.check.goodsValue": "Units: {units}, with dimensions: {measured}, weight: {weight}",
     "packaging.check.noMaterials": "No template matches — no materials are added.",
     "packaging.boxReason.rule": "By the “Box for the order” rule (Settings → Boxes).",
+    "packaging.boxReason.remembered": "This box was already chosen for the same set of goods.",
     "packaging.boxReason.fits": "Selected by dimensions and weight (the smallest that fits).",
     "packaging.boxReason.partial_dimensions": "Approximate: some items have no dimensions (weight only). Check manually.",
     "packaging.boxReason.weight_only": "Approximate: items have no dimensions, selected by weight only. Check manually.",

@@ -11,6 +11,7 @@ import { cabinetClient, readPage } from "~/modules/carrier-review/cabinet.server
 import { loadMatchContext } from "~/modules/carrier-review/waybill-match.server";
 import { matchWaybillsToOrders, waybillRef } from "~/modules/carrier-review/waybill-order-match";
 import { loadLineItemsByOrder } from "~/modules/bulk-operations/candidates.server";
+import { listBoxMemory } from "~/modules/packaging/box-memory.server";
 import { parcelGoods, parcelGoodsWeightGrams } from "~/modules/packaging/parcel";
 import { effectiveVariant } from "~/modules/products/customs-overrides";
 import { getSetting } from "~/modules/settings/settings.server";
@@ -50,6 +51,7 @@ export async function packagingCatalog(ctx: RequestContext, input: { days: numbe
   }
   return {
     boxRules: (await getSetting(ctx.db, "warehouse")).boxRules,
+    boxMemory: (await listBoxMemory(ctx.db)).map(({ goods, boxId }) => ({ goods, box: name(boxId) })),
     // Поля товарів, які магазин заповнює в Shopify: лише назви й кількості.
     shopifyFields: fields?.fields.map((f) => ({ ...f })) ?? null,
     products: goods.map((p) => ({
