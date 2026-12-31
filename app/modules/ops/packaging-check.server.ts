@@ -6,7 +6,7 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull } from "drizzle-orm";
 import { collections, kitTemplateCollections, kitTemplateLines, kitTemplateProducts, kitTemplates, orderLineItems, orders, packagingMaterials, productCollections, productVariants, products } from "~/db/schema";
 import { ORDER_EXTRA_FIELDS_LIMIT, ORDER_EXTRA_FIELDS_QUERY, type OrderExtraFields, PRODUCT_TEXTS_PAGE_SIZE, PRODUCT_TEXTS_QUERY, type GqlPage } from "~/integrations/shopify/product-fields-graphql";
-import { isInternationalFromUkraine, recipientFieldNames, registrationAddressGiven, type ListedShipment } from "~/integrations/carriers/nova-post/shipment-list";
+import { isInternationalFromUkraine, recipientFieldNames, registrationAddressUse, type ListedShipment } from "~/integrations/carriers/nova-post/shipment-list";
 import { cabinetClient, readPage } from "~/modules/carrier-review/cabinet.server";
 import { loadMatchContext } from "~/modules/carrier-review/waybill-match.server";
 import { matchWaybillsToOrders, waybillRef } from "~/modules/carrier-review/waybill-order-match";
@@ -93,19 +93,21 @@ export async function productFieldValues(ctx: RequestContext) {
   return { found: true, texts, products: rows.map((r) => ({ title: goods.find((g) => g.gid === r.productId)?.title ?? null, values: r.values })) };
 }
 
-/** У скількох накладних кабінету (за країнами) передано адресу реєстрації одержувача: лише кількості. */
+/** Адреса реєстрації одержувача в накладних кабінету (за країнами) проти адреси доставки: лише кількості. */
 export async function registrationUse(ctx: RequestContext, input: { pages: number }) {
   const client = cabinetClient(ctx);
   if (!client) return { found: false };
-  const countries: Record<string, { given: number; absent: number }> = {};
+  const countries: Record<string, Record<string, number>> = {};
   const fields = new Set<string>();
   for (let page = 1; page <= input.pages; page++) {
     const res = await client.request<{ items?: unknown[] }>("GET", "/shipments", undefined, { query: { limit: "100", page: String(page) } });
     if (res.status !== 200 || !Array.isArray(res.body?.items)) return { found: false, page, status: res.status };
     for (const raw of res.body.items) {
-      const r = registrationAddressGiven(raw);
+      const r = registrationAddressUse(raw);
       for (const f of recipientFieldNames(raw)) fields.add(f);
-      if (r?.country) (countries[r.country] ??= { given: 0, absent: 0 })[r.given ? "given" : "absent"] += 1;
+      if (!r?.country) continue;
+      const c = (countries[r.country] ??= {});
+      for (const key of [r.use, ...r.differs.map((k) => `differs:${k}`)]) c[key] = (c[key] ?? 0) + 1;
     }
   }
   return { found: true, countries, recipientFields: [...fields].sort(), shopify: await orderExtraFields(ctx) };

@@ -211,12 +211,29 @@ function readService(v: unknown): ListedService | null {
   return { type, name: str(s.service_name, 120), payerType: str(s.payer_type, 32), paymentStatus: str(s.payment_status, 40) };
 }
 
-/** Чи передано в накладній адресу реєстрації одержувача (вимога Nova Post для DE, SK, HU, FR): лише так/ні, без самої адреси. */
-export function registrationAddressGiven(raw: unknown): { country: string | null; given: boolean } | null {
+/** Частини адреси, які порівнюються (назви — як у відповіді й запиті Nova Post). */
+const ADDRESS_KEYS = ["city", "street", "building", "postCode"] as const;
+
+export type RegistrationUse = "absent" | "same" | "different";
+
+/**
+ * Адреса реєстрації одержувача в накладній (вимога Nova Post для DE, SK, HU, FR) проти адреси доставки: немає / та сама /
+ * інша. Лише висновок: самі адреси не повертаються. У відповіді поле — registrationAddressParts (у запиті —
+ * registrationAddressRecipient, індекс — zipCode).
+ */
+export function registrationAddressUse(raw: unknown): { country: string | null; use: RegistrationUse; differs: string[] } | null {
   const recipient = obj(obj(raw)?.recipient);
   if (!recipient) return null;
-  const address = obj(recipient.registrationAddressRecipient);
-  return { country: country(recipient.countryCode), given: address !== null && Object.values(address).some((v) => str(v, 1) !== null) };
+  const norm = (v: unknown) => (str(v, 200) ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  const read = (v: unknown) => {
+    const a = obj(v);
+    return Object.fromEntries(ADDRESS_KEYS.map((k) => [k, norm(a?.[k] ?? (k === "postCode" ? a?.zipCode : null))]));
+  };
+  const registration = read(recipient.registrationAddressParts ?? recipient.registrationAddressRecipient);
+  const delivery = read(recipient.addressParts);
+  const given = ADDRESS_KEYS.some((k) => registration[k] !== "");
+  const differs = given ? ADDRESS_KEYS.filter((k) => registration[k] !== delivery[k]) : [];
+  return { country: country(recipient.countryCode), use: !given ? "absent" : differs.length === 0 ? "same" : "different", differs };
 }
 
 /** Назви полів адреси одержувача, які є у відповіді (без значень): чи взагалі перевізник повертає адресу реєстрації. */
