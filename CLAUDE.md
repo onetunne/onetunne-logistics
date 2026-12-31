@@ -519,7 +519,7 @@ tests/            unit + інтеграційні тести (PGlite)
   Порожні правила заповнює `boxRules` (`autoconfig/rules-boxes.server.ts`) за габаритами коробок.
 - **Mystery Box** — дані власника (розміри, вага) й наповнення зі сторінок товарів: `products/mystery-box.ts`. Відповіді власника
   записує правило `ownerAnswers` (`autoconfig/rules-owner.server.ts`) — кожну один раз; «виробляємо самі» — теж відповідь
-  власника. Адреса реєстрації покупця — ЛИШЕ кнопкою власника.
+  власника. Адреса реєстрації покупця — ЛИШЕ кнопкою власника (у відповіді GET /shipments — `registrationAddressParts`).
 - **Адреса на два рядки** («12» + «High Street») — `splitAddressLines` (`customs/address-parts.ts`), одна для перевірки й
   накладної. **Відправляти нічого** (`nothingToShip`, Shopify `fulfillment_not_required`) — не проблема й не «чекає накладну»;
   статус не змінюється, накладну блокує перевірка.
