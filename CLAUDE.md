@@ -516,6 +516,10 @@ tests/            unit + інтеграційні тести (PGlite)
 - **Коробка за складом замовлення** — `packaging/box-rules.ts` (`selectOrderBox`), ОДНА функція для накладної, перевірки, ціни
   Checkout, пакування й Telegram: вибрана людиною → правило власника (`warehouse.boxRules`: `bar`, `bars`, `mysteryBasic`,
   `mysteryPlus`, `mysteryPremium`, `damper`; reason `rule`) → точний підбір (`fits`) → людина. Склад, якого не було в прийнятих накладних, правило НЕ вгадує.
+  Нестандартний склад
+  (2026-12-31): коробку, яку людина обрала в замовленні, пам'ятає `packaging/box-memory*.ts` (`state.box_memory`; ключ — товар + вага
+  одиниці + кількість; reason `remembered`, після правила власника й перед `fits`); склад із правилом не запам'ятовується; список і
+  «Забути» — «Налаштування → Упаковка». Новий виклик `selectOrderBox` — лише з `loadBoxMemory`.
   Порожні правила заповнює `boxRules` (`autoconfig/rules-boxes.server.ts`) за габаритами коробок.
 - **Mystery Box** — дані власника (розміри, вага) й наповнення зі сторінок товарів: `products/mystery-box.ts`. Відповіді власника
   записує правило `ownerAnswers` (`autoconfig/rules-owner.server.ts`) — кожну один раз; «виробляємо самі» — теж відповідь
