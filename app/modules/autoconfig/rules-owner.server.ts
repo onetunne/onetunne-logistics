@@ -1,5 +1,5 @@
 /**
- * Відповіді власника від 30–31.12.2026, які застосунок записує сам — кожну один раз (позначка в пам'яті правила). Змінене чи
+ * Відповіді власника від 30.12.2026–01.01.2027, які застосунок записує сам — кожну один раз (позначка в пам'яті правила). Змінене чи
  * очищене після цього не повертається; кожна зміна — через наявний сервіс, з історією й аудитом.
  *
  * 1. «Ми самостійно виробляємо нашу продукцію» → customs.manufacturerConfirmed.
@@ -7,7 +7,7 @@
  *    людиною, лишаються. Ті самі два коди, вписані в окремий варіант, прибираються — інакше вони перебивали б правило.
  * 3. Mystery Box Basic / Plus / Premium: коробки, правила пакування й дані товарів (products/mystery-box.ts).
  *
- * Адреси реєстрації покупця тут немає: на неї власник ще не відповів.
+ * 4. Адреса реєстрації покупця (DE, SK, HU, FR) — адреса доставки, як у попередньому застосунку власника (рішення 01.01.2027).
  */
 import { createMaterial } from "~/modules/packaging/materials.server";
 import { boxOfSize } from "~/modules/packaging/box-selection";
@@ -35,6 +35,11 @@ export const ownerAnswersRule: AutoRule = async ({ svc, memory }) => {
     customs.manufacturerConfirmed = true;
     filled += 1;
   }
+  if (!memory.has("registration") && !(customs.recipientRegistrationAddress === "shipping" && customs.recipientRegistrationAddressConfirmed)) {
+    customs.recipientRegistrationAddress = "shipping";
+    customs.recipientRegistrationAddressConfirmed = true;
+    filled += 1;
+  }
   const swapHs = !memory.has("hs-final") && hsRuleFingerprint(customs.wheelieBarHs) === REVERSED_HS;
   if (swapHs) {
     customs.wheelieBarHs = DEFAULT_WHEELIE_BAR_HS;
@@ -45,7 +50,7 @@ export const ownerAnswersRule: AutoRule = async ({ svc, memory }) => {
     if (!saved.ok) return { state: "failed" };
     if (swapHs) await revalidateHsOrders(svc, [values.customs.wheelieBarHs, customs.wheelieBarHs]);
   }
-  memory.add("manufacturer", "hs-final");
+  memory.add("manufacturer", "registration", "hs-final");
   let cleared = 0;
   if (!memory.has("hsVariants-final")) {
     // Лише за кодами, які назвав власник: інші коди в налаштуваннях — уже чиєсь пізніше рішення.

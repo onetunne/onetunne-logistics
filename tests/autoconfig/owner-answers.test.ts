@@ -50,9 +50,9 @@ describe("owner's answers", () => {
     expect(["Basic", "Plus", "Premium", "Gold", "Premium refill"].map((t) => mysteryTier(TITLE(t)))).toEqual(["basic", "plus", "premium", null, null]);
   });
 
-  it("saves the manufacturer, the codes, three boxes and the product data; the registered address stays unanswered", async () => {
-    expect(await run()).toEqual({ state: "applied", params: { filled: 5, variants: 5 } });
-    expect(await customs()).toMatchObject({ manufacturerConfirmed: true, wheelieBarHs: DEFAULT_WHEELIE_BAR_HS, recipientRegistrationAddress: "none", recipientRegistrationAddressConfirmed: false });
+  it("saves the manufacturer, the codes, the registered address, three boxes and the product data", async () => {
+    expect(await run()).toEqual({ state: "applied", params: { filled: 6, variants: 5 } });
+    expect(await customs()).toMatchObject({ manufacturerConfirmed: true, wheelieBarHs: DEFAULT_WHEELIE_BAR_HS, recipientRegistrationAddress: "shipping", recipientRegistrationAddressConfirmed: true });
     const boxes = await env.handle.db.select().from(packagingMaterials).where(like(packagingMaterials.code, "box-mystery-%"));
     expect(Object.fromEntries(boxes.map((b) => [b.code, [b.innerLengthMm, b.innerWidthMm, b.innerHeightMm]]))).toEqual({
       "box-mystery-basic": [200, 150, 120], "box-mystery-plus": [250, 200, 150], "box-mystery-premium": [500, 200, 150],
@@ -85,13 +85,13 @@ describe("owner's answers", () => {
 
   it("what a person changes afterwards is never put back", async () => {
     const db = env.handle.db;
-    await setCustoms({ manufacturerConfirmed: false, wheelieBarHs: REVERSED });
+    await setCustoms({ manufacturerConfirmed: false, wheelieBarHs: REVERSED, recipientRegistrationAddress: "none", recipientRegistrationAddressConfirmed: false });
     const { values, versions } = await loadSettings(db);
     await saveWarehouseSettings(env.ctx(OWNER), { boxRules: { ...values.warehouse.boxRules, mysteryPlus: "" } }, versions.warehouse);
     await db.update(productVariants).set({ customsOverrides: { weightGrams: 900 } }).where(eq(productVariants.id, ids.Plus!));
     await db.update(productVariants).set({ customsOverrides: { hsCode: "9503009900" } }).where(eq(productVariants.id, ids.bar!));
     expect(await run()).toEqual({ state: "done" });
-    expect(await customs()).toMatchObject({ manufacturerConfirmed: false, wheelieBarHs: REVERSED });
+    expect(await customs()).toMatchObject({ manufacturerConfirmed: false, wheelieBarHs: REVERSED, recipientRegistrationAddress: "none", recipientRegistrationAddressConfirmed: false });
     expect((await loadSettings(db)).values.warehouse.boxRules).toMatchObject({ mysteryPlus: "", mysteryBasic: "box-mystery-basic" });
     expect(await variant("Plus")).toMatchObject({ weightGrams: 900, material: null });
     expect(await variant("bar")).toMatchObject({ hsCode: "9503009900" });

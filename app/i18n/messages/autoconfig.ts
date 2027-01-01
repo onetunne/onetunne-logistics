@@ -33,7 +33,7 @@ const messages: MessageModule = {
 
     "autoconfig.rule.ownerAnswers.title": "Ваші відповіді",
     "autoconfig.rule.ownerAnswers.applied":
-      "Записано: ви — виробник, HS-коди (США — 9503009900, решта країн — 8714999000), коробки, вага й митні дані Mystery Box. Змін у налаштуваннях: {filled}, варіантів товарів: {variants}.",
+      "Записано: ви — виробник, HS-коди (США — 9503009900, решта країн — 8714999000), адреса доставки як адреса реєстрації покупця, коробки, вага й митні дані Mystery Box. Змін у налаштуваннях: {filled}, варіантів товарів: {variants}.",
     "autoconfig.rule.ownerAnswers.done": "Усі ваші відповіді вже записано.",
 
     "autoconfig.rule.trackingLink.title": "Посилання відстеження",
@@ -118,7 +118,7 @@ const messages: MessageModule = {
 
     "autoconfig.rule.ownerAnswers.title": "Your answers",
     "autoconfig.rule.ownerAnswers.applied":
-      "Saved: you are the manufacturer, HS codes (US — 9503009900, other countries — 8714999000), Mystery Box boxes, weights and customs data. Settings changed: {filled}, product variants: {variants}.",
+      "Saved: you are the manufacturer, HS codes (US — 9503009900, other countries — 8714999000), the delivery address as the buyer's registered address, Mystery Box boxes, weights and customs data. Settings changed: {filled}, product variants: {variants}.",
     "autoconfig.rule.ownerAnswers.done": "All your answers are already saved.",
 
     "autoconfig.rule.trackingLink.title": "Tracking link",
